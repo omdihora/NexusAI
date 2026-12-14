@@ -1,0 +1,514 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { motion } from 'framer-motion';
+import {
+  ArrowLeft,
+  Camera,
+  CheckCircle2,
+  KeyRound,
+  ScanFace,
+  ShieldCheck,
+} from 'lucide-react';
+import { AIOrb, NexusLogo } from '../components/Brand';
+import FaceCamera from '../components/FaceCamera';
+import { useAuth } from '../context/AuthContext';
+import { api, rootHttp, setCsrfToken } from '../services/api';
+import {
+  formatPasskeyError,
+  loginWithPasskey,
+  supportsWebAuthn,
+} from '../services/passkey';
+
+function passwordStrength(pw) {
+  let score = 0;
+  if (pw.length >= 8) score++;
+  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score++;
+  if (/[0-9]/.test(pw)) score++;
+  if (/[^A-Za-z0-9]/.test(pw)) score++;
+  const labels = ['Too short', 'Weak', 'Fair', 'Good', 'Strong'];
+  const colors = ['bg-rose-500', 'bg-rose-500', 'bg-amber-500', 'bg-cyan-500', 'bg-emerald-500'];
+  return { score, label: labels[score], color: colors[score] };
+}
+
+export default function AuthPage() {
+  const [params, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { user, setUser, refreshMe } = useAuth();
+
+  const [mode, setMode] = useState(params.get('mode') === 'register' ? 'register' : 'login'); // login | register | enroll_face | reset_req | reset_confirm
+  const [pendingUser, setPendingUser] = useState(null);
+  const [faceConsent, setFaceConsent] = useState(true);
+  const [showLoginCam, setShowLoginCam] = useState(false);
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
+  const [acceptTerms, setAcceptTerms] = useState(true);
+  const [resetCode, setResetCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [bioSupported] = useState(() => supportsWebAuthn());
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    if (user && mode !== 'enroll_face') navigate('/dashboard', { replace: true });
+  }, [user, mode, navigate]);
+
+  useEffect(() => {
+    const m = params.get('mode');
+    if (m && ['login', 'register'].includes(m)) {
+      setMode((prev) => (prev === 'enroll_face' ? prev : m));
+    }
+  }, [params]);
+
+  const switchMode = (nextMode) => {
+    setShowLoginCam(false);
+    setError('');
+    setNotice('');
+    setMode(nextMode);
+    if (nextMode === 'login' || nextMode === 'register') {
+      setSearchParams({ mode: nextMode }, { replace: true });
+    }
+  };
+
+  const strength = useMemo(() => passwordStrength(password), [password]);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      if (mode === 'register') {
+        if (password !== confirmPassword) throw new Error('Passwords do not match.');
+        const res = await api('auth/register/', 'POST', {
+          name,
+          email,
+          password,
+          confirm_password: confirmPassword,
+          accept_terms: acceptTerms,
+        });
+        if (res.csrf) setCsrfToken(res.csrf);
+        setPendingUser(res.user);
+        setMode('enroll_face');
+        setNotice('Account created! Now look at the camera to enroll your face.');
+      } else if (mode === 'login') {
+        const res = await api('auth/login/', 'POST', { email, password, remember_me: rememberMe });
+        if (res.csrf) setCsrfToken(res.csrf);
+        setUser(res.user);
+        navigate('/dashboard');
+      } else if (mode === 'reset_req') {
+        const res = await api('auth/password-reset/request/', 'POST', { email });
+        setNotice(res.message);
+        setMode('reset_confirm');
+      } else if (mode === 'reset_confirm') {
+        const res = await api('auth/password-reset/confirm/', 'POST', {
+          email,
+          code: resetCode,
+          new_password: password,
+        });
+        setNotice(res.message);
+        setPassword('');
+        setMode('login');
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCameraEnroll = async (imageDataUrl) => {
+    setBusy(true);
+    setError('');
+    try {
+      const { data } = await rootHttp.post('/api/auth/face/enroll/', {
+        image: imageDataUrl,
+        consent: faceConsent,
+        allow_login: true,
+      });
+      setNotice(data.message || 'Face enrolled! Signing you in…');
+      const verifiedUser = await refreshMe();
+      setTimeout(() => {
+        setUser(verifiedUser || pendingUser);
+        navigate('/dashboard');
+      }, 600);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCameraLogin = async (imageDataUrl) => {
+    setBusy(true);
+    setError('');
+    try {
+      const { data } = await rootHttp.post('/api/auth/face/login/', {
+        email: email.trim(),
+        image: imageDataUrl,
+      });
+      if (data?.csrf) setCsrfToken(data.csrf);
+      setShowLoginCam(false);
+      await refreshMe();
+      navigate('/dashboard');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePasskeyLogin = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const data = await loginWithPasskey({ email: email.trim(), useBrowserAutofill: false });
+      if (!data?.user) throw new Error('Passkey verification failed.');
+      await refreshMe();
+      navigate('/dashboard');
+    } catch (err) {
+      setError(formatPasskeyError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen grid lg:grid-cols-2 bg-[#08090d] text-[#f8fafc]">
+      <div className="hidden lg:flex flex-col justify-between p-12 relative overflow-hidden bg-gradient-to-br from-[#14102b] via-[#0b0d18] to-[#08090d] border-r border-[#252833]">
+        <Link to="/">
+          <NexusLogo />
+        </Link>
+        <div className="flex flex-col items-center text-center space-y-6 my-auto">
+          <AIOrb size={220} />
+          <div className="space-y-2 max-w-md">
+            <h1 className="text-4xl font-bold tracking-tight text-white">Think beyond the ordinary.</h1>
+            <p className="text-sm text-slate-400">
+              Enroll your face with your camera during registration and unlock instant camera face login.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 text-xs text-slate-500">
+          <ShieldCheck className="w-4 h-4 text-emerald-400" />
+          OpenCV encrypted facial templates (no raw images saved), CSRF protection, and HTTP-only sessions.
+        </div>
+      </div>
+
+      <div className="flex flex-col justify-center items-center p-6 sm:p-10">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="w-full max-w-md space-y-6"
+        >
+          <div className="flex items-center justify-between">
+            <Link to="/" className="text-xs text-slate-400 hover:text-violet-400 inline-flex items-center gap-1">
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Home
+            </Link>
+            <div className="lg:hidden">
+              <NexusLogo compact />
+            </div>
+          </div>
+
+          <div className="p-6 sm:p-8 rounded-3xl bg-[#111218] border border-[#252833] shadow-2xl space-y-5">
+            {mode === 'enroll_face' ? (
+              <div className="space-y-4">
+                <div>
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
+                    Step 2 of 2 · Camera Face Setup
+                  </span>
+                  <h2 className="text-2xl font-bold mt-1">Enroll your face</h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Position your face in front of the camera so you can sign in with your face later.
+                  </p>
+                </div>
+
+                <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer p-3 rounded-xl bg-[#171922] border border-[#252833]">
+                  <input
+                    type="checkbox"
+                    checked={faceConsent}
+                    onChange={(e) => setFaceConsent(e.target.checked)}
+                    className="mt-0.5 accent-violet-500"
+                  />
+                  <span>
+                    I consent to saving an encrypted facial template for login. Raw camera images are discarded immediately. (Experimental 2D camera detection; keep a strong password.)
+                  </span>
+                </label>
+
+                {error && <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">{error}</div>}
+                {notice && (
+                  <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{notice}</span>
+                  </div>
+                )}
+
+                <FaceCamera
+                  mode="enroll"
+                  busy={busy}
+                  consentChecked={faceConsent}
+                  onCapture={handleCameraEnroll}
+                />
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setUser(pendingUser);
+                    navigate('/dashboard');
+                  }}
+                  className="w-full py-2 text-xs text-slate-400 hover:text-white transition"
+                >
+                  Skip for now & open workspace →
+                </button>
+              </div>
+            ) : (
+              <>
+                <div>
+                  <h2 className="text-2xl font-bold">
+                    {mode === 'register' && 'Create your account'}
+                    {mode === 'login' && 'Welcome back'}
+                    {mode === 'reset_req' && 'Reset your password'}
+                    {mode === 'reset_confirm' && 'Enter reset code'}
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    {mode === 'register'
+                      ? 'Step 1 of 2: Account details, then open camera to save your face.'
+                      : 'Your intelligent workspace awaits.'}
+                  </p>
+                </div>
+
+                {error && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs space-y-2">
+                    <div>{error}</div>
+                    {error.includes('No enrolled face template') && (
+                      <button
+                        type="button"
+                        onClick={() => switchMode('register')}
+                        className="text-cyan-300 underline font-medium"
+                      >
+                        Create a new account & enroll your face →
+                      </button>
+                    )}
+                  </div>
+                )}
+                {notice && (
+                  <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{notice}</span>
+                  </div>
+                )}
+
+                {mode === 'login' && (
+                  <div className="space-y-3">
+                    {showLoginCam ? (
+                      <FaceCamera
+                        mode="login"
+                        busy={busy}
+                        onCapture={handleCameraLogin}
+                        onClose={() => setShowLoginCam(false)}
+                      />
+                    ) : (
+                      <div className="p-4 rounded-2xl bg-[#171922] border border-violet-500/30 space-y-2.5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setError('');
+                            setShowLoginCam(true);
+                          }}
+                          className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-600 hover:from-violet-500 hover:to-cyan-500 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-lg shadow-violet-600/20 transition"
+                        >
+                          <Camera className="w-4 h-4" /> Open Camera & Login with Face
+                        </button>
+                        <p className="text-[11px] text-slate-500 leading-relaxed">
+                          Uses live OpenCV face detection against your encrypted template (experimental; keep a strong password).
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {mode === 'login' && (
+                  <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                    <span className="h-px flex-1 bg-[#252833]" />
+                    <span>OR SIGN IN WITH EMAIL</span>
+                    <span className="h-px flex-1 bg-[#252833]" />
+                  </div>
+                )}
+
+                <form onSubmit={handleSubmit} className="space-y-4">
+                  {mode === 'register' && (
+                    <label className="block space-y-1.5 text-xs font-medium">
+                      <span>Full name</span>
+                      <input
+                        required
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder="Alex Morgan"
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
+                      />
+                    </label>
+                  )}
+
+                  <label className="block space-y-1.5 text-xs font-medium">
+                    <span>Email address</span>
+                    <input
+                      type="email"
+                      name="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="Enter your email"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
+                    />
+                  </label>
+
+                  {mode === 'reset_confirm' && (
+                    <label className="block space-y-1.5 text-xs font-medium">
+                      <span>6-digit reset code</span>
+                      <input
+                        required
+                        value={resetCode}
+                        onChange={(e) => setResetCode(e.target.value)}
+                        placeholder="123456"
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
+                      />
+                    </label>
+                  )}
+
+                  {(mode === 'login' || mode === 'register' || mode === 'reset_confirm') && (
+                    <label className="block space-y-1.5 text-xs font-medium">
+                      <span>{mode === 'reset_confirm' ? 'New password' : 'Password'}</span>
+                      <input
+                        type="password"
+                        required
+                        minLength={mode === 'register' || mode === 'reset_confirm' ? 8 : undefined}
+                        autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Minimum 8 characters"
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
+                      />
+                      {(mode === 'register' || mode === 'reset_confirm') && password && (
+                        <div className="pt-1 space-y-1">
+                          <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full transition-all ${strength.color}`}
+                              style={{ width: `${(strength.score / 4) * 100}%` }}
+                            />
+                          </div>
+                          <div className="text-[11px] text-slate-400">Strength: {strength.label}</div>
+                        </div>
+                      )}
+                    </label>
+                  )}
+
+                  {mode === 'register' && (
+                    <>
+                      <label className="block space-y-1.5 text-xs font-medium">
+                        <span>Confirm password</span>
+                        <input
+                          type="password"
+                          required
+                          minLength={8}
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          placeholder="Re-enter password"
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
+                        />
+                      </label>
+                      <label className="flex items-start gap-2 text-xs text-slate-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={acceptTerms}
+                          onChange={(e) => setAcceptTerms(e.target.checked)}
+                          className="mt-0.5 accent-violet-500"
+                        />
+                        <span>I accept the Nexus AI Terms of Service and Privacy Policy.</span>
+                      </label>
+                    </>
+                  )}
+
+                  {mode === 'login' && (
+                    <div className="flex items-center justify-between text-xs">
+                      <label className="inline-flex items-center gap-2 text-slate-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={rememberMe}
+                          onChange={(e) => setRememberMe(e.target.checked)}
+                          className="accent-violet-500"
+                        />
+                        Remember me
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('reset_req');
+                          setError('');
+                          setNotice('');
+                        }}
+                        className="text-violet-400 hover:underline"
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full py-2.5 rounded-xl font-semibold text-sm bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white shadow-lg shadow-violet-600/20 disabled:opacity-50 transition"
+                  >
+                    {busy
+                      ? 'Please wait…'
+                      : mode === 'register'
+                      ? 'Continue to Camera Face Setup'
+                      : mode === 'reset_req'
+                      ? 'Send reset code'
+                      : mode === 'reset_confirm'
+                      ? 'Update password'
+                      : 'Sign in'}
+                  </button>
+                </form>
+
+                {mode === 'login' && bioSupported && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handlePasskeyLogin}
+                    className="w-full py-2 px-3 rounded-xl bg-[#171922] border border-[#252833] hover:border-violet-500/50 text-xs text-slate-300 flex items-center justify-center gap-2 transition"
+                  >
+                    <ScanFace className="w-3.5 h-3.5 text-violet-400" /> Use Device Passkey (if Windows Hello is enabled)
+                  </button>
+                )}
+
+                <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-slate-400 pt-2 border-t border-[#252833]">
+                  {mode === 'login' ? (
+                    <button
+                      type="button"
+                      onClick={() => switchMode('register')}
+                      className="text-violet-400 hover:underline"
+                    >
+                      New to Nexus? Create an account
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => switchMode('login')}
+                      className="text-violet-400 hover:underline inline-flex items-center gap-1"
+                    >
+                      <KeyRound className="w-3 h-3" /> Already have an account? Sign in
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </motion.div>
+      </div>
+    </div>
+  );
+}

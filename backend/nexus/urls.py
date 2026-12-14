@@ -1,0 +1,84 @@
+from django.contrib import admin
+from django.urls import path
+from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
+
+from apps.agents import views as av
+from apps.analytics import views as anv
+from apps.knowledge_base import views as kbv
+from apps.notifications import views as nv
+from apps.prompts import views as pv
+from core import views as v
+
+urlpatterns = [
+    path('admin/', admin.site.urls),
+    path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
+    path('api/docs/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
+    # Auth & Account (v1 + /api/auth/ aliases)
+    path('api/auth/me/', v.me_view),
+    path('api/auth/reauth/', v.reauth_view),
+    path('api/auth/logout/', v.signout),
+    path('api/auth/passkey/register/options/', v.passkey_enroll),
+    path('api/auth/passkey/register/verify/', v.passkey_save),
+    path('api/auth/passkey/login/options/', v.passkey_options),
+    path('api/auth/passkey/login/verify/', v.passkey_login),
+    path('api/auth/passkey/devices/', v.passkey_list),
+    path('api/auth/passkey/devices/<int:pk>/', v.passkey_device_detail),
+    path('api/auth/face/detect/', v.face_detect),
+    path('api/auth/face/enroll/', v.face_enroll),
+    path('api/auth/face/status/', v.face_status),
+    path('api/auth/face/login/', v.face_login),
+    path('api/v1/auth/bootstrap/', v.bootstrap),
+    path('api/v1/auth/me/', v.me_view),
+    path('api/v1/auth/reauth/', v.reauth_view),
+    path('api/v1/auth/register/', v.register),
+    path('api/v1/auth/resend-otp/', v.resend_otp),
+    path('api/v1/auth/verify/', v.verify),
+    path('api/v1/auth/login/', v.signin),
+    path('api/v1/auth/password-reset/request/', v.password_reset_request),
+    path('api/v1/auth/password-reset/confirm/', v.password_reset_confirm),
+    path('api/v1/auth/logout/', v.signout),
+    path('api/v1/auth/profile/', v.profile_view),
+    path('api/v1/auth/change-password/', v.change_password),
+    path('api/v1/auth/sessions/', v.sessions_list),
+    path('api/v1/auth/sessions/logout-others/', v.logout_other_sessions),
+    path('api/v1/auth/delete-account/', v.delete_account),
+    # Passkeys (v1)
+    path('api/v1/auth/passkey/list/', v.passkey_list),
+    path('api/v1/auth/passkey/<int:pk>/', v.passkey_device_detail),
+    path('api/v1/auth/passkey/enroll/', v.passkey_enroll),
+    path('api/v1/auth/passkey/save/', v.passkey_save),
+    path('api/v1/auth/passkey/options/', v.passkey_options),
+    path('api/v1/auth/passkey/login/', v.passkey_login),
+    # Models & Routing
+    path('api/v1/models/', v.models_view),
+    path('api/v1/models/route/', v.route_model),
+    # Conversations & Chat
+    path('api/v1/conversations/', v.conversations),
+    path('api/v1/conversations/export/', v.export_conversations),
+    path('api/v1/conversations/<int:pk>/', v.chat),
+    path('api/v1/conversations/<int:pk>/stream/', v.chat_stream),
+    path('api/v1/conversations/<int:pk>/messages/<int:msg_id>/', v.message_action),
+    # Agents
+    path('api/v1/agents/', av.agents_list_create),
+    path('api/v1/agents/<int:pk>/', av.custom_agent_detail),
+    path('api/v1/agents/executions/', av.agent_executions),
+    path('api/v1/agents/executions/<int:pk>/confirm/', av.agent_execution_confirm),
+    # Knowledge Base / RAG
+    path('api/v1/knowledge/documents/', kbv.documents_list_upload),
+    path('api/v1/knowledge/documents/<int:pk>/', kbv.document_detail),
+    path('api/v1/knowledge/query/', kbv.rag_query),
+    # Prompts, Saved Responses, Arena, Research
+    path('api/v1/prompts/', pv.prompts_list_create),
+    path('api/v1/prompts/<int:pk>/', pv.prompt_detail),
+    path('api/v1/prompts/<int:pk>/favorite/', pv.prompt_favorite_toggle),
+    path('api/v1/saved-responses/', pv.saved_responses_list_create),
+    path('api/v1/saved-responses/<int:pk>/', pv.saved_response_detail),
+    path('api/v1/arena/', pv.arena_list_run),
+    path('api/v1/arena/<int:pk>/', pv.arena_detail),
+    path('api/v1/research/', pv.research_run),
+    # Notifications & Analytics
+    path('api/v1/notifications/', nv.notifications_list),
+    path('api/v1/notifications/read/', nv.notifications_mark_read),
+    path('api/v1/analytics/me/', anv.my_usage),
+    path('api/v1/analytics/admin/', anv.admin_stats),
+]

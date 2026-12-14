@@ -1,0 +1,481 @@
+import json
+import os
+import time
+import requests
+from apps.analytics.models import APIUsageRecord
+
+_CACHE = {
+    'openrouter': (None, 0.0),
+    'groq': (None, 0.0),
+    'gemini': (None, 0.0),
+    'sambanova': (None, 0.0),
+    'nvidia': (None, 0.0),
+    'ollama': (None, 0.0),
+}
+
+PROVIDERS = {
+    'openrouter': {
+        'name': 'OpenRouter',
+        'url': 'https://openrouter.ai/api/v1/chat/completions',
+        'models_url': 'https://openrouter.ai/api/v1/models',
+        'key_env': 'OPENROUTER_API_KEY',
+        'default_model': 'openrouter/free',
+        'description': 'Automatic routing across verified zero-cost OpenRouter models.',
+        'requires_confirm': False,
+    },
+    'groq': {
+        'name': 'Groq',
+        'url': 'https://api.groq.com/openai/v1/chat/completions',
+        'models_url': 'https://api.groq.com/openai/v1/models',
+        'key_env': 'GROQ_API_KEY',
+        'default_model': 'openai/gpt-oss-20b',
+        'description': 'High-speed LPU inference (requires CONFIRM_GROQ_FREE=true).',
+        'requires_confirm': True,
+        'confirm_env': 'CONFIRM_GROQ_FREE',
+    },
+    'gemini': {
+        'name': 'Google Gemini',
+        'url': 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+        'models_url': 'https://generativelanguage.googleapis.com/v1beta/models',
+        'key_env': 'GEMINI_API_KEY',
+        'default_model': 'gemini-2.5-flash',
+        'description': 'Gemini free-tier API (requires CONFIRM_GEMINI_FREE=true).',
+        'requires_confirm': True,
+        'confirm_env': 'CONFIRM_GEMINI_FREE',
+    },
+    'nvidia': {
+        'name': 'NVIDIA NIM',
+        'url': 'https://integrate.api.nvidia.com/v1/chat/completions',
+        'models_url': 'https://integrate.api.nvidia.com/v1/models',
+        'key_env': 'NVIDIA_API_KEY',
+        'default_model': 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        'description': 'NVIDIA NIM developer endpoint (requires CONFIRM_NVIDIA_FREE=true).',
+        'requires_confirm': True,
+        'confirm_env': 'CONFIRM_NVIDIA_FREE',
+    },
+    'sambanova': {
+        'name': 'SambaNova',
+        'url': 'https://api.sambanova.ai/v1/chat/completions',
+        'models_url': 'https://api.sambanova.ai/v1/models',
+        'key_env': 'SAMBANOVA_API_KEY',
+        'default_model': 'GLM-5.3',
+        'description': 'SambaNova Cloud (requires CONFIRM_SAMBANOVA_FREE=true and active balance).',
+        'requires_confirm': True,
+        'confirm_env': 'CONFIRM_SAMBANOVA_FREE',
+    },
+    'ollama': {
+        'name': 'Ollama (Local)',
+        'url': os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/') + '/v1/chat/completions',
+        'default_model': 'llama3.2',
+        'description': '100% local private models served by Ollama on your computer.',
+        'requires_confirm': False,
+    },
+}
+
+STATIC_FREE_MODELS = {
+    'openrouter': [
+        {
+            'id': 'openrouter/free',
+            'provider': 'openrouter',
+            'name': 'OpenRouter · Free Router',
+            'description': 'Routes automatically to available zero-cost OpenRouter models.',
+            'capabilities': ['general', 'coding', 'reasoning', 'writing'],
+            'context_window': 32768,
+            'free_tier': True,
+        },
+    ],
+    'groq': [
+        {
+            'id': 'openai/gpt-oss-20b',
+            'provider': 'groq',
+            'name': 'Groq · openai/gpt-oss-20b',
+            'description': 'Fast open-weights reasoning and general chat model.',
+            'capabilities': ['general', 'coding', 'reasoning', 'math'],
+            'context_window': 128000,
+            'free_tier': True,
+        },
+        {
+            'id': 'qwen/qwen3.8-27b',
+            'provider': 'groq',
+            'name': 'Groq · qwen/qwen3.8-27b',
+            'description': 'Fast Qwen 3.8 27B chat and coding model.',
+            'capabilities': ['general', 'coding', 'writing'],
+            'context_window': 128000,
+            'free_tier': True,
+        },
+        {
+            'id': 'openai/gpt-oss-120b',
+            'provider': 'groq',
+            'name': 'Groq · openai/gpt-oss-120b',
+            'description': 'Large open-weights reasoning model on Groq.',
+            'capabilities': ['general', 'coding', 'reasoning', 'research'],
+            'context_window': 128000,
+            'free_tier': True,
+        },
+    ],
+    'gemini': [
+        {
+            'id': 'gemini-2.5-flash',
+            'provider': 'gemini',
+            'name': 'Gemini · gemini-2.5-flash',
+            'description': 'Balanced Google free-tier reasoning model.',
+            'capabilities': ['coding', 'reasoning', 'math', 'research', 'general'],
+            'context_window': 1000000,
+            'free_tier': True,
+        },
+        {
+            'id': 'gemini-flash-lite-latest',
+            'provider': 'gemini',
+            'name': 'Gemini · gemini-flash-lite-latest',
+            'description': 'Fast Google free-tier Flash Lite model.',
+            'capabilities': ['general', 'summarization', 'document_analysis', 'writing'],
+            'context_window': 1000000,
+            'free_tier': True,
+        },
+    ],
+    'nvidia': [
+        {
+            'id': 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            'provider': 'nvidia',
+            'name': 'NVIDIA · nemotron-3.5-lightning-30b',
+            'description': 'Fast Nemotron 3.5 Lightning model on NVIDIA NIM.',
+            'capabilities': ['general', 'coding', 'reasoning'],
+            'context_window': 128000,
+            'free_tier': True,
+        },
+        {
+            'id': 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+            'provider': 'nvidia',
+            'name': 'NVIDIA · nemotron-3-nano-omni-30b',
+            'description': 'Nemotron 3 Nano Omni reasoning model on NVIDIA NIM.',
+            'capabilities': ['general', 'reasoning', 'research'],
+            'context_window': 128000,
+            'free_tier': True,
+        },
+    ],
+    'sambanova': [
+        {
+            'id': 'GLM-5.3',
+            'provider': 'sambanova',
+            'name': 'SambaNova · GLM-5.3',
+            'description': 'GLM 5.3 served on SambaNova Cloud.',
+            'capabilities': ['general', 'coding', 'reasoning'],
+            'context_window': 128000,
+            'free_tier': True,
+        },
+    ],
+}
+
+_VERIFIED_PROVIDER_IDS = {
+    'groq': {'openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-120b'},
+    'gemini': {'gemini-2.5-flash', 'gemini-flash-lite-latest'},
+    'nvidia': {'nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'},
+}
+
+
+def is_provider_enabled(provider_id: str) -> tuple[bool, str]:
+    if provider_id == 'ollama':
+        models = _fetch_ollama_models()
+        if models:
+            return True, 'Local Ollama detected'
+        return False, 'Ollama not running locally'
+    cfg = PROVIDERS.get(provider_id)
+    if not cfg:
+        return False, 'Unknown provider'
+    key = os.getenv(cfg['key_env'], '').strip()
+    if not key:
+        return False, f"Missing {cfg['key_env']}"
+    if cfg.get('requires_confirm'):
+        if os.getenv(cfg['confirm_env'], 'false').lower() != 'true':
+            return False, f"Set {cfg['confirm_env']}=true after confirming free tier"
+    return True, 'Configured'
+
+
+def _fetch_openrouter_free_models() -> list[dict]:
+    cached, ts = _CACHE['openrouter']
+    now = time.time()
+    if cached is not None and now - ts < 600:
+        return cached
+    models = list(STATIC_FREE_MODELS['openrouter'])
+    key = os.getenv('OPENROUTER_API_KEY', '').strip()
+    if key:
+        try:
+            resp = requests.get(
+                PROVIDERS['openrouter']['models_url'],
+                headers={'Authorization': f'Bearer {key}'},
+                timeout=4,
+            )
+            if resp.status_code == 200:
+                for item in resp.json().get('data', []):
+                    pricing = item.get('pricing') or {}
+                    mid = item.get('id', '')
+                    if (
+                        str(pricing.get('prompt')) == '0'
+                        and str(pricing.get('completion')) == '0'
+                        and mid
+                        and mid != 'openrouter/free'
+                        and not mid.startswith('~')
+                    ):
+                        models.append({
+                            'id': mid,
+                            'provider': 'openrouter',
+                            'name': f"OpenRouter · {item.get('name', mid)}",
+                            'description': (item.get('description') or 'Verified zero-cost OpenRouter model')[:160],
+                            'capabilities': ['general', 'coding', 'reasoning'],
+                            'context_window': item.get('context_length') or None,
+                            'free_tier': True,
+                        })
+                    if len(models) >= 5:
+                        break
+        except Exception:
+            pass
+    _CACHE['openrouter'] = (models, now)
+    return models
+
+
+def _fetch_verified_models(pid: str) -> list[dict]:
+    cached, ts = _CACHE[pid]
+    now = time.time()
+    if cached is not None and now - ts < 600:
+        return cached
+    allowed = _VERIFIED_PROVIDER_IDS.get(pid)
+    models = list(STATIC_FREE_MODELS[pid])
+    key = os.getenv(PROVIDERS[pid]['key_env'], '').strip()
+    if key and pid in ('groq', 'nvidia'):
+        try:
+            resp = requests.get(
+                PROVIDERS[pid]['models_url'],
+                headers={'Authorization': f'Bearer {key}'},
+                timeout=4,
+            )
+            if resp.status_code == 200:
+                live_ids = {item.get('id', '') for item in resp.json().get('data', [])}
+                filtered = [m for m in STATIC_FREE_MODELS[pid] if not allowed or m['id'] in (live_ids & allowed)]
+                if filtered:
+                    models = filtered
+        except Exception:
+            pass
+    elif key and pid == 'gemini':
+        try:
+            resp = requests.get(f"{PROVIDERS['gemini']['models_url']}?key={key}", timeout=4)
+            if resp.status_code == 200:
+                live_ids = {item.get('name', '').replace('models/', '') for item in resp.json().get('models', [])}
+                filtered = [m for m in STATIC_FREE_MODELS['gemini'] if m['id'] in (live_ids & allowed)]
+                if filtered:
+                    models = filtered
+        except Exception:
+            pass
+    _CACHE[pid] = (models, now)
+    return models
+
+
+def _fetch_ollama_models() -> list[dict]:
+    cached, ts = _CACHE['ollama']
+    now = time.time()
+    if cached is not None and now - ts < 30:
+        return cached
+    base = os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')
+    found = []
+    try:
+        resp = requests.get(f'{base}/api/tags', timeout=0.6)
+        if resp.status_code == 200:
+            for item in resp.json().get('models', []):
+                name = item.get('name')
+                if name:
+                    found.append({
+                        'id': name,
+                        'provider': 'ollama',
+                        'name': f'Ollama · {name}',
+                        'description': 'Locally hosted private model via Ollama.',
+                        'capabilities': ['general', 'coding', 'writing'],
+                        'context_window': None,
+                        'free_tier': True,
+                    })
+    except Exception:
+        found = []
+    _CACHE['ollama'] = (found, now)
+    return found
+
+
+def catalog() -> dict:
+    providers_out = []
+    models_out = []
+    for pid, cfg in PROVIDERS.items():
+        enabled, status_reason = is_provider_enabled(pid)
+        if not enabled:
+            if pid != 'ollama':
+                providers_out.append({
+                    'id': pid,
+                    'name': cfg['name'],
+                    'description': cfg['description'],
+                    'available': False,
+                    'status_reason': status_reason,
+                    'default_model': cfg['default_model'],
+                    'free_only': True,
+                })
+            continue
+
+        if pid == 'openrouter':
+            plist = _fetch_openrouter_free_models()
+        elif pid == 'ollama':
+            plist = _fetch_ollama_models()
+        else:
+            plist = _fetch_verified_models(pid)
+
+        providers_out.append({
+            'id': pid,
+            'name': cfg['name'],
+            'description': cfg['description'],
+            'available': True,
+            'status_reason': status_reason,
+            'default_model': plist[0]['id'] if plist else cfg['default_model'],
+            'free_only': True,
+        })
+        for m in plist:
+            models_out.append({
+                **m,
+                'provider_name': cfg['name'],
+                'available': True,
+                'status_reason': status_reason,
+            })
+    return {'providers': providers_out, 'models': models_out}
+
+
+def _verify_zero_cost(provider: str, model_id: str | None) -> str:
+    enabled, reason = is_provider_enabled(provider)
+    if not enabled:
+        raise ValueError(f'Provider not enabled ({reason}). Configure a verified free-tier key first.')
+    cat = catalog()['models']
+    allowed_ids = [m['id'] for m in cat if m['provider'] == provider]
+    chosen = model_id or (allowed_ids[0] if allowed_ids else PROVIDERS[provider]['default_model'])
+    if chosen not in allowed_ids:
+        if provider == 'openrouter':
+            chosen = 'openrouter/free'
+        elif allowed_ids:
+            chosen = allowed_ids[0]
+        else:
+            raise ValueError('No verified free models available for this provider.')
+    return chosen
+
+
+def _build_request(provider: str, model_id: str, messages: list[dict], temperature: float, max_tokens: int, stream: bool):
+    cfg = PROVIDERS[provider]
+    url = cfg['url']
+    headers = {'Content-Type': 'application/json'}
+    if provider == 'ollama':
+        base = os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')
+        url = f'{base}/v1/chat/completions'
+    else:
+        headers['Authorization'] = f"Bearer {os.environ[cfg['key_env']].strip()}"
+    if provider == 'openrouter':
+        headers['HTTP-Referer'] = os.getenv('FRONTEND_URL', 'http://localhost:5173')
+        headers['X-Title'] = 'Nexus AI'
+    payload = {
+        'model': model_id,
+        'messages': messages,
+        'max_tokens': max_tokens,
+        'temperature': temperature,
+        'stream': stream,
+    }
+    return url, headers, payload
+
+
+def _extract_message_text(msg: dict) -> str:
+    if not isinstance(msg, dict):
+        return ''
+    return msg.get('content') or msg.get('reasoning') or msg.get('reasoning_content') or ''
+
+
+def _log_usage(user, provider: str, model_id: str, endpoint: str, status_code: int, duration_ms: int, success: bool, usage: dict | None = None, error_message: str = ''):
+    usage = usage or {}
+    try:
+        APIUsageRecord.objects.create(
+            user=user if getattr(user, 'is_authenticated', False) else None,
+            provider=provider,
+            model_id=model_id,
+            endpoint=endpoint,
+            status_code=status_code,
+            duration_ms=duration_ms,
+            prompt_tokens=int(usage.get('prompt_tokens') or 0),
+            completion_tokens=int(usage.get('completion_tokens') or 0),
+            success=success,
+            error_message=error_message[:255],
+        )
+    except Exception:
+        pass
+
+
+def _format_provider_error(status_code: int, resp_text: str) -> str:
+    if status_code == 402:
+        return 'Provider requires billing / has 0 free balance (HTTP 402). Blocked by zero-cost policy.'
+    if status_code == 429:
+        return 'Free-tier rate limit or quota reached (HTTP 429). Wait briefly or switch to another free provider. No paid fallback was used.'
+    if status_code in (401, 403):
+        return f'Provider authentication failed (HTTP {status_code}). Check your API key in backend/.env.'
+    return f'Provider unavailable (HTTP {status_code}). No paid fallback was used.'
+
+
+def reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 1024, user=None, endpoint: str = 'chat') -> dict:
+    chosen_model = _verify_zero_cost(provider, model_id)
+    url, headers, payload = _build_request(provider, chosen_model, messages, temperature, max_tokens, stream=False)
+    t0 = time.monotonic()
+    try:
+        r = requests.post(url, headers=headers, json=payload, timeout=45)
+    except requests.RequestException as exc:
+        dur = int((time.monotonic() - t0) * 1000)
+        _log_usage(user, provider, chosen_model, endpoint, 503, dur, False, error_message=str(exc))
+        raise ValueError('Network error reaching AI provider. No paid fallback was used.')
+    dur = int((time.monotonic() - t0) * 1000)
+    if r.status_code != 200:
+        msg = _format_provider_error(r.status_code, r.text)
+        _log_usage(user, provider, chosen_model, endpoint, r.status_code, dur, False, error_message=msg)
+        raise ValueError(msg)
+    data = r.json()
+    choices = data.get('choices') or [{}]
+    content = _extract_message_text(choices[0].get('message') or {})
+    usage = data.get('usage') or {}
+    actual_model = data.get('model') or chosen_model
+    _log_usage(user, provider, actual_model, endpoint, 200, dur, True, usage=usage)
+    return {
+        'content': content,
+        'provider': provider,
+        'model': actual_model,
+        'duration_ms': dur,
+        'token_count': int(usage.get('total_tokens') or (usage.get('prompt_tokens', 0) + usage.get('completion_tokens', 0))),
+    }
+
+
+def stream_reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 1024, user=None):
+    chosen_model = _verify_zero_cost(provider, model_id)
+    url, headers, payload = _build_request(provider, chosen_model, messages, temperature, max_tokens, stream=True)
+    t0 = time.monotonic()
+    try:
+        with requests.post(url, headers=headers, json=payload, stream=True, timeout=60) as r:
+            if r.status_code != 200:
+                dur = int((time.monotonic() - t0) * 1000)
+                msg = _format_provider_error(r.status_code, r.text)
+                _log_usage(user, provider, chosen_model, 'chat_stream', r.status_code, dur, False, error_message=msg)
+                raise ValueError(msg)
+            for raw_line in r.iter_lines(decode_unicode=True):
+                if not raw_line:
+                    continue
+                if raw_line.startswith('data: '):
+                    data_str = raw_line[6:].strip()
+                    if data_str == '[DONE]':
+                        break
+                    try:
+                        parsed = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    delta_obj = (parsed.get('choices') or [{}])[0].get('delta') or {}
+                    delta = delta_obj.get('content') or delta_obj.get('reasoning') or delta_obj.get('reasoning_content')
+                    if delta:
+                        yield delta
+    except ValueError:
+        raise
+    except requests.RequestException as exc:
+        dur = int((time.monotonic() - t0) * 1000)
+        _log_usage(user, provider, chosen_model, 'chat_stream', 503, dur, False, error_message=str(exc))
+        raise ValueError('Streaming connection interrupted.')
+    dur = int((time.monotonic() - t0) * 1000)
+    _log_usage(user, provider, chosen_model, 'chat_stream', 200, dur, True)

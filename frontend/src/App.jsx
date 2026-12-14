@@ -1,0 +1,189 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Sparkles } from 'lucide-react';
+import Sidebar from './components/Sidebar';
+import TopBar from './components/TopBar';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
+import AdminDashboard from './pages/AdminDashboard';
+import AgentsWorkspace from './pages/AgentsWorkspace';
+import AuthPage from './pages/AuthPage';
+import ChatWorkspace from './pages/ChatWorkspace';
+import KnowledgeBase from './pages/KnowledgeBase';
+import LandingPage from './pages/LandingPage';
+import ModelArena from './pages/ModelArena';
+import PromptLibrary from './pages/PromptLibrary';
+import ResearchWorkspace from './pages/ResearchWorkspace';
+import SavedResponses from './pages/SavedResponses';
+import SettingsPage from './pages/SettingsPage';
+import { api } from './services/api';
+
+function WorkspaceShell() {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 1024);
+  const [conversations, setConversations] = useState([]);
+  const [activeConvId, setActiveConvId] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+  const [modelsCatalog, setModelsCatalog] = useState({ providers: [], models: [] });
+  const [selectedProvider, setSelectedProvider] = useState('auto');
+  const [selectedModel, setSelectedModel] = useState('');
+  const [notifications, setNotifications] = useState([]);
+  const [prefillPrompt, setPrefillPrompt] = useState('');
+
+  const refreshConversations = useCallback(async () => {
+    const params = new URLSearchParams();
+    if (searchQuery.trim()) params.set('q', searchQuery.trim());
+    if (showArchived) params.set('archived', 'true');
+    const data = await api(`conversations/?${params.toString()}`);
+    setConversations(data);
+  }, [searchQuery, showArchived]);
+
+  const refreshNotifications = useCallback(async () => {
+    const data = await api('notifications/');
+    setNotifications(data);
+  }, []);
+
+  useEffect(() => {
+    refreshConversations().catch(() => {});
+  }, [refreshConversations]);
+
+  useEffect(() => {
+    api('models/')
+      .then(setModelsCatalog)
+      .catch(() => {});
+    refreshNotifications().catch(() => {});
+  }, [refreshNotifications]);
+
+  const handlePatchConv = async (id, patch) => {
+    await api(`conversations/${id}/`, 'PATCH', patch);
+    await refreshConversations();
+  };
+
+  const handleDeleteConv = async (id) => {
+    await api(`conversations/${id}/`, 'DELETE');
+    if (activeConvId === id) setActiveConvId(null);
+    await refreshConversations();
+  };
+
+  const activeConv = conversations.find((c) => c.id === activeConvId);
+
+  return (
+    <div className="h-[100dvh] flex overflow-hidden">
+      <Sidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        user={user}
+        conversations={conversations}
+        activeConvId={activeConvId}
+        onNewChat={() => {
+          setActiveConvId(null);
+          navigate('/app/chat');
+        }}
+        onSelectConv={(id) => {
+          setActiveConvId(id);
+          navigate('/app/chat');
+        }}
+        onDeleteConv={handleDeleteConv}
+        onPatchConv={handlePatchConv}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        showArchived={showArchived}
+        onToggleArchived={() => setShowArchived((v) => !v)}
+        onLogout={logout}
+      />
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        <TopBar
+          title={activeConv?.title || 'Nexus AI'}
+          onToggleSidebar={() => setSidebarOpen((v) => !v)}
+          modelsCatalog={modelsCatalog}
+          selectedProvider={selectedProvider}
+          selectedModel={selectedModel}
+          onChangeSelection={(p, m) => {
+            setSelectedProvider(p);
+            setSelectedModel(m);
+          }}
+          notifications={notifications}
+          onRefreshNotifications={refreshNotifications}
+          user={user}
+        />
+
+        <Routes>
+          <Route
+            path="chat"
+            element={
+              <ChatWorkspace
+                activeConvId={activeConvId}
+                onConversationCreated={setActiveConvId}
+                onConversationsRefresh={refreshConversations}
+                selectedProvider={selectedProvider}
+                selectedModel={selectedModel}
+                prefillPrompt={prefillPrompt}
+                onClearPrefill={() => setPrefillPrompt('')}
+              />
+            }
+          />
+          <Route
+            path="agents"
+            element={<AgentsWorkspace selectedProvider={selectedProvider} selectedModel={selectedModel} />}
+          />
+          <Route path="arena" element={<ModelArena modelsCatalog={modelsCatalog} />} />
+          <Route
+            path="research"
+            element={<ResearchWorkspace selectedProvider={selectedProvider} selectedModel={selectedModel} />}
+          />
+          <Route
+            path="knowledge"
+            element={<KnowledgeBase selectedProvider={selectedProvider} selectedModel={selectedModel} />}
+          />
+          <Route path="prompts" element={<PromptLibrary onUsePrompt={setPrefillPrompt} />} />
+          <Route path="saved" element={<SavedResponses />} />
+          <Route path="settings" element={<SettingsPage onConversationsRefresh={refreshConversations} />} />
+          <Route path="admin" element={<AdminDashboard />} />
+          <Route path="*" element={<Navigate to="/app/chat" replace />} />
+        </Routes>
+      </div>
+    </div>
+  );
+}
+
+function ProtectedRoute({ children }) {
+  const { user, ready } = useAuth();
+  if (!ready) {
+    return (
+      <div className="h-screen flex items-center justify-center gap-2 text-sm nexus-muted">
+        <Sparkles className="w-5 h-5 text-violet-400 animate-spin" /> Loading Nexus AI…
+      </div>
+    );
+  }
+  if (!user) return <Navigate to="/auth?mode=login" replace />;
+  return children;
+}
+
+export default function App() {
+  return (
+    <ThemeProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<LandingPage />} />
+            <Route path="/auth" element={<AuthPage />} />
+            <Route path="/dashboard" element={<Navigate to="/app/chat" replace />} />
+            <Route
+              path="/app/*"
+              element={
+                <ProtectedRoute>
+                  <WorkspaceShell />
+                </ProtectedRoute>
+              }
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
+    </ThemeProvider>
+  );
+}

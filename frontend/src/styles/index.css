@@ -1,0 +1,137 @@
+@import 'katex/dist/katex.min.css';
+@import 'highlight.js/styles/github-dark.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-primary: #f8fafc;
+  --bg-secondary: #ffffff;
+  --bg-card: #ffffff;
+  --text-primary: #0f172a;
+  --text-secondary: #64748b;
+  --border-color: #e2e8f0;
+  --accent-primary: #7c3aed;
+  --accent-secondary: #6366f1;
+  --accent-cyan: #0891b2;
+}
+
+html.dark {
+  --bg-primary: #08090d;
+  --bg-secondary: #111218;
+  --bg-card: #171922;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --border-color: #252833;
+  --accent-primary: #8b5cf6;
+  --accent-secondary: #6366f1;
+  --accent-cyan: #22d3ee;
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: 'Inter', 'Geist', 'Manrope', 'Segoe UI', sans-serif;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+.nexus-surface {
+  background-color: var(--bg-secondary);
+  border-color: var(--border-color);
+}
+
+.nexus-card {
+  background-color: var(--bg-card);
+  border-color: var(--border-color);
+}
+
+.nexus-muted {
+  color: var(--text-secondary);
+}
+
+.nexus-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(139, 92, 246, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(139, 92, 246, 0.08) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+@keyframes nexus-float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+}
+
+@keyframes nexus-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes nexus-pulse-bar {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+.animate-nexus-float {
+  animation: nexus-float 5.5s ease-in-out infinite;
+}
+
+.animate-nexus-spin {
+  animation: nexus-spin 16s linear infinite;
+}
+
+.animate-nexus-spin-reverse {
+  animation: nexus-spin 11s linear infinite reverse;
+}
+
+.font-size-sm { font-size: 14px; }
+.font-size-md { font-size: 15px; }
+.font-size-lg { font-size: 17px; }
+
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+.prose pre {
+  margin: 0.75rem 0;
+  border-radius: 0.75rem;
+  overflow-x: auto;
+}
+
+.prose p {
+  margin-bottom: 0.65rem;
+  line-height: 1.65;
+}
+
+.prose p:last-child {
+  margin-bottom: 0;
+}
+
+.prose ul, .prose ol {
+  padding-left: 1.25rem;
+  margin: 0.5rem 0;
+}
+
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.9em;
+}
+
+.prose th, .prose td {
+  border: 1px solid var(--border-color);
+  padding: 0.45rem 0.75rem;
+  text-align: left;
+}

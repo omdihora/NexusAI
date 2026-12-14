@@ -1,0 +1,353 @@
+import os
+import re
+from types import SimpleNamespace
+from unittest.mock import patch
+from django.core import mail
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from django.contrib.auth.models import User
+from django.utils import timezone
+from rest_framework.test import APIClient
+from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
+from apps.accounts.models import FaceTemplate, PasskeyCredential, UserProfile
+from .models import Conversation
+from services.model_router.router import classify_prompt
+
+
+class NexusPlatformTests(TestCase):
+    def test_inactive_login_blocked(self):
+        User.objects.create_user(username='a@example.com', password='long-test-password', is_active=False)
+        res = APIClient(HTTP_HOST='localhost').post(
+            '/api/v1/auth/login/',
+            {'email': 'a@example.com', 'password': 'long-test-password'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, 401)
+
+    def test_conversation_ownership_isolation(self):
+        a = User.objects.create_user(username='a@example.com', email='a@example.com', password='long-test-password')
+        b = User.objects.create_user(username='b@example.com', email='b@example.com', password='long-test-password')
+        c = Conversation.objects.create(user=a)
+        client = APIClient(HTTP_HOST='localhost')
+        client.force_authenticate(b)
+        self.assertEqual(client.get(f'/api/v1/conversations/{c.pk}/').status_code, 404)
+
+    def test_prompt_router_classification(self):
+        self.assertEqual(classify_prompt('Debug this Python function in Django'), 'coding')
+        self.assertEqual(classify_prompt('Solve the integral of x^2'), 'mathematics')
+        self.assertEqual(classify_prompt('Summarize this article in bullet points'), 'summarization')
+
+    def test_webauthn_discoverable_passkey_security_lifecycle(self):
+        c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
+        u = User.objects.create_user(username='bio@example.com', email='bio@example.com', password='StrongPassword123!', first_name='Bio User', is_active=True)
+        prof = UserProfile.objects.create(user=u, webauthn_user_handle=b'u' * 32)
+        User.objects.create_user(username='other@example.com', email='other@example.com', password='StrongPassword123!', is_active=True)
+
+        login_res = c.post('/api/v1/auth/login/', {'email': 'bio@example.com', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(login_res.status_code, 200)
+        csrf = login_res.json()['csrf']
+
+        # 1. Registration options enforce platform + residentKey required + userVerification required
+        opts_res = c.post('/api/auth/passkey/register/options/', {'device_name': 'Windows Hello Laptop'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(opts_res.status_code, 200)
+        sel = opts_res.json()['authenticatorSelection']
+        self.assertEqual(sel['authenticatorAttachment'], 'platform')
+        self.assertEqual(sel['residentKey'], 'required')
+        self.assertEqual(sel['userVerification'], 'required')
+
+        # 2. Verify registration & persist credential
+        cred_id_bytes = b'cred-discoverable-001'
+        verified_reg = SimpleNamespace(
+            credential_id=cred_id_bytes,
+            credential_public_key=b'cose-pub-key',
+            sign_count=0,
+            aaguid='00000000-0000-0000-0000-000000000000',
+            credential_device_type='multiDevice',
+            credential_backed_up=True,
+            user_verified=True,
+        )
+        with patch('core.views.verify_registration_response', return_value=verified_reg):
+            save_res = c.post(
+                '/api/auth/passkey/register/verify/',
+                {'device_name': 'Windows Hello Laptop', 'credential': {'id': bytes_to_base64url(cred_id_bytes), 'response': {'transports': ['internal']}}},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+        self.assertEqual(save_res.status_code, 200)
+        pk_obj = PasskeyCredential.objects.get(user=u)
+        self.assertTrue(pk_obj.backed_up)
+
+        # 3. Logout preserves passkey & conversation, destroys session
+        conv = Conversation.objects.create(user=u, title='Persist Across Logout')
+        out_res = c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(out_res.status_code, 200)
+        self.assertTrue(out_res.json()['success'])
+        csrf = out_res.json()['csrf']
+        self.assertFalse(c.get('/api/auth/me/').json()['authenticated'])
+        self.assertTrue(PasskeyCredential.objects.filter(pk=pk_obj.pk, is_active=True).exists())
+        self.assertTrue(Conversation.objects.filter(pk=conv.pk).exists())
+
+        # 4. Discoverable passwordless login WITHOUT email (allowCredentials empty/omitted)
+        login_opts = c.post('/api/auth/passkey/login/options/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(login_opts.status_code, 200)
+        self.assertEqual(login_opts.json().get('allowCredentials', []), [])
+
+        assertion_payload = {
+            'id': bytes_to_base64url(cred_id_bytes),
+            'response': {'userHandle': bytes_to_base64url(bytes(prof.webauthn_user_handle))},
+        }
+        verified_auth = SimpleNamespace(
+            credential_id=cred_id_bytes,
+            new_sign_count=0,  # synced passkey counter = 0
+            credential_device_type='multiDevice',
+            credential_backed_up=True,
+            user_verified=True,
+        )
+        with patch('core.views.verify_authentication_response', return_value=verified_auth):
+            bio_login = c.post('/api/auth/passkey/login/verify/', assertion_payload, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(bio_login.status_code, 200)
+        csrf = bio_login.json()['csrf']
+        self.assertTrue(c.get('/api/auth/me/').json()['authenticated'])
+
+        # 5. Replayed challenge must fail (single-use)
+        with patch('core.views.verify_authentication_response', return_value=verified_auth):
+            replay = c.post('/api/auth/passkey/login/verify/', assertion_payload, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(replay.status_code, 400)
+
+        # 6. Stale recent_auth blocks rename/remove without password
+        sess = c.session
+        sess['recent_auth_at'] = timezone.now().timestamp() - 1200
+        sess.save()
+        stale_rename = c.patch(f'/api/auth/passkey/devices/{pk_obj.id}/', {'device_name': 'Renamed'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(stale_rename.status_code, 403)
+
+        # Providing password satisfies re-auth and allows rename & revocation
+        ok_rename = c.patch(f'/api/auth/passkey/devices/{pk_obj.id}/', {'device_name': 'Renamed Laptop', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(ok_rename.status_code, 200)
+        self.assertEqual(ok_rename.json()['device_name'], 'Renamed Laptop')
+
+        # 7. Cross-user passkey deletion blocked (404)
+        other_client = APIClient(HTTP_HOST='localhost')
+        other_client.force_authenticate(User.objects.get(email='other@example.com'))
+        self.assertEqual(other_client.delete(f'/api/auth/passkey/devices/{pk_obj.id}/', {'password': 'StrongPassword123!'}, format='json').status_code, 404)
+
+        # 8. Revoking passkey blocks subsequent passkey login
+        self.assertEqual(c.delete(f'/api/auth/passkey/devices/{pk_obj.id}/', format='json', HTTP_X_CSRFTOKEN=csrf).status_code, 204)
+        c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        csrf = c.get('/api/auth/me/').json()['csrf']
+        c.post('/api/auth/passkey/login/options/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        with patch('core.views.verify_authentication_response', return_value=verified_auth):
+            revoked_login = c.post('/api/auth/passkey/login/verify/', assertion_payload, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(revoked_login.status_code, 401)
+
+    def test_opencv_face_detection_enrollment_and_login(self):
+        import base64
+        import cv2
+        import numpy as np
+
+        c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
+        reg = c.post(
+            '/api/v1/auth/register/',
+            {
+                'name': 'Face User',
+                'email': 'face@example.com',
+                'password': 'StrongPassword123!',
+                'confirm_password': 'StrongPassword123!',
+                'accept_terms': True,
+            },
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(reg.status_code, 201)
+        csrf = reg.json()['csrf']
+
+        # Build dummy JPEG frame & mock Haar cascade detection on synthetic frame
+        img = np.full((240, 240, 3), 120, dtype=np.uint8)
+        cv2.rectangle(img, (60, 60), (180, 180), (200, 180, 160), -1)
+        cv2.circle(img, (95, 105), 10, (40, 40, 40), -1)
+        cv2.circle(img, (145, 105), 10, (40, 40, 40), -1)
+        cv2.ellipse(img, (120, 145), (20, 10), 0, 0, 180, (60, 40, 40), 2)
+        _, buf = cv2.imencode('.jpg', img)
+        frame_url = 'data:image/jpeg;base64,' + base64.b64encode(buf.tobytes()).decode('ascii')
+
+        with patch('core.views.detect_single_face', return_value=({'x': 60, 'y': 60, 'w': 120, 'h': 120, 'img_w': 240, 'img_h': 240}, cv2.cvtColor(img[60:180, 60:180], cv2.COLOR_BGR2GRAY))):
+            # Reject without explicit consent
+            no_consent = c.post('/api/auth/face/enroll/', {'image': frame_url, 'consent': False}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            self.assertEqual(no_consent.status_code, 400)
+
+            # Enroll with consent
+            ok_enroll = c.post('/api/auth/face/enroll/', {'image': frame_url, 'consent': True, 'allow_login': True}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            self.assertEqual(ok_enroll.status_code, 200)
+            self.assertTrue(FaceTemplate.objects.filter(user__email='face@example.com', consent_given=True).exists())
+
+            # Detect endpoint returns box
+            det = c.post('/api/auth/face/detect/', {'image': frame_url}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            self.assertEqual(det.status_code, 200)
+            self.assertTrue(det.json()['detected'])
+
+            # Logout & sign in with camera face
+            out = c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            csrf = out.json()['csrf']
+            face_ok = c.post('/api/auth/face/login/', {'email': 'face@example.com', 'image': frame_url}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            self.assertEqual(face_ok.status_code, 200)
+            self.assertGreaterEqual(face_ok.json()['similarity'], 0.78)
+            csrf = face_ok.json()['csrf']
+
+        # Non-matching random noisy face rejected
+        noisy = np.random.randint(0, 255, (128, 128), dtype=np.uint8)
+        with patch('core.views.detect_single_face', return_value=({'x': 10, 'y': 10, 'w': 100, 'h': 100, 'img_w': 240, 'img_h': 240}, noisy)):
+            c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            csrf = c.get('/api/auth/me/').json()['csrf']
+            bad_face = c.post('/api/auth/face/login/', {'email': 'face@example.com', 'image': frame_url}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            self.assertEqual(bad_face.status_code, 401)
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_full_platform_workflows(self):
+        c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+
+        # 1. Bootstrap + CORS + CSRF
+        boot = c.get('/api/v1/auth/bootstrap/', HTTP_ORIGIN='http://localhost:5173')
+        self.assertEqual(boot.status_code, 200)
+        self.assertEqual(boot.headers.get('Access-Control-Allow-Origin'), 'http://localhost:5173')
+        self.assertEqual(boot.headers.get('Access-Control-Allow-Credentials'), 'true')
+        csrf = boot.json()['csrf']
+
+        # 2. Direct Registration (no OTP) + auto-login + logout + login
+        reg = c.post(
+            '/api/v1/auth/register/',
+            {
+                'name': 'Tester',
+                'email': 'tester@example.com',
+                'password': 'StrongPassword123!',
+                'confirm_password': 'StrongPassword123!',
+                'accept_terms': True,
+            },
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+            HTTP_ORIGIN='http://localhost:5173',
+        )
+        self.assertEqual(reg.status_code, 201)
+        self.assertIn('sessionid', c.cookies)
+        self.assertEqual(reg.json()['user']['passkey_count'], 0)
+        csrf = reg.json()['csrf']
+
+        # Immediate passkey enrollment right after registration (no password re-entry needed)
+        reg_pk_opts = c.post('/api/auth/passkey/register/options/', {'device_name': 'First-Time Face'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(reg_pk_opts.status_code, 200)
+
+        c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        login_res = c.post(
+            '/api/v1/auth/login/',
+            {'email': 'tester@example.com', 'password': 'StrongPassword123!', 'remember_me': True},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(login_res.status_code, 200)
+        self.assertIn('sessionid', c.cookies)
+        csrf = login_res.json()['csrf']
+
+        # 3. Profile & Sessions
+        prof = c.patch('/api/v1/auth/profile/', {'name': 'Updated Tester', 'preferences': {'theme': 'dark', 'creativity': 0.5}}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(prof.status_code, 200)
+        self.assertEqual(prof.json()['name'], 'Updated Tester')
+        self.assertEqual(c.get('/api/v1/auth/sessions/').status_code, 200)
+
+        # 4. Models catalog & Conversation lifecycle
+        with patch.dict(os.environ, {
+            'CONFIRM_GROQ_FREE': 'false',
+            'CONFIRM_GEMINI_FREE': 'false',
+            'CONFIRM_SAMBANOVA_FREE': 'false',
+            'CONFIRM_NVIDIA_FREE': 'false',
+        }):
+            models_res = c.get('/api/v1/models/')
+        self.assertEqual(models_res.status_code, 200)
+        providers_map = {p['id']: p for p in models_res.json()['providers']}
+        for pid in ('openrouter', 'groq', 'gemini', 'sambanova', 'nvidia'):
+            self.assertIn(pid, providers_map)
+        self.assertNotIn('ollama', providers_map)
+        self.assertFalse(providers_map['groq']['available'])
+        self.assertFalse(providers_map['gemini']['available'])
+        self.assertFalse(providers_map['sambanova']['available'])
+        self.assertFalse(providers_map['nvidia']['available'])
+        returned_providers = {m['provider'] for m in models_res.json()['models']}
+        self.assertNotIn('groq', returned_providers)
+        self.assertNotIn('ollama', returned_providers)
+
+        conv_res = c.post('/api/v1/conversations/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(conv_res.status_code, 201)
+        cid = conv_res.json()['id']
+        self.assertEqual(c.patch(f'/api/v1/conversations/{cid}/', {'is_pinned': True, 'title': 'Pinned Chat'}, format='json', HTTP_X_CSRFTOKEN=csrf).status_code, 200)
+        self.assertEqual(c.get('/api/v1/conversations/?q=Pinned').json()[0]['id'], cid)
+        self.assertEqual(c.get('/api/v1/conversations/export/').status_code, 200)
+
+        # 5. Agents (10 predefined + custom + confirmation gate)
+        ag_list = c.get('/api/v1/agents/')
+        self.assertEqual(ag_list.status_code, 200)
+        self.assertEqual(len(ag_list.json()['predefined']), 10)
+        custom_ag = c.post('/api/v1/agents/', {'name': 'QA Agent', 'system_prompt': 'Audit tests carefully.'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(custom_ag.status_code, 201)
+        ex = c.post('/api/v1/agents/executions/', {'agent_slug': custom_ag.json()['slug'], 'objective': 'Review API', 'require_confirmation': True}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(ex.status_code, 201)
+        self.assertEqual(ex.json()['status'], 'awaiting_confirmation')
+
+        # 6. Knowledge Base Upload & Local RAG Retrieval + Consent Enforcement
+        uploaded = SimpleUploadedFile('architecture.md', b'# Nexus Architecture\nDjango handles auth and SQLite or Supabase stores data.', content_type='text/markdown')
+        doc_res = c.post('/api/v1/knowledge/documents/', {'file': uploaded, 'external_ai_consent': 'false'}, HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(doc_res.status_code, 201)
+        rag_res = c.post('/api/v1/knowledge/query/', {'query': 'Django auth SQLite', 'generate_answer': True}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(rag_res.status_code, 200)
+        self.assertTrue(rag_res.json()['consent_required'])
+        self.assertGreater(len(rag_res.json()['excerpts']), 0)
+
+        # 7. Prompt Library, Saved Responses, Model Arena
+        pr = c.get('/api/v1/prompts/')
+        self.assertEqual(pr.status_code, 200)
+        self.assertEqual(len(pr.json()['categories']), 11)
+        first_pid = pr.json()['prompts'][0]['id']
+        self.assertEqual(c.post(f'/api/v1/prompts/{first_pid}/favorite/', {}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['is_favorite'], True)
+
+        sr = c.post('/api/v1/saved-responses/', {'title': 'Note', 'content': 'Saved markdown'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(sr.status_code, 201)
+
+        arena = c.post('/api/v1/arena/', {'prompt': 'Compare sorting algorithms', 'targets': [{'provider': 'openrouter', 'model_id': 'openrouter/free'}, {'provider': 'groq', 'model_id': 'openai/gpt-oss-20b'}]}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(arena.status_code, 201)
+        self.assertEqual(len(arena.json()['results']), 2)
+
+        # 8. Notifications, Analytics & Admin protection
+        self.assertEqual(c.get('/api/v1/notifications/').status_code, 200)
+        self.assertEqual(c.get('/api/v1/analytics/me/').status_code, 200)
+        self.assertEqual(c.get('/api/v1/analytics/admin/').status_code, 403)
+
+        # 9. PasskeyCredential model + passkey list/enroll/options/delete + OpenAPI Schema + Logout
+        pk_obj = PasskeyCredential.objects.create(
+            user=User.objects.get(email='tester@example.com'),
+            credential_id=b'test-cred-id-bytes-123',
+            public_key=b'test-public-key-bytes',
+            device_name='Test Laptop',
+        )
+        self.assertEqual(str(pk_obj), 'Test Laptop')
+        pk_list = c.get('/api/v1/auth/passkey/list/')
+        self.assertEqual(pk_list.status_code, 200)
+        self.assertEqual(pk_list.json()[0]['device_name'], 'Test Laptop')
+        opts = c.post('/api/v1/auth/passkey/options/', {'email': 'tester@example.com'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(opts.status_code, 200)
+        self.assertEqual(len(opts.json()['allowCredentials']), 1)
+        enroll = c.post('/api/v1/auth/passkey/enroll/', {'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(enroll.status_code, 200)
+        self.assertIn('challenge', enroll.json())
+        self.assertEqual(c.delete(f'/api/v1/auth/passkey/{pk_obj.id}/', HTTP_X_CSRFTOKEN=csrf).status_code, 204)
+        self.assertEqual(c.get('/api/schema/').status_code, 200)
+        self.assertEqual(c.post('/api/v1/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf).status_code, 200)
+
+        # 10. Password Reset Request & Confirm
+        c.post('/api/v1/auth/password-reset/request/', {'email': 'tester@example.com'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        reset_code = re.search(r'(\d{6})', mail.outbox[-1].body).group(1)
+        reset_ok = c.post(
+            '/api/v1/auth/password-reset/confirm/',
+            {'email': 'tester@example.com', 'code': reset_code, 'new_password': 'NewStrongPassword123!'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(reset_ok.status_code, 200)

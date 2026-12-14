@@ -1,0 +1,604 @@
+import React, { useEffect, useState } from 'react';
+import { Camera, Check, Download, Edit3, KeyRound, Laptop, Palette, ScanFace, Settings, Shield, Sliders, Trash2, User } from 'lucide-react';
+import FaceCamera from '../components/FaceCamera';
+import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import { api, rootHttp, setCsrfToken } from '../services/api';
+import { deletePasskey, formatPasskeyError, listPasskeys, registerPasskey, renamePasskey } from '../services/passkey';
+
+const TABS = [
+  { id: 'general', label: 'General', icon: User },
+  { id: 'appearance', label: 'Appearance', icon: Palette },
+  { id: 'ai', label: 'AI Preferences', icon: Sliders },
+  { id: 'security', label: 'Security', icon: Shield },
+  { id: 'privacy', label: 'Data & Privacy', icon: Settings },
+];
+
+export default function SettingsPage({ onConversationsRefresh }) {
+  const { user, setUser, refreshProfile } = useAuth();
+  const { theme, setTheme, fontSize, setFontSize, reducedMotion, setReducedMotion } = useTheme();
+  const [tab, setTab] = useState('general');
+  const [name, setName] = useState(user?.name || '');
+  const [prefs, setPrefs] = useState(user?.preferences || {});
+  const [passkeys, setPasskeys] = useState([]);
+  const [faceStatus, setFaceStatus] = useState({ enrolled: false, allow_login: false });
+  const [showFaceCam, setShowFaceCam] = useState(false);
+  const [faceConsent, setFaceConsent] = useState(true);
+  const [sessions, setSessions] = useState([]);
+  const [pkPassword, setPkPassword] = useState('');
+  const [deviceName, setDeviceName] = useState('My Laptop Passkey');
+  const [editingPkId, setEditingPkId] = useState(null);
+  const [editingPkName, setEditingPkName] = useState('');
+  const [pwForm, setPwForm] = useState({ current_password: '', new_password: '' });
+  const [deletePw, setDeletePw] = useState('');
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  const loadSecurity = async () => {
+    const [pks, sess, face] = await Promise.all([
+      listPasskeys(),
+      api('auth/sessions/'),
+      rootHttp.get('/api/auth/face/status/').then((r) => r.data),
+    ]);
+    setPasskeys(pks);
+    setSessions(sess);
+    setFaceStatus(face);
+  };
+
+  useEffect(() => {
+    if (user) {
+      setName(user.name || '');
+      setPrefs(user.preferences || {});
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (tab === 'security') {
+      loadSecurity().catch((e) => setError(e.message));
+    }
+  }, [tab]);
+
+  const saveProfile = async (e) => {
+    e?.preventDefault();
+    setError('');
+    setNotice('');
+    try {
+      const updated = await api('auth/profile/', 'PATCH', {
+        name,
+        preferences: { ...prefs, theme, font_size: fontSize, reduced_motion: reducedMotion },
+      });
+      setUser(updated);
+      setNotice('Preferences saved.');
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleEnrollPasskey = async (e) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    try {
+      const res = await registerPasskey({ deviceName, password: pkPassword });
+      setPkPassword('');
+      setNotice(res.message || 'Biometric passkey registered.');
+      await loadSecurity();
+    } catch (err) {
+      setError(formatPasskeyError(err));
+    }
+  };
+
+  const handleRenamePasskey = async (id) => {
+    setError('');
+    setNotice('');
+    try {
+      await renamePasskey(id, editingPkName, pkPassword);
+      setEditingPkId(null);
+      setNotice('Passkey renamed.');
+      await loadSecurity();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleDeletePasskey = async (id) => {
+    setError('');
+    setNotice('');
+    try {
+      await deletePasskey(id, pkPassword);
+      setPasskeys((prev) => prev.filter((k) => k.id !== id));
+      setNotice('Passkey removed.');
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleEnrollFaceCam = async (imageDataUrl) => {
+    setError('');
+    setNotice('');
+    try {
+      const { data } = await rootHttp.post('/api/auth/face/enroll/', {
+        image: imageDataUrl,
+        consent: faceConsent,
+        allow_login: true,
+        ...(pkPassword ? { password: pkPassword } : {}),
+      });
+      setShowFaceCam(false);
+      setNotice(data.message);
+      await loadSecurity();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleDeleteFaceTemplate = async () => {
+    setError('');
+    setNotice('');
+    try {
+      await rootHttp.delete('/api/auth/face/status/', {
+        data: pkPassword ? { password: pkPassword } : {},
+      });
+      setNotice('Encrypted face template deleted.');
+      await loadSecurity();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    try {
+      const res = await api('auth/change-password/', 'POST', pwForm);
+      if (res.csrf) setCsrfToken(res.csrf);
+      setPwForm({ current_password: '', new_password: '' });
+      setNotice(res.message);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleLogoutOthers = async () => {
+    try {
+      const res = await api('auth/sessions/logout-others/', 'POST', {});
+      setNotice(res.message);
+      await loadSecurity();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleExport = async () => {
+    try {
+      const data = await api('conversations/export/');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'nexus-ai-export.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleClearHistory = async () => {
+    if (!window.confirm('Delete all your conversations permanently?')) return;
+    try {
+      await api('conversations/', 'DELETE');
+      await onConversationsRefresh?.();
+      setNotice('Chat history cleared.');
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleDeleteAccount = async (e) => {
+    e.preventDefault();
+    if (!window.confirm('Permanently delete your Nexus AI account and all data?')) return;
+    try {
+      await api('auth/delete-account/', 'POST', { password: deletePw });
+      setUser(null);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+      <div className="max-w-5xl mx-auto space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold">Profile & Settings</h1>
+          <p className="text-xs nexus-muted mt-1">Manage account preferences, appearance, WebAuthn passkeys, active sessions, and privacy.</p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {TABS.map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setTab(t.id);
+                  setError('');
+                  setNotice('');
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-2 border transition ${
+                  tab === t.id ? 'bg-violet-500/20 border-violet-500 text-violet-300' : 'nexus-card hover:border-violet-500/40'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" /> {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {error && <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">{error}</div>}
+        {notice && <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs">{notice}</div>}
+
+        {tab === 'general' && (
+          <form onSubmit={saveProfile} className="p-6 rounded-2xl nexus-card border space-y-4">
+            <h2 className="font-semibold text-base">General Profile</h2>
+            <div className="grid sm:grid-cols-2 gap-4 text-xs">
+              <label className="space-y-1.5">
+                <span>Full name</span>
+                <input value={name} onChange={(e) => setName(e.target.value)} className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm" />
+              </label>
+              <label className="space-y-1.5">
+                <span>Email address</span>
+                <input disabled value={user?.email || ''} className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm opacity-60" />
+              </label>
+              <label className="space-y-1.5">
+                <span>Avatar URL</span>
+                <input
+                  value={prefs.avatar_url || ''}
+                  onChange={(e) => setPrefs({ ...prefs, avatar_url: e.target.value })}
+                  placeholder="https://..."
+                  className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
+                />
+              </label>
+              <label className="space-y-1.5">
+                <span>Language</span>
+                <select
+                  value={prefs.language || 'en'}
+                  onChange={(e) => setPrefs({ ...prefs, language: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
+                >
+                  <option value="en">English</option>
+                  <option value="es">Spanish</option>
+                  <option value="fr">French</option>
+                  <option value="de">German</option>
+                </select>
+              </label>
+              <label className="space-y-1.5">
+                <span>Time zone</span>
+                <input
+                  value={prefs.timezone || 'UTC'}
+                  onChange={(e) => setPrefs({ ...prefs, timezone: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
+                />
+              </label>
+            </div>
+            <button type="submit" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
+              Save General Settings
+            </button>
+          </form>
+        )}
+
+        {tab === 'appearance' && (
+          <form onSubmit={saveProfile} className="p-6 rounded-2xl nexus-card border space-y-4">
+            <h2 className="font-semibold text-base">Appearance & Accessibility</h2>
+            <div className="grid sm:grid-cols-2 gap-4 text-xs">
+              <label className="space-y-1.5">
+                <span>Theme</span>
+                <select value={theme} onChange={(e) => setTheme(e.target.value)} className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm">
+                  <option value="dark">Dark Mode</option>
+                  <option value="light">Light Mode</option>
+                  <option value="system">System Preference</option>
+                </select>
+              </label>
+              <label className="space-y-1.5">
+                <span>Font size</span>
+                <select value={fontSize} onChange={(e) => setFontSize(e.target.value)} className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm">
+                  <option value="sm">Compact</option>
+                  <option value="md">Standard</option>
+                  <option value="lg">Large</option>
+                </select>
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reducedMotion}
+                onChange={(e) => setReducedMotion(e.target.checked)}
+                className="accent-violet-500"
+              />
+              <span>Reduce motion and disable decorative animations</span>
+            </label>
+            <button type="submit" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
+              Save Appearance
+            </button>
+          </form>
+        )}
+
+        {tab === 'ai' && (
+          <form onSubmit={saveProfile} className="p-6 rounded-2xl nexus-card border space-y-4">
+            <h2 className="font-semibold text-base">AI Preferences</h2>
+            <div className="grid sm:grid-cols-2 gap-4 text-xs">
+              <label className="space-y-1.5">
+                <span>Response length</span>
+                <select
+                  value={prefs.response_length || 'balanced'}
+                  onChange={(e) => setPrefs({ ...prefs, response_length: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
+                >
+                  <option value="concise">Concise</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="detailed">Detailed</option>
+                </select>
+              </label>
+              <label className="space-y-1.5">
+                <span>Creativity (Temperature: {prefs.creativity ?? 0.7})</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="1.2"
+                  step="0.1"
+                  value={prefs.creativity ?? 0.7}
+                  onChange={(e) => setPrefs({ ...prefs, creativity: parseFloat(e.target.value) })}
+                  className="w-full accent-violet-500"
+                />
+              </label>
+            </div>
+            <label className="block space-y-1.5 text-xs">
+              <span>Custom instructions</span>
+              <textarea
+                rows={4}
+                value={prefs.custom_instructions || ''}
+                onChange={(e) => setPrefs({ ...prefs, custom_instructions: e.target.value })}
+                placeholder="Tell Nexus AI how you prefer responses structured…"
+                className="w-full p-3 rounded-xl nexus-surface border text-sm"
+              />
+            </label>
+            <button type="submit" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
+              Save AI Preferences
+            </button>
+          </form>
+        )}
+
+        {tab === 'security' && (
+          <div className="space-y-6">
+            <div className="p-6 rounded-2xl nexus-card border space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-semibold text-base flex items-center gap-2">
+                  <Camera className="w-5 h-5 text-cyan-400" /> Camera Face Recognition (OpenCV · Experimental)
+                </h2>
+                <span className={`text-[11px] px-2.5 py-0.5 rounded-full ${faceStatus.enrolled ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-500/15 nexus-muted'}`}>
+                  {faceStatus.enrolled ? 'Face Enrolled' : 'Not Enrolled'}
+                </span>
+              </div>
+              <p className="text-xs nexus-muted">
+                Capture your face with your webcam to store a Fernet-encrypted facial template (raw camera images are discarded). Experimental 2D camera check; keep a strong password.
+              </p>
+              <label className="flex items-start gap-2 text-xs nexus-muted cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={faceConsent}
+                  onChange={(e) => setFaceConsent(e.target.checked)}
+                  className="mt-0.5 accent-violet-500"
+                />
+                <span>I consent to storing an encrypted facial template for experimental camera sign-in.</span>
+              </label>
+
+              {showFaceCam ? (
+                <FaceCamera
+                  mode="enroll"
+                  consentChecked={faceConsent}
+                  onCapture={handleEnrollFaceCam}
+                  onClose={() => setShowFaceCam(false)}
+                />
+              ) : (
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowFaceCam(true)}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-600 text-white text-xs font-semibold inline-flex items-center gap-2"
+                  >
+                    <Camera className="w-4 h-4" /> {faceStatus.enrolled ? 'Re-enroll Face with Camera' : 'Open Camera to Enroll Face'}
+                  </button>
+                  {faceStatus.enrolled && (
+                    <button
+                      type="button"
+                      onClick={handleDeleteFaceTemplate}
+                      className="px-4 py-2 rounded-xl border border-rose-500/40 text-rose-300 text-xs font-semibold inline-flex items-center gap-2"
+                    >
+                      <Trash2 className="w-4 h-4" /> Remove Face Template
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <form onSubmit={handleEnrollPasskey} className="p-6 rounded-2xl nexus-card border space-y-4">
+              <h2 className="font-semibold text-base flex items-center gap-2">
+                <ScanFace className="w-5 h-5 text-violet-400" /> Biometric Passkeys (WebAuthn / FIDO2)
+              </h2>
+              <p className="text-xs nexus-muted">
+                Your device chooses the verification method (Windows Hello, Face ID, Touch ID, fingerprint, or PIN). Raw biometrics never leave your device.
+              </p>
+              <div className="grid sm:grid-cols-2 gap-3 text-xs">
+                <input
+                  value={deviceName}
+                  onChange={(e) => setDeviceName(e.target.value)}
+                  placeholder="Device label (e.g. Work Laptop)"
+                  className="px-3 py-2 rounded-xl nexus-surface border text-sm"
+                />
+                <input
+                  type="password"
+                  value={pkPassword}
+                  onChange={(e) => setPkPassword(e.target.value)}
+                  placeholder="Password (required if session >10m old)"
+                  className="px-3 py-2 rounded-xl nexus-surface border text-sm"
+                />
+              </div>
+              <button type="submit" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold inline-flex items-center gap-2">
+                <ScanFace className="w-4 h-4" /> Register Biometric Passkey
+              </button>
+
+              <div className="pt-3 border-t border-[var(--border-color)] space-y-2">
+                <div className="text-xs font-semibold">Registered Devices ({passkeys.length})</div>
+                {passkeys.length === 0 ? (
+                  <p className="text-xs nexus-muted">No biometric passkeys registered yet.</p>
+                ) : (
+                  passkeys.map((k) => (
+                    <div key={k.id} className="p-3 rounded-xl nexus-surface border flex items-center justify-between gap-2 text-xs">
+                      {editingPkId === k.id ? (
+                        <div className="flex-1 flex items-center gap-2">
+                          <input
+                            value={editingPkName}
+                            onChange={(e) => setEditingPkName(e.target.value)}
+                            className="flex-1 px-2.5 py-1 rounded-lg nexus-card border text-xs"
+                          />
+                          <button type="button" onClick={() => handleRenamePasskey(k.id)} className="text-emerald-400 inline-flex items-center gap-1">
+                            <Check className="w-3.5 h-3.5" /> Save
+                          </button>
+                          <button type="button" onClick={() => setEditingPkId(null)} className="nexus-muted">Cancel</button>
+                        </div>
+                      ) : (
+                        <>
+                          <div>
+                            <div className="font-medium flex items-center gap-2">
+                              <Laptop className="w-3.5 h-3.5 text-violet-400" />
+                              <span>{k.device_name}</span>
+                              {k.backed_up && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300">Synced</span>
+                              )}
+                            </div>
+                            <div className="text-[11px] nexus-muted">
+                              Registered {new Date(k.created_at).toLocaleDateString()}
+                              {k.last_used_at ? ` · Last used ${new Date(k.last_used_at).toLocaleDateString()}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingPkId(k.id);
+                                setEditingPkName(k.device_name);
+                              }}
+                              className="text-violet-400 hover:underline inline-flex items-center gap-1"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" /> Rename
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePasskey(k.id)}
+                              className="text-rose-400 hover:underline inline-flex items-center gap-1"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" /> Remove
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </form>
+
+            <form onSubmit={handleChangePassword} className="p-6 rounded-2xl nexus-card border space-y-3">
+              <h2 className="font-semibold text-base flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-violet-400" /> Change Password
+              </h2>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <input
+                  type="password"
+                  required
+                  placeholder="Current password"
+                  value={pwForm.current_password}
+                  onChange={(e) => setPwForm({ ...pwForm, current_password: e.target.value })}
+                  className="px-3 py-2 rounded-xl nexus-surface border text-sm"
+                />
+                <input
+                  type="password"
+                  required
+                  placeholder="New password (min 10 chars)"
+                  value={pwForm.new_password}
+                  onChange={(e) => setPwForm({ ...pwForm, new_password: e.target.value })}
+                  className="px-3 py-2 rounded-xl nexus-surface border text-sm"
+                />
+              </div>
+              <button type="submit" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
+                Update Password
+              </button>
+            </form>
+
+            <div className="p-6 rounded-2xl nexus-card border space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-semibold text-base">Active Sessions ({sessions.length})</h2>
+                <button type="button" onClick={handleLogoutOthers} className="text-xs text-rose-400 hover:underline">
+                  Sign out all other sessions
+                </button>
+              </div>
+              <div className="space-y-2">
+                {sessions.map((s) => (
+                  <div key={s.id} className="p-3 rounded-xl nexus-surface border text-xs flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{s.user_agent || 'Browser session'}</div>
+                      <div className="text-[11px] nexus-muted">IP: {s.ip_address || 'local'}</div>
+                    </div>
+                    {s.is_current && <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[10px]">Current</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'privacy' && (
+          <div className="space-y-4">
+            <div className="p-6 rounded-2xl nexus-card border space-y-3">
+              <h2 className="font-semibold text-base">Export & History Controls</h2>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={handleExport}
+                  className="px-4 py-2 rounded-xl border border-[var(--border-color)] hover:border-violet-500 text-xs font-medium inline-flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4" /> Export All Conversations (JSON)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearHistory}
+                  className="px-4 py-2 rounded-xl border border-rose-500/40 text-rose-300 hover:bg-rose-500/10 text-xs font-medium inline-flex items-center gap-2"
+                >
+                  <Trash2 className="w-4 h-4" /> Clear Chat History
+                </button>
+              </div>
+            </div>
+
+            <form onSubmit={handleDeleteAccount} className="p-6 rounded-2xl nexus-card border border-rose-500/30 space-y-3">
+              <h2 className="font-semibold text-base text-rose-400">Delete Account</h2>
+              <p className="text-xs nexus-muted">Confirm your password to permanently erase your account, conversations, and Knowledge Base.</p>
+              <div className="flex flex-wrap gap-3">
+                <input
+                  type="password"
+                  value={deletePw}
+                  onChange={(e) => setDeletePw(e.target.value)}
+                  placeholder="Confirm password"
+                  className="px-3 py-2 rounded-xl nexus-surface border text-sm"
+                />
+                <button type="submit" className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold">
+                  Delete Account Permanently
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

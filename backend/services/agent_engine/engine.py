@@ -1,0 +1,277 @@
+import time
+from django.db import transaction
+from apps.agents.models import CustomAgent, AgentExecution, AgentExecutionStep
+from services.ai_providers.providers import reply
+from services.model_router.router import select_best_model
+from services.rag_engine.rag import retrieve_chunks, build_rag_prompt
+
+PREDEFINED_AGENTS = [
+    {
+        'slug': 'coding-agent',
+        'name': 'Coding Agent',
+        'icon': 'Code2',
+        'description': 'Writes clean, production-grade code, debugs errors, and reviews architecture.',
+        'system_prompt': 'You are the Nexus Coding Agent. Provide clear, secure, well-structured code with edge-case handling and concise tests.',
+        'supported_tools': ['structured_plan', 'code_review', 'rag_search'],
+        'default_temperature': 0.3,
+    },
+    {
+        'slug': 'research-agent',
+        'name': 'Research Agent',
+        'icon': 'Search',
+        'description': 'Breaks complex topics into structured questions, synthesizes evidence, and highlights gaps honestly.',
+        'system_prompt': 'You are the Nexus Research Agent. Organize findings clearly, distinguish verified facts from hypotheses, and never fabricate citations or URLs.',
+        'supported_tools': ['structured_plan', 'rag_search', 'synthesis'],
+        'default_temperature': 0.4,
+    },
+    {
+        'slug': 'data-analysis-agent',
+        'name': 'Data Analysis Agent',
+        'icon': 'BarChart3',
+        'description': 'Analyzes CSV/JSON datasets, metrics, trends, and statistical takeaways.',
+        'system_prompt': 'You are the Nexus Data Analysis Agent. Explain quantitative findings, anomalies, and actionable insights clearly.',
+        'supported_tools': ['structured_plan', 'rag_search', 'metric_summary'],
+        'default_temperature': 0.3,
+    },
+    {
+        'slug': 'study-assistant',
+        'name': 'Study Assistant',
+        'icon': 'GraduationCap',
+        'description': 'Teaches concepts step-by-step with analogies, practice quizzes, and flashcards.',
+        'system_prompt': 'You are the Nexus Study Assistant. Adapt explanations to the learner level and include self-check questions.',
+        'supported_tools': ['structured_plan', 'rag_search', 'quiz_generator'],
+        'default_temperature': 0.6,
+    },
+    {
+        'slug': 'resume-builder',
+        'name': 'Resume Builder',
+        'icon': 'FileUser',
+        'description': 'Crafts ATS-friendly impact bullets, summaries, and tailored cover letters.',
+        'system_prompt': 'You are the Nexus Resume Builder. Use measurable impact framing without inventing credentials or experience.',
+        'supported_tools': ['structured_plan', 'rag_search', 'draft_outline'],
+        'default_temperature': 0.5,
+    },
+    {
+        'slug': 'interview-prep-agent',
+        'name': 'Interview Prep Agent',
+        'icon': 'Briefcase',
+        'description': 'Runs technical & behavioral mock interviews with structured rubric feedback.',
+        'system_prompt': 'You are the Nexus Interview Preparation Agent. Give realistic interview questions, STAR feedback, and coding hints.',
+        'supported_tools': ['structured_plan', 'rubric_eval'],
+        'default_temperature': 0.5,
+    },
+    {
+        'slug': 'content-writing-agent',
+        'name': 'Content Writing Agent',
+        'icon': 'PenTool',
+        'description': 'Drafts articles, technical documentation, product copy, and polished communications.',
+        'system_prompt': 'You are the Nexus Content Writing Agent. Write crisp, engaging, audience-aligned prose without fluff.',
+        'supported_tools': ['structured_plan', 'draft_outline'],
+        'default_temperature': 0.7,
+    },
+    {
+        'slug': 'business-assistant',
+        'name': 'Business Assistant',
+        'icon': 'Building2',
+        'description': 'Supports strategy memos, SWOT analyses, OKRs, and executive summaries.',
+        'system_prompt': 'You are the Nexus Business Assistant. Deliver concise, decision-oriented executive memos.',
+        'supported_tools': ['structured_plan', 'swot_matrix'],
+        'default_temperature': 0.5,
+    },
+    {
+        'slug': 'project-planning-agent',
+        'name': 'Project Planning Agent',
+        'icon': 'Kanban',
+        'description': 'Turns goals into phased roadmaps, milestones, risk registers, and task breakdowns.',
+        'system_prompt': 'You are the Nexus Project Planning Agent. Break initiatives into concrete milestones, dependencies, and mitigations.',
+        'supported_tools': ['structured_plan', 'milestone_planner'],
+        'default_temperature': 0.4,
+    },
+    {
+        'slug': 'document-analysis-agent',
+        'name': 'Document Analysis Agent',
+        'icon': 'FileSearch',
+        'description': 'Extracts key clauses, obligations, summaries, and Q&A from uploaded documents.',
+        'system_prompt': 'You are the Nexus Document Analysis Agent. Ground every claim in provided document excerpts and flag ambiguities.',
+        'supported_tools': ['structured_plan', 'rag_search'],
+        'default_temperature': 0.2,
+    },
+]
+
+PREDEFINED_BY_SLUG = {a['slug']: a for a in PREDEFINED_AGENTS}
+
+
+def get_agent_spec(user, slug: str) -> dict:
+    if slug in PREDEFINED_BY_SLUG:
+        return {**PREDEFINED_BY_SLUG[slug], 'is_custom': False, 'provider': 'auto', 'model_id': '', 'max_tokens': 1024}
+    custom = CustomAgent.objects.filter(user=user, slug=slug).first()
+    if custom:
+        return {
+            'slug': custom.slug,
+            'name': custom.name,
+            'icon': custom.icon,
+            'description': custom.description,
+            'system_prompt': custom.system_prompt + (f'\n\nAdditional instructions:\n{custom.instructions}' if custom.instructions else ''),
+            'supported_tools': custom.enabled_tools or ['structured_plan'],
+            'default_temperature': custom.temperature,
+            'provider': custom.provider,
+            'model_id': custom.model_id,
+            'max_tokens': custom.max_tokens,
+            'is_custom': True,
+            'custom_obj': custom,
+        }
+    raise ValueError('Agent not found.')
+
+
+def run_agent_workflow(user, slug: str, objective: str, provider: str = 'auto', model_id: str = '', use_rag: bool = False, document_ids: list[int] | None = None, require_confirmation: bool = False, confirmed: bool = False) -> AgentExecution:
+    spec = get_agent_spec(user, slug)
+    t0 = time.monotonic()
+
+    plan = [
+        {'step': 1, 'title': 'Analyze objective & constraints', 'tool': 'structured_plan'},
+        {'step': 2, 'title': 'Retrieve grounded workspace knowledge' if use_rag else 'Prepare domain context & tool inputs', 'tool': 'rag_search' if use_rag else 'context_builder'},
+        {'step': 3, 'title': 'Confirm external action parameters' if require_confirmation else 'Execute AI synthesis & validation', 'tool': 'confirmation_gate' if require_confirmation else 'llm_synthesis'},
+        {'step': 4, 'title': 'Validate output & format final response', 'tool': 'validator'},
+    ]
+
+    with transaction.atomic():
+        execution = AgentExecution.objects.create(
+            user=user,
+            agent_slug=spec['slug'],
+            custom_agent=spec.get('custom_obj'),
+            objective=objective,
+            plan=plan,
+            status='running',
+        )
+
+        # Step 1: Objective analysis
+        AgentExecutionStep.objects.create(
+            execution=execution,
+            step_number=1,
+            title=plan[0]['title'],
+            tool_name='structured_plan',
+            status='completed',
+            input_data={'objective': objective[:500]},
+            output_data={'agent': spec['name'], 'plan_steps': len(plan)},
+        )
+
+        # Step 2: Permitted tool execution (RAG if requested)
+        excerpts = []
+        if use_rag:
+            excerpts = retrieve_chunks(user, objective, document_ids=document_ids, top_k=4)
+            if excerpts and not all(e['external_ai_consent'] for e in excerpts):
+                execution.status = 'failed'
+                execution.error_message = 'External AI consent is required on uploaded documents before sending excerpts to an AI provider.'
+                execution.save(update_fields=['status', 'error_message', 'updated_at'])
+                AgentExecutionStep.objects.create(
+                    execution=execution,
+                    step_number=2,
+                    title=plan[1]['title'],
+                    tool_name='rag_search',
+                    status='failed',
+                    output_data={'error': execution.error_message},
+                )
+                return execution
+
+        AgentExecutionStep.objects.create(
+            execution=execution,
+            step_number=2,
+            title=plan[1]['title'],
+            tool_name=plan[1]['tool'],
+            status='completed',
+            output_data={'retrieved_excerpts': len(excerpts)},
+        )
+
+        # Optional confirmation gate for consequential actions
+        if require_confirmation and not confirmed:
+            AgentExecutionStep.objects.create(
+                execution=execution,
+                step_number=3,
+                title=plan[2]['title'],
+                tool_name='confirmation_gate',
+                status='awaiting_confirmation',
+                requires_confirmation=True,
+                confirmed=False,
+                output_data={'message': 'User confirmation required before running external AI synthesis.'},
+            )
+            execution.status = 'awaiting_confirmation'
+            execution.save(update_fields=['status', 'updated_at'])
+            return execution
+
+    return _complete_agent_execution(execution, spec, objective, excerpts, provider, model_id, t0)
+
+
+def resume_agent_execution(execution: AgentExecution, provider: str = 'auto', model_id: str = '') -> AgentExecution:
+    spec = get_agent_spec(execution.user, execution.agent_slug)
+    step3 = execution.steps.filter(step_number=3).first()
+    if step3:
+        step3.confirmed = True
+        step3.status = 'completed'
+        step3.save(update_fields=['confirmed', 'status'])
+    execution.status = 'running'
+    execution.save(update_fields=['status', 'updated_at'])
+    return _complete_agent_execution(execution, spec, execution.objective, [], provider, model_id, time.monotonic())
+
+
+def _complete_agent_execution(execution: AgentExecution, spec: dict, objective: str, excerpts: list[dict], provider: str, model_id: str, t0: float) -> AgentExecution:
+    chosen_provider = provider if provider != 'auto' else spec.get('provider', 'auto')
+    chosen_model = model_id or spec.get('model_id', '')
+    try:
+        if chosen_provider == 'auto':
+            routed = select_best_model(objective, has_documents=bool(excerpts))
+            chosen_provider = routed['provider']
+            chosen_model = routed['model_id']
+        prompt_text = build_rag_prompt(objective, excerpts) if excerpts else objective
+        messages = [
+            {'role': 'system', 'content': spec['system_prompt']},
+            {'role': 'user', 'content': prompt_text},
+        ]
+        result = reply(
+            chosen_provider,
+            messages,
+            model_id=chosen_model or None,
+            temperature=spec.get('default_temperature', 0.5),
+            max_tokens=spec.get('max_tokens', 1024),
+            user=execution.user,
+            endpoint='agent_execute',
+        )
+        AgentExecutionStep.objects.update_or_create(
+            execution=execution,
+            step_number=3,
+            defaults={
+                'title': 'Execute AI synthesis & validation',
+                'tool_name': 'llm_synthesis',
+                'status': 'completed',
+                'output_data': {'provider': result['provider'], 'model': result['model'], 'duration_ms': result['duration_ms']},
+            },
+        )
+        AgentExecutionStep.objects.update_or_create(
+            execution=execution,
+            step_number=4,
+            defaults={
+                'title': 'Validate output & format final response',
+                'tool_name': 'validator',
+                'status': 'completed',
+                'output_data': {'verified_length': len(result['content'])},
+            },
+        )
+        execution.status = 'completed'
+        execution.final_response = result['content']
+        execution.duration_ms = int((time.monotonic() - t0) * 1000)
+        execution.save(update_fields=['status', 'final_response', 'duration_ms', 'updated_at'])
+    except Exception as exc:
+        execution.status = 'failed'
+        execution.error_message = str(exc)
+        execution.duration_ms = int((time.monotonic() - t0) * 1000)
+        execution.save(update_fields=['status', 'error_message', 'duration_ms', 'updated_at'])
+        AgentExecutionStep.objects.update_or_create(
+            execution=execution,
+            step_number=3,
+            defaults={
+                'title': 'Execute AI synthesis & validation',
+                'tool_name': 'llm_synthesis',
+                'status': 'failed',
+                'output_data': {'error': str(exc)},
+            },
+        )
+    return execution
