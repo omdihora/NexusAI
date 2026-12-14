@@ -1,5 +1,8 @@
 import axios from 'axios';
 
+const API_ORIGIN = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const apiUrl = (path) => `${API_ORIGIN}${path}`;
+
 let csrfToken = '';
 
 function readCookie(name) {
@@ -17,7 +20,7 @@ export function getCsrfToken() {
 }
 
 async function fetchFreshCsrf() {
-  const res = await axios.get('/api/v1/auth/bootstrap/', { withCredentials: true });
+  const res = await axios.get(apiUrl('/api/v1/auth/bootstrap/'), { withCredentials: true });
   if (res?.data?.csrf) {
     csrfToken = res.data.csrf;
   }
@@ -77,7 +80,7 @@ function attachInterceptors(instance) {
 }
 
 export const rootHttp = axios.create({
-  baseURL: '/',
+  baseURL: API_ORIGIN || '/',
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
@@ -85,7 +88,7 @@ export const rootHttp = axios.create({
 });
 
 export const http = axios.create({
-  baseURL: '/api/v1/',
+  baseURL: apiUrl('/api/v1/'),
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
@@ -117,9 +120,9 @@ export async function uploadFile(path, formData) {
 
 export async function streamConversationMessage(conversationId, payload, handlers, signal) {
   const tok = getCsrfToken() || (await fetchFreshCsrf());
-  const res = await fetch(`/api/v1/conversations/${conversationId}/stream/`, {
+  const res = await fetch(apiUrl(`/api/v1/conversations/${conversationId}/stream/`), {
     method: 'POST',
-    credentials: 'same-origin',
+    credentials: 'include',
     signal,
     headers: {
       'Content-Type': 'application/json',

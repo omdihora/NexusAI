@@ -18,6 +18,9 @@ if not DEBUG and SECRET_KEY == 'local-development-only-change-this':
 ALLOWED_HOSTS = [
     h.strip() for h in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h.strip()
 ]
+RENDER_EXTERNAL_HOSTNAME = os.getenv('RENDER_EXTERNAL_HOSTNAME', '').strip()
+if RENDER_EXTERNAL_HOSTNAME and RENDER_EXTERNAL_HOSTNAME not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
 
 ROOT_URLCONF = 'nexus.urls'
 WSGI_APPLICATION = 'nexus.wsgi.application'
@@ -45,6 +48,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -105,23 +109,32 @@ SPECTACULAR_SETTINGS = {
     'SERVE_INCLUDE_SCHEMA': False,
 }
 
-FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173')
+def _split_origins(raw):
+    return [o.strip().rstrip('/') for o in raw.split(',') if o.strip()]
+
+
+FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173').split(',')[0].strip().rstrip('/')
 WEBAUTHN_RP_ID = os.getenv('WEBAUTHN_RP_ID', 'localhost')
-WEBAUTHN_ORIGIN = os.getenv('WEBAUTHN_ORIGIN', FRONTEND_URL)
+WEBAUTHN_ORIGIN = os.getenv('WEBAUTHN_ORIGIN', FRONTEND_URL).rstrip('/')
 
-CORS_ALLOWED_ORIGINS = [
-    o.strip() for o in os.getenv('CORS_ALLOWED_ORIGINS', FRONTEND_URL).split(',') if o.strip()
-]
+CORS_ALLOWED_ORIGINS = _split_origins(os.getenv('CORS_ALLOWED_ORIGINS', os.getenv('FRONTEND_URL', 'http://localhost:5173')))
 CORS_ALLOW_CREDENTIALS = True
-CSRF_TRUSTED_ORIGINS = [
-    o.strip() for o in os.getenv('CSRF_TRUSTED_ORIGINS', FRONTEND_URL).split(',') if o.strip()
-]
+CSRF_TRUSTED_ORIGINS = _split_origins(os.getenv('CSRF_TRUSTED_ORIGINS', os.getenv('FRONTEND_URL', 'http://localhost:5173')))
+if RENDER_EXTERNAL_HOSTNAME:
+    render_origin = f'https://{RENDER_EXTERNAL_HOSTNAME}'
+    if render_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(render_origin)
 
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    USE_X_FORWARDED_HOST = True
+
+CROSS_SITE_COOKIES = os.getenv('CROSS_SITE_COOKIES', 'false' if DEBUG else 'true').lower() == 'true'
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
-SESSION_COOKIE_SAMESITE = 'Lax'
-CSRF_COOKIE_SAMESITE = 'Lax'
+SESSION_COOKIE_SAMESITE = 'None' if (not DEBUG and CROSS_SITE_COOKIES) else 'Lax'
+CSRF_COOKIE_SAMESITE = 'None' if (not DEBUG and CROSS_SITE_COOKIES) else 'Lax'
 SESSION_COOKIE_AGE = 60 * 60 * 24 * 14  # 14 days when Remember Me is enabled
 
 EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
