@@ -113,7 +113,7 @@ export default function AuthPage() {
         setMode('login');
       }
     } catch (err) {
-      setError(err.message);
+      setError(typeof err?.message === 'string' && err.message ? err.message : 'Request failed.');
     } finally {
       setBusy(false);
     }
@@ -135,7 +135,7 @@ export default function AuthPage() {
         navigate('/dashboard');
       }, 600);
     } catch (err) {
-      setError(err.message);
+      setError(typeof err?.message === 'string' && err.message ? err.message : 'Request failed.');
     } finally {
       setBusy(false);
     }
@@ -154,7 +154,7 @@ export default function AuthPage() {
       await refreshMe();
       navigate('/dashboard');
     } catch (err) {
-      setError(err.message);
+      setError(typeof err?.message === 'string' && err.message ? err.message : 'Request failed.');
     } finally {
       setBusy(false);
     }

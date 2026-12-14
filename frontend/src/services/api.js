@@ -3,6 +3,63 @@ import axios from 'axios';
 const API_ORIGIN = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 const apiUrl = (path) => `${API_ORIGIN}${path}`;
 
+function formatErrorValue(val) {
+  if (!val) return '';
+  if (typeof val === 'string') return val.trim();
+  if (Array.isArray(val)) return val.map(formatErrorValue).filter(Boolean).join(' ');
+  if (typeof val === 'object') {
+    if (typeof val.message === 'string' && val.message.trim()) return val.message.trim();
+    if (typeof val.detail === 'string' && val.detail.trim()) return val.detail.trim();
+    if (typeof val.error === 'string' && val.error.trim()) return val.error.trim();
+    const parts = Object.entries(val)
+      .map(([k, v]) => {
+        const s = formatErrorValue(v);
+        return s ? `${k}: ${s}` : '';
+      })
+      .filter(Boolean);
+    if (parts.length) return parts.join('; ');
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return '';
+    }
+  }
+  return String(val);
+}
+
+function extractApiError(error) {
+  const status = error?.response?.status;
+  const data = error?.response?.data;
+
+  if (typeof data === 'string') {
+    const trimmed = data.trim();
+    if (trimmed.startsWith('<')) {
+      if (import.meta.env.PROD && !API_ORIGIN) {
+        return 'Backend API is unreachable from this Vercel frontend. Set VITE_API_URL in Vercel Environment Variables to your Render backend URL and redeploy.';
+      }
+      return `Backend returned an HTML error page (HTTP ${status || 'error'}). Check your backend server logs.`;
+    }
+    if (trimmed) return trimmed.slice(0, 300);
+  }
+
+  if (data && typeof data === 'object') {
+    const inner = formatErrorValue(data.error) || formatErrorValue(data.detail) || formatErrorValue(data.message);
+    if (inner) {
+      if (import.meta.env.PROD && !API_ORIGIN && (status === 404 || status === 405 || data?.error?.code)) {
+        return `${inner} — Also verify VITE_API_URL is set in Vercel to your Render backend URL and redeploy.`;
+      }
+      return inner;
+    }
+    const flattened = formatErrorValue(data);
+    if (flattened) return flattened;
+  }
+
+  if (error?.message === 'Network Error') {
+    return 'Cannot reach backend server (Network / CORS error). Verify VITE_API_URL in Vercel and FRONTEND_URL on Render.';
+  }
+  return typeof error?.message === 'string' && error.message ? error.message : 'Request failed';
+}
+
 let csrfToken = '';
 
 function readCookie(name) {
@@ -69,12 +126,7 @@ function attachInterceptors(instance) {
           // fall through to formatted error
         }
       }
-      const msg =
-        error?.response?.data?.error ||
-        error?.response?.data?.detail ||
-        error?.message ||
-        'Request failed';
-      return Promise.reject(new Error(msg));
+      return Promise.reject(new Error(extractApiError(error)));
     }
   );
 }
@@ -135,7 +187,7 @@ export async function streamConversationMessage(conversationId, payload, handler
     let errText = 'Streaming request failed';
     try {
       const j = await res.json();
-      errText = j.error || j.detail || errText;
+      errText = extractApiError({ response: { status: res.status, data: j } });
     } catch {
       // ignore non-JSON error
     }
