@@ -1,4 +1,5 @@
 from pathlib import Path
+from urllib.parse import urlparse
 import os
 from dotenv import load_dotenv
 import dj_database_url
@@ -112,12 +113,22 @@ SPECTACULAR_SETTINGS = {
 }
 
 def _split_origins(raw):
-    return [o.strip().rstrip('/') for o in raw.split(',') if o.strip()]
+    out = []
+    for o in raw.split(','):
+        val = o.strip().rstrip('/')
+        if not val:
+            continue
+        if not val.startswith(('http://', 'https://')):
+            scheme = 'http' if ('localhost' in val or '127.0.0.1' in val) else 'https'
+            val = f'{scheme}://{val}'
+        out.append(val)
+    return out
 
 
-FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173').split(',')[0].strip().rstrip('/')
-WEBAUTHN_RP_ID = os.getenv('WEBAUTHN_RP_ID', 'localhost')
-WEBAUTHN_ORIGIN = os.getenv('WEBAUTHN_ORIGIN', FRONTEND_URL).rstrip('/')
+FRONTEND_URL = _split_origins(os.getenv('FRONTEND_URL', 'http://localhost:5173'))[0]
+_default_rp_id = urlparse(FRONTEND_URL).hostname or 'localhost'
+WEBAUTHN_RP_ID = os.getenv('WEBAUTHN_RP_ID') or _default_rp_id
+WEBAUTHN_ORIGIN = (os.getenv('WEBAUTHN_ORIGIN') or FRONTEND_URL).rstrip('/')
 
 CORS_ALLOWED_ORIGINS = _split_origins(os.getenv('CORS_ALLOWED_ORIGINS', os.getenv('FRONTEND_URL', 'http://localhost:5173')))
 CORS_ALLOWED_ORIGIN_REGEXES = [
@@ -131,6 +142,12 @@ if any('.vercel.app' in o for o in CORS_ALLOWED_ORIGINS) or RENDER_EXTERNAL_HOST
         CORS_ALLOWED_ORIGIN_REGEXES.append(vercel_regex)
     if 'https://*.vercel.app' not in CSRF_TRUSTED_ORIGINS:
         CSRF_TRUSTED_ORIGINS.append('https://*.vercel.app')
+if any('.onrender.com' in o for o in CORS_ALLOWED_ORIGINS) or RENDER_EXTERNAL_HOSTNAME:
+    render_regex = r'^https://nexus-[a-z0-9-]+\.onrender\.com$'
+    if render_regex not in CORS_ALLOWED_ORIGIN_REGEXES:
+        CORS_ALLOWED_ORIGIN_REGEXES.append(render_regex)
+    if 'https://*.onrender.com' not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append('https://*.onrender.com')
 if RENDER_EXTERNAL_HOSTNAME:
     render_origin = f'https://{RENDER_EXTERNAL_HOSTNAME}'
     if render_origin not in CSRF_TRUSTED_ORIGINS:
