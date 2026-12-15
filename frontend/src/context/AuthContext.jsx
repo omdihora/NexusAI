@@ -32,6 +32,7 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     try {
+      sessionStorage.setItem('nexus_just_logged_out', '1');
       const { data } = await rootHttp.post('/api/auth/logout/', {});
       if (data?.csrf) setCsrfToken(data.csrf);
     } finally {

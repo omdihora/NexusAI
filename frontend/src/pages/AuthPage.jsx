@@ -38,7 +38,14 @@ export default function AuthPage() {
   const [mode, setMode] = useState(params.get('mode') === 'register' ? 'register' : 'login'); // login | register | enroll_face | reset_req | reset_confirm
   const [pendingUser, setPendingUser] = useState(null);
   const [faceConsent, setFaceConsent] = useState(true);
-  const [showLoginCam, setShowLoginCam] = useState(false);
+  const [showLoginCam, setShowLoginCam] = useState(
+    () =>
+      params.get('mode') === 'face' ||
+      (params.get('mode') !== 'register' &&
+        typeof sessionStorage !== 'undefined' &&
+        sessionStorage.getItem('nexus_just_logged_out') !== '1')
+  );
+  const [faceVerified, setFaceVerified] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -57,13 +64,18 @@ export default function AuthPage() {
 
   useEffect(() => {
     const m = params.get('mode');
-    if (m && ['login', 'register'].includes(m)) {
+    if (m === 'face') {
+      setMode('login');
+      setShowLoginCam(true);
+    } else if (m && ['login', 'register'].includes(m)) {
       setMode((prev) => (prev === 'enroll_face' ? prev : m));
+      if (m === 'register') setShowLoginCam(false);
     }
   }, [params]);
 
   const switchMode = (nextMode) => {
     setShowLoginCam(false);
+    setFaceVerified(false);
     setError('');
     setNotice('');
     setMode(nextMode);
@@ -96,6 +108,7 @@ export default function AuthPage() {
       } else if (mode === 'login') {
         const res = await api('auth/login/', 'POST', { email, password, remember_me: rememberMe });
         if (res.csrf) setCsrfToken(res.csrf);
+        sessionStorage.removeItem('nexus_just_logged_out');
         setUser(res.user);
         navigate('/dashboard');
       } else if (mode === 'reset_req') {
@@ -119,42 +132,68 @@ export default function AuthPage() {
     }
   };
 
-  const handleCameraEnroll = async (imageDataUrl) => {
+  const handleCameraEnroll = async (payload) => {
     setBusy(true);
     setError('');
     try {
-      const { data } = await rootHttp.post('/api/auth/face/enroll/', {
-        image: imageDataUrl,
-        consent: faceConsent,
-        allow_login: true,
-      });
-      setNotice(data.message || 'Face enrolled! Signing you in…');
+      const body =
+        typeof payload === 'string'
+          ? { image: payload, consent: faceConsent, allow_login: true }
+          : {
+              frames: payload.frames,
+              image: payload.image,
+              challenge: payload.challenge,
+              client_liveness: payload.client_liveness,
+              consent: faceConsent,
+              allow_login: true,
+            };
+      const { data } = await rootHttp.post('/api/auth/face/enroll/', body);
+      setFaceVerified(true);
+      sessionStorage.removeItem('nexus_just_logged_out');
+      setNotice(data.message || 'Multi-angle Face ID enrolled! Signing you in…');
       const verifiedUser = await refreshMe();
       setTimeout(() => {
         setUser(verifiedUser || pendingUser);
         navigate('/dashboard');
-      }, 600);
+      }, 650);
+      return true;
     } catch (err) {
-      setError(typeof err?.message === 'string' && err.message ? err.message : 'Request failed.');
+      setError(typeof err?.message === 'string' && err.message ? err.message : 'Face enrollment failed.');
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const handleCameraLogin = async (imageDataUrl) => {
+  const handleCameraLogin = async (payload) => {
     setBusy(true);
     setError('');
     try {
-      const { data } = await rootHttp.post('/api/auth/face/login/', {
-        email: email.trim(),
-        image: imageDataUrl,
-      });
+      const body =
+        typeof payload === 'string'
+          ? { email: email.trim(), image: payload }
+          : {
+              email: email.trim(),
+              frames: payload.frames,
+              image: payload.image,
+              challenge: payload.challenge,
+              client_liveness: payload.client_liveness,
+            };
+      const { data } = await rootHttp.post('/api/auth/face/login/', body);
       if (data?.csrf) setCsrfToken(data.csrf);
-      setShowLoginCam(false);
-      await refreshMe();
-      navigate('/dashboard');
+      setFaceVerified(true);
+      sessionStorage.removeItem('nexus_just_logged_out');
+      setNotice(`Face ID verified (${data.engine || 'arcface'}). Opening workspace…`);
+      const verifiedUser = await refreshMe();
+      setTimeout(() => {
+        setShowLoginCam(false);
+        if (verifiedUser) setUser(verifiedUser);
+        navigate('/dashboard');
+      }, 550);
+      return true;
     } catch (err) {
-      setError(typeof err?.message === 'string' && err.message ? err.message : 'Request failed.');
+      setError(typeof err?.message === 'string' && err.message ? err.message : 'Face verification failed.');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -249,6 +288,8 @@ export default function AuthPage() {
                   busy={busy}
                   consentChecked={faceConsent}
                   onCapture={handleCameraEnroll}
+                  externalError={error}
+                  successState={faceVerified}
                 />
 
                 <button
@@ -308,6 +349,8 @@ export default function AuthPage() {
                         busy={busy}
                         onCapture={handleCameraLogin}
                         onClose={() => setShowLoginCam(false)}
+                        externalError={error}
+                        successState={faceVerified}
                       />
                     ) : (
                       <div className="p-4 rounded-2xl bg-[#171922] border border-violet-500/30 space-y-2.5">
@@ -316,14 +359,16 @@ export default function AuthPage() {
                           disabled={busy}
                           onClick={() => {
                             setError('');
+                            setFaceVerified(false);
+                            sessionStorage.removeItem('nexus_just_logged_out');
                             setShowLoginCam(true);
                           }}
                           className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-600 hover:from-violet-500 hover:to-cyan-500 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-lg shadow-violet-600/20 transition"
                         >
-                          <Camera className="w-4 h-4" /> Open Camera & Login with Face
+                          <Camera className="w-4 h-4" /> Start Hands-Free Face ID
                         </button>
                         <p className="text-[11px] text-slate-500 leading-relaxed">
-                          Uses live OpenCV face detection against your encrypted template (experimental; keep a strong password).
+                          MediaPipe Face Mesh + InsightFace ArcFace with multi-frame liveness & anti-spoofing (password and passkey fallback always available).
                         </p>
                       </div>
                     )}

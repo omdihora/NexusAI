@@ -113,21 +113,30 @@ export default function SettingsPage({ onConversationsRefresh }) {
     }
   };
 
-  const handleEnrollFaceCam = async (imageDataUrl) => {
+  const handleEnrollFaceCam = async (payload) => {
     setError('');
     setNotice('');
     try {
-      const { data } = await rootHttp.post('/api/auth/face/enroll/', {
-        image: imageDataUrl,
-        consent: faceConsent,
-        allow_login: true,
-        ...(pkPassword ? { password: pkPassword } : {}),
-      });
-      setShowFaceCam(false);
+      const body =
+        typeof payload === 'string'
+          ? { image: payload, consent: faceConsent, allow_login: true }
+          : {
+              frames: payload.frames,
+              image: payload.image,
+              challenge: payload.challenge,
+              client_liveness: payload.client_liveness,
+              consent: faceConsent,
+              allow_login: true,
+            };
+      if (pkPassword) body.password = pkPassword;
+      const { data } = await rootHttp.post('/api/auth/face/enroll/', body);
+      setTimeout(() => setShowFaceCam(false), 600);
       setNotice(data.message);
       await loadSecurity();
+      return true;
     } catch (err) {
       setError(err.message);
+      return false;
     }
   };
 
@@ -374,14 +383,14 @@ export default function SettingsPage({ onConversationsRefresh }) {
             <div className="p-6 rounded-2xl nexus-card border space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-semibold text-base flex items-center gap-2">
-                  <Camera className="w-5 h-5 text-cyan-400" /> Camera Face Recognition (OpenCV · Experimental)
+                  <Camera className="w-5 h-5 text-cyan-400" /> Hands-Free Face ID ({faceStatus.active_engine || 'insightface'})
                 </h2>
                 <span className={`text-[11px] px-2.5 py-0.5 rounded-full ${faceStatus.enrolled ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-500/15 nexus-muted'}`}>
-                  {faceStatus.enrolled ? 'Face Enrolled' : 'Not Enrolled'}
+                  {faceStatus.enrolled ? `Enrolled (${faceStatus.sample_count || 1} samples · ${faceStatus.engine || 'arcface'})` : 'Not Enrolled'}
                 </span>
               </div>
               <p className="text-xs nexus-muted">
-                Capture your face with your webcam to store a Fernet-encrypted facial template (raw camera images are discarded). Experimental 2D camera check; keep a strong password.
+                Automatically captures multi-angle samples with MediaPipe + InsightFace ArcFace/DeepFace and stores Fernet-encrypted embeddings only (raw camera images are discarded).
               </p>
               <label className="flex items-start gap-2 text-xs nexus-muted cursor-pointer">
                 <input
@@ -399,6 +408,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
                   consentChecked={faceConsent}
                   onCapture={handleEnrollFaceCam}
                   onClose={() => setShowFaceCam(false)}
+                  externalError={error}
                 />
               ) : (
                 <div className="flex flex-wrap gap-3">

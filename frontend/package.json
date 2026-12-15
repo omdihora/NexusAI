@@ -9,6 +9,7 @@
     "preview": "vite preview --host localhost"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.4.0",
     "@simplewebauthn/browser": "^13.3.0",
     "axios": "^1.7.9",
     "framer-motion": "^12.43.0",

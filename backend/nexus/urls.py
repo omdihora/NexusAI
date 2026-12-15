@@ -30,6 +30,7 @@ urlpatterns = [
     path('api/auth/passkey/login/verify/', v.passkey_login),
     path('api/auth/passkey/devices/', v.passkey_list),
     path('api/auth/passkey/devices/<int:pk>/', v.passkey_device_detail),
+    path('api/auth/face/challenge/', v.face_challenge),
     path('api/auth/face/detect/', v.face_detect),
     path('api/auth/face/enroll/', v.face_enroll),
     path('api/auth/face/status/', v.face_status),

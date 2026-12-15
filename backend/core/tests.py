@@ -163,45 +163,106 @@ class NexusPlatformTests(TestCase):
         self.assertEqual(reg.status_code, 201)
         csrf = reg.json()['csrf']
 
-        # Build dummy JPEG frame & mock Haar cascade detection on synthetic frame
-        img = np.full((240, 240, 3), 120, dtype=np.uint8)
-        cv2.rectangle(img, (60, 60), (180, 180), (200, 180, 160), -1)
-        cv2.circle(img, (95, 105), 10, (40, 40, 40), -1)
-        cv2.circle(img, (145, 105), 10, (40, 40, 40), -1)
-        cv2.ellipse(img, (120, 145), (20, 10), 0, 0, 180, (60, 40, 40), 2)
-        _, buf = cv2.imencode('.jpg', img)
-        frame_url = 'data:image/jpeg;base64,' + base64.b64encode(buf.tobytes()).decode('ascii')
+        # Build 3 distinct JPEG frames to satisfy live temporal diversity
+        frames = []
+        for delta in (0, 6, 12):
+            img = np.full((240, 240, 3), 120 + delta, dtype=np.uint8)
+            cv2.rectangle(img, (60, 60), (180, 180), (200, 180, 160), -1)
+            cv2.circle(img, (95, 105), 10, (40, 40, 40), -1)
+            cv2.circle(img, (145, 105), 10, (40, 40, 40), -1)
+            cv2.ellipse(img, (120, 145), (20, 10), 0, 0, 180, (60, 40, 40), 2)
+            _, buf = cv2.imencode('.jpg', img)
+            frames.append('data:image/jpeg;base64,' + base64.b64encode(buf.tobytes()).decode('ascii'))
 
-        with patch('core.views.detect_single_face', return_value=({'x': 60, 'y': 60, 'w': 120, 'h': 120, 'img_w': 240, 'img_h': 240}, cv2.cvtColor(img[60:180, 60:180], cv2.COLOR_BGR2GRAY))):
-            # Reject without explicit consent
-            no_consent = c.post('/api/auth/face/enroll/', {'image': frame_url, 'consent': False}, format='json', HTTP_X_CSRFTOKEN=csrf)
-            self.assertEqual(no_consent.status_code, 400)
+        user_emb = np.zeros(512, dtype=np.float32)
+        user_emb[0] = 0.8
+        user_emb[1] = 0.6
+        other_emb = np.zeros(512, dtype=np.float32)
+        other_emb[10] = 1.0
 
-            # Enroll with consent
-            ok_enroll = c.post('/api/auth/face/enroll/', {'image': frame_url, 'consent': True, 'allow_login': True}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        # 1. Reject without explicit consent
+        no_consent = c.post('/api/auth/face/enroll/', {'frames': frames, 'consent': False}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(no_consent.status_code, 400)
+
+        # 2. Reject static replayed frames (identical frame burst)
+        static_res = c.post('/api/auth/face/enroll/', {'frames': [frames[0], frames[0]], 'consent': True}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(static_res.status_code, 400)
+        self.assertIn('Static or replayed', static_res.json()['error'])
+
+        # 3. Enroll multi-angle InsightFace ArcFace embeddings with challenge
+        enr_chal = c.post('/api/auth/face/challenge/', {'op': 'enroll'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+        mock_analysis = {
+            'engine': 'insightface',
+            'model_name': 'buffalo_sc',
+            'box': {'x': 60, 'y': 60, 'w': 120, 'h': 120, 'img_w': 240, 'img_h': 240},
+            'embedding': user_emb,
+            'det_score': 0.96,
+            'quality': {'blur_score': 120.0},
+            'antispoof_real': True,
+            'antispoof_score': 0.89,
+        }
+        with patch('services.face_engine.face.analyze_face_frame', return_value=mock_analysis):
+            ok_enroll = c.post(
+                '/api/auth/face/enroll/',
+                {'frames': frames, 'challenge': enr_chal, 'consent': True, 'allow_login': True},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
             self.assertEqual(ok_enroll.status_code, 200)
-            self.assertTrue(FaceTemplate.objects.filter(user__email='face@example.com', consent_given=True).exists())
+            self.assertEqual(ok_enroll.json()['sample_count'], 3)
+            tpl = FaceTemplate.objects.get(user__email='face@example.com')
+            self.assertEqual(tpl.engine, 'insightface')
+            self.assertEqual(tpl.embedding_dim, 512)
 
-            # Detect endpoint returns box
-            det = c.post('/api/auth/face/detect/', {'image': frame_url}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        # 4. Detect fallback endpoint
+        with patch('core.views.detect_single_face', return_value=({'x': 60, 'y': 60, 'w': 120, 'h': 120, 'img_w': 240, 'img_h': 240}, np.zeros((128, 128), dtype=np.uint8))):
+            det = c.post('/api/auth/face/detect/', {'image': frames[0]}, format='json', HTTP_X_CSRFTOKEN=csrf)
             self.assertEqual(det.status_code, 200)
             self.assertTrue(det.json()['detected'])
 
-            # Logout & sign in with camera face
-            out = c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
-            csrf = out.json()['csrf']
-            face_ok = c.post('/api/auth/face/login/', {'email': 'face@example.com', 'image': frame_url}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        # 5. Logout & hands-free multi-frame login with single-use challenge
+        out = c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        csrf = out.json()['csrf']
+        chal = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+        with patch('services.face_engine.face.analyze_face_frame', return_value=mock_analysis):
+            face_ok = c.post(
+                '/api/auth/face/login/',
+                {'frames': frames, 'challenge': chal, 'client_liveness': {'blink_detected': True}},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
             self.assertEqual(face_ok.status_code, 200)
-            self.assertGreaterEqual(face_ok.json()['similarity'], 0.78)
+            self.assertGreaterEqual(face_ok.json()['similarity'], 0.95)
             csrf = face_ok.json()['csrf']
 
-        # Non-matching random noisy face rejected
-        noisy = np.random.randint(0, 255, (128, 128), dtype=np.uint8)
-        with patch('core.views.detect_single_face', return_value=({'x': 10, 'y': 10, 'w': 100, 'h': 100, 'img_w': 240, 'img_h': 240}, noisy)):
-            c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
-            csrf = c.get('/api/auth/me/').json()['csrf']
-            bad_face = c.post('/api/auth/face/login/', {'email': 'face@example.com', 'image': frame_url}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        # 6. Challenge replay rejected
+        c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        csrf = c.get('/api/auth/me/').json()['csrf']
+        replay = c.post('/api/auth/face/login/', {'frames': frames, 'challenge': chal}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(replay.status_code, 400)
+
+        # 7. Spoof attack rejected
+        chal2 = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+        spoof_analysis = {**mock_analysis, 'antispoof_real': False, 'antispoof_score': 0.14}
+        with patch('services.face_engine.face.analyze_face_frame', return_value=spoof_analysis):
+            spoof_res = c.post('/api/auth/face/login/', {'frames': frames, 'challenge': chal2}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            self.assertEqual(spoof_res.status_code, 400)
+            self.assertIn('Anti-spoofing', spoof_res.json()['error'])
+
+        # 8. Unauthorized different person rejected (401)
+        chal3 = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+        other_analysis = {**mock_analysis, 'embedding': other_emb}
+        with patch('services.face_engine.face.analyze_face_frame', return_value=other_analysis):
+            bad_face = c.post('/api/auth/face/login/', {'email': 'face@example.com', 'frames': frames, 'challenge': chal3}, format='json', HTTP_X_CSRFTOKEN=csrf)
             self.assertEqual(bad_face.status_code, 401)
+
+        # 9. Biometric data deletion works with recent auth
+        reauth = c.post('/api/v1/auth/login/', {'email': 'face@example.com', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(reauth.status_code, 200)
+        csrf = reauth.json()['csrf']
+        del_res = c.delete('/api/auth/face/status/', format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(del_res.status_code, 204)
+        self.assertFalse(FaceTemplate.objects.filter(user__email='face@example.com').exists())
 
     @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
     def test_full_platform_workflows(self):

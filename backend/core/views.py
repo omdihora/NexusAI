@@ -50,12 +50,18 @@ from services.ai_providers.providers import (
     stream_reply,
 )
 from services.face_engine.face import (
+    compare_embeddings,
     compare_face_with_embedding,
     decode_image,
     decrypt_embedding,
+    decrypt_template_payload,
     detect_single_face,
     encrypt_embedding,
+    encrypt_template_payload,
     extract_embedding,
+    get_configured_engine,
+    get_threshold_for_engine,
+    verify_burst_frames,
 )
 from services.model_router.router import select_best_model, select_candidate_models
 from services.multimodal.processor import process_uploaded_file
@@ -1481,9 +1487,50 @@ def passkey_login(r):
     return Response({'success': True, 'user': profile_dict(k.user), 'csrf': get_token(r)})
 
 
-# --- Experimental Webcam Face Detection & Encrypted Template Verification ---
+# --- Hybrid Facial Recognition (OpenCV + MediaPipe + InsightFace ArcFace / DeepFace) ---
 
 FACE_MATCH_THRESHOLD = 0.78
+
+
+def _consume_face_challenge(r, op: str, require_when_present: bool = True):
+    chal = str(r.data.get('challenge', '')).strip() if isinstance(r.data, dict) else ''
+    state = r.session.pop('face_challenge', None)
+    if not chal:
+        if require_when_present and isinstance(r.data, dict) and isinstance(r.data.get('frames'), list):
+            return False, 'Face verification challenge is required. Reload camera and try again.'
+        return True, ''
+    if (
+        not state
+        or state.get('op') != op
+        or not constant_time_compare(str(state.get('nonce', '')), chal)
+        or float(state.get('expires', 0) or 0) < timezone.now().timestamp()
+    ):
+        return False, 'Verification challenge expired or already used. Retrying scan…'
+    return True, ''
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@csrf_protect
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def face_challenge(r):
+    op = str(r.data.get('op', 'login')).strip().lower()
+    if op not in ('login', 'enroll'):
+        op = 'login'
+    nonce = secrets.token_urlsafe(24)
+    eng, model = get_configured_engine()
+    r.session['face_challenge'] = {
+        'nonce': nonce,
+        'op': op,
+        'expires': timezone.now().timestamp() + 90,
+    }
+    return Response({
+        'challenge': nonce,
+        'op': op,
+        'engine': eng,
+        'model_name': model,
+        'expires_in': 90,
+    })
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
@@ -1505,6 +1552,7 @@ def face_detect(r):
 @api_view(['GET', 'DELETE'])
 def face_status(r):
     tpl = FaceTemplate.objects.filter(user=r.user, is_active=True).first()
+    active_eng, active_model = get_configured_engine()
     if r.method == 'DELETE':
         if not _require_recent_auth(r):
             return error('Recent authentication required. Confirm your password first.', 403)
@@ -1513,10 +1561,21 @@ def face_status(r):
             _audit(r, 'auth.face_delete')
         return Response(status=204)
     if not tpl:
-        return Response({'enrolled': False, 'allow_login': False})
+        return Response({
+            'enrolled': False,
+            'allow_login': False,
+            'active_engine': active_eng,
+            'active_model': active_model,
+        })
     return Response({
         'enrolled': True,
         'allow_login': tpl.allow_login,
+        'engine': tpl.engine,
+        'model_name': tpl.model_name,
+        'embedding_dim': tpl.embedding_dim,
+        'sample_count': tpl.sample_count,
+        'active_engine': active_eng,
+        'active_model': active_model,
         'created_at': tpl.created_at,
         'last_verified_at': tpl.last_verified_at,
     })
@@ -1528,30 +1587,64 @@ def face_enroll(r):
     if not _require_recent_auth(r):
         return error('Recent authentication required. Confirm your password first.', 403)
     if not bool(r.data.get('consent', False)):
-        return error('Explicit user consent is required before storing an encrypted facial template.')
+        return error('Explicit user consent is required before storing encrypted facial embeddings.')
+    ok_chal, chal_err = _consume_face_challenge(r, 'enroll', require_when_present=False)
+    if not ok_chal:
+        return error(chal_err, 400)
+
     allow_login = bool(r.data.get('allow_login', True))
+    raw_frames = r.data.get('frames')
+    if isinstance(raw_frames, list) and raw_frames:
+        frames_list = [str(x) for x in raw_frames]
+        multi = len(frames_list) >= 2
+    else:
+        frames_list = [str(r.data.get('image', ''))]
+        multi = False
+
     try:
-        img = decode_image(r.data.get('image', ''))
-        box, face_128 = detect_single_face(img)
-        vec = extract_embedding(face_128)
-        enc = encrypt_embedding(vec)
+        res = verify_burst_frames(
+            frames_list,
+            client_liveness=r.data.get('client_liveness') if isinstance(r.data.get('client_liveness'), dict) else None,
+            require_multi_frame=multi,
+        )
+        enc = encrypt_template_payload(res['engine'], res['model_name'], res['embeddings'])
+        dim = int(res['embeddings'][0].size)
+        box = res['box']
     except ValueError as e:
-        return error(str(e))
+        return error(str(e), 400)
+    except Exception:
+        return error('Facial recognition engine initialization failed. Please try again.', 503)
 
     FaceTemplate.objects.update_or_create(
         user=r.user,
         defaults={
             'encrypted_embedding': enc,
+            'engine': res['engine'],
+            'model_name': res['model_name'],
+            'embedding_dim': dim,
+            'sample_count': res['sample_count'],
             'consent_given': True,
             'allow_login': allow_login,
             'is_active': True,
         },
     )
-    _audit(r, 'auth.face_enroll', metadata={'allow_login': allow_login})
+    _audit(
+        r,
+        'auth.face_enroll',
+        metadata={
+            'allow_login': allow_login,
+            'engine': res['engine'],
+            'model_name': res['model_name'],
+            'sample_count': res['sample_count'],
+        },
+    )
     return Response({
         'success': True,
         'box': box,
-        'message': 'Face detected and encrypted template saved (raw image discarded).',
+        'engine': res['engine'],
+        'model_name': res['model_name'],
+        'sample_count': res['sample_count'],
+        'message': f"Encrypted {res['engine'].title()} facial profile ({res['sample_count']} angle sample(s)) saved; raw camera frames discarded.",
     })
 
 
@@ -1561,12 +1654,29 @@ def face_enroll(r):
 @permission_classes([AllowAny])
 @throttle_classes([AuthRateThrottle])
 def face_login(r):
+    ok_chal, chal_err = _consume_face_challenge(r, 'login', require_when_present=True)
+    if not ok_chal:
+        return error(chal_err, 400)
+
     email = str(r.data.get('email', '')).strip().lower()
+    raw_frames = r.data.get('frames')
+    if isinstance(raw_frames, list) and raw_frames:
+        frames_list = [str(x) for x in raw_frames]
+        multi = True
+    else:
+        frames_list = [str(r.data.get('image', ''))]
+        multi = False
+
     try:
-        img = decode_image(r.data.get('image', ''))
-        _, face_128 = detect_single_face(img)
+        res = verify_burst_frames(
+            frames_list,
+            client_liveness=r.data.get('client_liveness') if isinstance(r.data.get('client_liveness'), dict) else None,
+            require_multi_frame=multi,
+        )
     except ValueError as e:
         return error(str(e), 400)
+    except Exception:
+        return error('Facial recognition engine unavailable right now.', 503)
 
     qs = FaceTemplate.objects.select_related('user').filter(
         is_active=True,
@@ -1580,20 +1690,31 @@ def face_login(r):
     if not candidates:
         return error('No enrolled face template found. Create an account and enroll your face first.', 401)
 
+    active_eng = res['engine']
+    active_model = res['model_name']
+    threshold = get_threshold_for_engine(active_eng, active_model)
+
     scored = []
+    incompatible = 0
     for tpl in candidates:
         try:
-            stored_vec = decrypt_embedding(tpl.encrypted_embedding)
-            sim = compare_face_with_embedding(face_128, stored_vec)
+            payload = decrypt_template_payload(tpl.encrypted_embedding)
+            if payload['v'] == 1 or payload['engine'] != active_eng:
+                incompatible += 1
+                continue
+            sim = compare_embeddings(res['embeddings'], payload)
             scored.append((sim, tpl))
         except Exception:
             continue
 
+    if not scored and incompatible > 0:
+        return error('Your enrolled face template uses an older or different engine format. Sign in with password or passkey once and re-enroll in Settings -> Security.', 401)
+
     scored.sort(key=lambda item: item[0], reverse=True)
-    if not scored or scored[0][0] < FACE_MATCH_THRESHOLD:
-        return error('Face did not match. Improve lighting or sign in with password.', 401)
-    if not email and len(scored) > 1 and (scored[0][0] - scored[1][0]) < 0.03:
-        return error('Multiple similar faces matched; enter your email address and try again.', 401)
+    if not scored or scored[0][0] < threshold:
+        return error('Face verification uncertain or did not match. Look directly at the camera in clear lighting.', 401)
+    if not email and len(scored) > 1 and (scored[0][0] - scored[1][0]) < 0.08:
+        return error('Multiple similar faces matched; enter your email address for targeted verification.', 401)
 
     best_score, best_tpl = scored[0]
     best_tpl.last_verified_at = timezone.now()
@@ -1602,10 +1723,24 @@ def face_login(r):
     login(r, best_tpl.user, backend='django.contrib.auth.backends.ModelBackend')
     _mark_recent_auth(r)
     _track_session(r, best_tpl.user)
-    _audit(r, 'auth.face_login', target=best_tpl.user.email, metadata={'similarity': round(best_score, 4)}, user=best_tpl.user)
+    _audit(
+        r,
+        'auth.face_login',
+        target=best_tpl.user.email,
+        metadata={
+            'similarity': round(best_score, 4),
+            'engine': active_eng,
+            'model_name': active_model,
+            'antispoof_score': res['antispoof_score'],
+        },
+        user=best_tpl.user,
+    )
     return Response({
         'success': True,
         'similarity': round(best_score, 4),
+        'engine': active_eng,
+        'model_name': active_model,
+        'antispoof_score': res['antispoof_score'],
         'user': profile_dict(best_tpl.user),
         'csrf': get_token(r),
     })

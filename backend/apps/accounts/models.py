@@ -82,6 +82,10 @@ class FaceTemplate(models.Model):
         related_name='face_template',
     )
     encrypted_embedding = models.BinaryField()
+    engine = models.CharField(max_length=32, default='insightface')
+    model_name = models.CharField(max_length=64, default='buffalo_sc')
+    embedding_dim = models.PositiveIntegerField(default=512)
+    sample_count = models.PositiveIntegerField(default=1)
     consent_given = models.BooleanField(default=False)
     allow_login = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
@@ -89,4 +93,4 @@ class FaceTemplate(models.Model):
     last_verified_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
-        return f'FaceTemplate({self.user.email})'
+        return f'FaceTemplate({self.user.email}, {self.engine}:{self.model_name})'
