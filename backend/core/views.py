@@ -9,6 +9,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.contrib.sessions.models import Session
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
+from django.core.serializers.json import DjangoJSONEncoder
 from django.core.validators import validate_email
 from django.db import transaction
 from django.db.models import Q
@@ -49,7 +50,7 @@ from services.face_engine.face import (
     encrypt_embedding,
     extract_embedding,
 )
-from services.model_router.router import select_best_model
+from services.model_router.router import select_best_model, select_candidate_models
 from .models import Conversation, Message, Verification
 
 
@@ -610,18 +611,22 @@ def _serialize_msg(m: Message) -> dict:
         'token_count': m.token_count,
         'citations': m.citations,
         'routing_info': m.routing_info,
-        'created': m.created,
+        'created': m.created.isoformat() if m.created else None,
     }
 
 
 def _resolve_provider_and_messages(r, c: Conversation, text: str, provider: str, model_id: str, extra_system: str = ''):
-    routing_info = {}
+    candidates = []
     chosen_provider = provider or c.provider or 'auto'
     chosen_model = model_id or c.model_id or ''
     if chosen_provider == 'auto':
-        routing_info = select_best_model(text)
+        candidates = select_candidate_models(text)
+        routing_info = candidates[0]
         chosen_provider = routing_info['provider']
         chosen_model = routing_info['model_id']
+    else:
+        routing_info = {}
+        candidates = [{'provider': chosen_provider, 'model_id': chosen_model}]
 
     prof = _ensure_profile(r.user)
     sys_parts = []
@@ -640,7 +645,19 @@ def _resolve_provider_and_messages(r, c: Conversation, text: str, provider: str,
         msgs.append({'role': 'system', 'content': '\n'.join(sys_parts)})
     msgs.extend(history)
     msgs.append({'role': 'user', 'content': text})
-    return chosen_provider, chosen_model, prof.creativity, msgs, routing_info
+    return chosen_provider, chosen_model, prof.creativity, msgs, routing_info, candidates
+
+
+def _reply_with_candidates(candidates, msgs, temp, user, endpoint, chosen_provider, routing_info):
+    last_err = None
+    for cand in candidates:
+        try:
+            res = reply(cand['provider'], msgs, model_id=cand['model_id'] or None, temperature=temp, user=user, endpoint=endpoint)
+            active_routing = cand if cand.get('reason') else routing_info
+            return res, cand['provider'], active_routing
+        except Exception as exc:
+            last_err = exc
+    raise last_err or ValueError('AI provider request failed.')
 
 
 @extend_schema(methods=['GET'], operation_id='conversation_messages_list', responses=OpenApiTypes.OBJECT)
@@ -674,8 +691,8 @@ def chat(r, pk):
         return error('Enter a message up to 12,000 characters.')
 
     try:
-        chosen_provider, chosen_model, temp, msgs, routing_info = _resolve_provider_and_messages(r, c, text, provider, model_id)
-        res = reply(chosen_provider, msgs, model_id=chosen_model or None, temperature=temp, user=r.user, endpoint='chat')
+        chosen_provider, chosen_model, temp, msgs, routing_info, candidates = _resolve_provider_and_messages(r, c, text, provider, model_id)
+        res, chosen_provider, routing_info = _reply_with_candidates(candidates, msgs, temp, r.user, 'chat', chosen_provider, routing_info)
     except Exception as e:
         return error(str(e) if isinstance(e, ValueError) else 'AI provider request failed.', 503)
 
@@ -719,35 +736,64 @@ def chat_stream(r, pk):
         return error('Enter a message up to 12,000 characters.')
 
     try:
-        chosen_provider, chosen_model, temp, msgs, routing_info = _resolve_provider_and_messages(r, c, text, provider, model_id)
+        chosen_provider, chosen_model, temp, msgs, routing_info, candidates = _resolve_provider_and_messages(r, c, text, provider, model_id)
     except ValueError as e:
         return error(str(e), 503)
 
     def event_stream():
         full_chunks = []
-        yield f"data: {json.dumps({'type': 'meta', 'provider': chosen_provider, 'model': chosen_model, 'routing_info': routing_info})}\n\n"
+        active_provider = chosen_provider
+        active_model = chosen_model
+        active_routing = routing_info
+        last_exc = None
         try:
-            for chunk in stream_reply(chosen_provider, msgs, model_id=chosen_model or None, temperature=temp, user=r.user):
-                full_chunks.append(chunk)
-                yield f"data: {json.dumps({'type': 'delta', 'delta': chunk})}\n\n"
+            for cand in candidates:
+                cand_chunks = []
+                cand_provider = cand['provider']
+                cand_model = cand['model_id']
+                cand_routing = cand if cand.get('reason') else active_routing
+                try:
+                    sent_meta = False
+                    for chunk in stream_reply(cand_provider, msgs, model_id=cand_model or None, temperature=temp, user=r.user):
+                        if not sent_meta:
+                            sent_meta = True
+                            active_provider = cand_provider
+                            active_model = cand_model
+                            active_routing = cand_routing
+                            yield f"data: {json.dumps({'type': 'meta', 'provider': active_provider, 'model': active_model, 'routing_info': active_routing})}\n\n"
+                        cand_chunks.append(chunk)
+                        yield f"data: {json.dumps({'type': 'delta', 'delta': chunk})}\n\n"
+                    if ''.join(cand_chunks).strip():
+                        full_chunks = cand_chunks
+                        break
+                    last_exc = ValueError('AI provider returned an empty response.')
+                except Exception as exc:
+                    last_exc = exc
+                    if cand_chunks:
+                        full_chunks = cand_chunks
+                        break
+                    continue
+
             final_text = ''.join(full_chunks)
+            if not final_text.strip():
+                raise last_exc or ValueError('AI provider returned an empty response. Please retry.')
             with transaction.atomic():
                 u_msg = Message.objects.create(conversation=c, role='user', content=text)
                 a_msg = Message.objects.create(
                     conversation=c,
                     role='assistant',
                     content=final_text,
-                    model=f'{chosen_provider} · {chosen_model}',
-                    routing_info=routing_info,
+                    model=f'{active_provider} · {active_model}',
+                    routing_info=active_routing,
                 )
                 if c.title == 'New conversation':
                     c.title = text[:60]
-                c.provider = chosen_provider
-                c.model_id = chosen_model
+                c.provider = active_provider
+                c.model_id = active_model
                 c.save()
-            yield f"data: {json.dumps({'type': 'done', 'user_message': _serialize_msg(u_msg), 'assistant_message': _serialize_msg(a_msg)})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'user_message': _serialize_msg(u_msg), 'assistant_message': _serialize_msg(a_msg)}, cls=DjangoJSONEncoder)}\n\n"
         except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'error': str(exc)})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'error': str(exc)}, cls=DjangoJSONEncoder)}\n\n"
 
     resp = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
     resp['Cache-Control'] = 'no-cache'
@@ -790,11 +836,11 @@ def message_action(r, pk, msg_id):
     provider = str(r.data.get('provider', c.provider or 'auto'))
     model_id = str(r.data.get('model_id', c.model_id or ''))
     try:
-        chosen_provider, chosen_model, temp, msgs, routing_info = _resolve_provider_and_messages(r, c, target_user_msg.content, provider, model_id)
+        chosen_provider, chosen_model, temp, msgs, routing_info, candidates = _resolve_provider_and_messages(r, c, target_user_msg.content, provider, model_id)
         # avoid duplicate user prompt since target_user_msg is already in history
         if len(msgs) >= 2 and msgs[-1]['content'] == msgs[-2]['content']:
             msgs.pop()
-        res = reply(chosen_provider, msgs, model_id=chosen_model or None, temperature=temp, user=r.user, endpoint='regenerate')
+        res, chosen_provider, routing_info = _reply_with_candidates(candidates, msgs, temp, r.user, 'regenerate', chosen_provider, routing_info)
     except Exception as e:
         return error(str(e) if isinstance(e, ValueError) else 'Regeneration failed.', 503)
 
@@ -991,7 +1037,7 @@ def passkey_login(r):
         cred_id_b64 = r.data.get('id', '')
         cred_bytes = base64url_to_bytes(cred_id_b64)
         with transaction.atomic():
-            qs = PasskeyCredential.objects.select_for_update().select_related('user', 'user__profile').filter(
+            qs = PasskeyCredential.objects.select_for_update(of=('self',)).select_related('user', 'user__profile').filter(
                 credential_id=cred_bytes,
                 is_active=True,
                 user__is_active=True,

@@ -76,6 +76,7 @@ export default function ChatWorkspace({
   const abortRef = useRef(null);
   const fileInputRef = useRef(null);
   const recognitionRef = useRef(null);
+  const skipNextLoadRef = useRef(null);
 
   const greeting = useMemo(() => getGreeting(user?.name || user?.email?.split('@')[0]), [user]);
 
@@ -90,6 +91,10 @@ export default function ChatWorkspace({
     if (!activeConvId) {
       setMessages([]);
       setError('');
+      return;
+    }
+    if (skipNextLoadRef.current === activeConvId) {
+      skipNextLoadRef.current = null;
       return;
     }
     api(`conversations/${activeConvId}/`)
@@ -135,6 +140,7 @@ export default function ChatWorkspace({
           model_id: selectedModel,
         });
         convId = created.id;
+        skipNextLoadRef.current = convId;
         onConversationCreated(convId);
         await onConversationsRefresh();
       }

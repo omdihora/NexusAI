@@ -415,7 +415,7 @@ def _format_provider_error(status_code: int, resp_text: str) -> str:
     return f'Provider unavailable (HTTP {status_code}). No paid fallback was used.'
 
 
-def reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 1024, user=None, endpoint: str = 'chat') -> dict:
+def reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 2048, user=None, endpoint: str = 'chat') -> dict:
     chosen_model = _verify_zero_cost(provider, model_id)
     url, headers, payload = _build_request(provider, chosen_model, messages, temperature, max_tokens, stream=False)
     t0 = time.monotonic()
@@ -445,10 +445,12 @@ def reply(provider: str, messages: list[dict], model_id: str | None = None, temp
     }
 
 
-def stream_reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 1024, user=None):
+def stream_reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 2048, user=None):
     chosen_model = _verify_zero_cost(provider, model_id)
     url, headers, payload = _build_request(provider, chosen_model, messages, temperature, max_tokens, stream=True)
     t0 = time.monotonic()
+    emitted_content = False
+    reasoning_chunks = []
     try:
         with requests.post(url, headers=headers, json=payload, stream=True, timeout=60) as r:
             if r.status_code != 200:
@@ -468,9 +470,16 @@ def stream_reply(provider: str, messages: list[dict], model_id: str | None = Non
                     except json.JSONDecodeError:
                         continue
                     delta_obj = (parsed.get('choices') or [{}])[0].get('delta') or {}
-                    delta = delta_obj.get('content') or delta_obj.get('reasoning') or delta_obj.get('reasoning_content')
-                    if delta:
-                        yield delta
+                    content_delta = delta_obj.get('content')
+                    if content_delta:
+                        emitted_content = True
+                        yield content_delta
+                    elif not emitted_content:
+                        r_delta = delta_obj.get('reasoning') or delta_obj.get('reasoning_content')
+                        if r_delta:
+                            reasoning_chunks.append(r_delta)
+        if not emitted_content and reasoning_chunks:
+            yield ''.join(reasoning_chunks)
     except ValueError:
         raise
     except requests.RequestException as exc:

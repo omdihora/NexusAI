@@ -171,40 +171,46 @@ export async function uploadFile(path, formData) {
 }
 
 export async function streamConversationMessage(conversationId, payload, handlers, signal) {
-  const tok = getCsrfToken() || (await fetchFreshCsrf());
-  const res = await fetch(apiUrl(`/api/v1/conversations/${conversationId}/stream/`), {
-    method: 'POST',
-    credentials: 'include',
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRFToken': tok,
-    },
-    body: JSON.stringify(payload),
-  });
+  const sendStream = async (tok) =>
+    fetch(apiUrl(`/api/v1/conversations/${conversationId}/stream/`), {
+      method: 'POST',
+      credentials: 'include',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(tok ? { 'X-CSRFToken': tok } : {}),
+      },
+      body: JSON.stringify(payload),
+    });
+
+  let tok = getCsrfToken() || (await fetchFreshCsrf());
+  let res = await sendStream(tok);
+  if (res.status === 403) {
+    const bodyText = await res.clone().text().catch(() => '');
+    if (bodyText.toLowerCase().includes('csrf')) {
+      tok = await fetchFreshCsrf();
+      res = await sendStream(tok);
+    }
+  }
 
   if (!res.ok) {
-    let errText = 'Streaming request failed';
+    let errText = `Streaming request failed (HTTP ${res.status})`;
     try {
-      const j = await res.json();
-      errText = extractApiError({ response: { status: res.status, data: j } });
+      const txt = await res.text();
+      try {
+        const j = JSON.parse(txt);
+        errText = extractApiError({ response: { status: res.status, data: j } });
+      } catch {
+        errText = extractApiError({ response: { status: res.status, data: txt } });
+      }
     } catch {
-      // ignore non-JSON error
+      // keep fallback error
     }
     throw new Error(errText);
   }
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n\n');
-    buffer = lines.pop() || '';
-    for (const block of lines) {
+  const processBlocks = (blocks) => {
+    for (const block of blocks) {
       const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
       if (!dataLine) continue;
       try {
@@ -217,5 +223,24 @@ export async function streamConversationMessage(conversationId, payload, handler
         if (e.message && !e.message.includes('JSON')) throw e;
       }
     }
+  };
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        processBlocks(buffer.split('\n\n'));
+      }
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n\n');
+    buffer = lines.pop() || '';
+    processBlocks(lines);
   }
 }

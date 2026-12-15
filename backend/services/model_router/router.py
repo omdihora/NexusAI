@@ -31,29 +31,41 @@ def classify_prompt(prompt: str) -> str:
     return 'general'
 
 
-def select_best_model(prompt: str, has_documents: bool = False) -> dict:
+def select_candidate_models(prompt: str, has_documents: bool = False) -> list[dict]:
     category = 'document_analysis' if has_documents else classify_prompt(prompt)
     cat = catalog()
     available_models = [m for m in cat['models'] if m['available']]
     if not available_models:
         raise ValueError('No free AI providers are currently configured. Add OPENROUTER_API_KEY, or confirm Groq/Gemini free tier, or start local Ollama.')
 
+    candidates = []
+    seen = set()
     for pref_provider, pref_model in PREFERENCE_BY_CATEGORY.get(category, PREFERENCE_BY_CATEGORY['general']):
         for m in available_models:
             if m['provider'] == pref_provider and (pref_model is None or m['id'] == pref_model):
-                return {
-                    'provider': m['provider'],
-                    'model_id': m['id'],
-                    'model_name': m['name'],
-                    'category': category,
-                    'reason': f"Classified request as '{category}'; selected verified free model {m['name']} ({m['provider']}).",
-                }
+                key = (m['provider'], m['id'])
+                if key not in seen:
+                    seen.add(key)
+                    candidates.append({
+                        'provider': m['provider'],
+                        'model_id': m['id'],
+                        'model_name': m['name'],
+                        'category': category,
+                        'reason': f"Classified request as '{category}'; selected verified free model {m['name']} ({m['provider']}).",
+                    })
+    for m in available_models:
+        key = (m['provider'], m['id'])
+        if key not in seen:
+            seen.add(key)
+            candidates.append({
+                'provider': m['provider'],
+                'model_id': m['id'],
+                'model_name': m['name'],
+                'category': category,
+                'reason': f"Classified request as '{category}'; routed to available free model {m['name']}.",
+            })
+    return candidates
 
-    fallback = available_models[0]
-    return {
-        'provider': fallback['provider'],
-        'model_id': fallback['id'],
-        'model_name': fallback['name'],
-        'category': category,
-        'reason': f"Classified request as '{category}'; routed to available free model {fallback['name']}.",
-    }
+
+def select_best_model(prompt: str, has_documents: bool = False) -> dict:
+    return select_candidate_models(prompt, has_documents=has_documents)[0]
