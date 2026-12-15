@@ -5,7 +5,7 @@ services:
     plan: free
     rootDir: backend
     buildCommand: ./build.sh
-    startCommand: gunicorn nexus.wsgi:application --worker-class gthread --threads 4 --timeout 120
+    startCommand: gunicorn nexus.wsgi:application --workers 1 --worker-class gthread --threads 4 --timeout 120 --max-requests 300 --max-requests-jitter 50
     healthCheckPath: /health/
     envVars:
       - key: PYTHON_VERSION

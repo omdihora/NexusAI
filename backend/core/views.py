@@ -1175,6 +1175,7 @@ def conversation_attachments(r, pk):
         raw_bytes = f.read()
         try:
             parsed = process_uploaded_file(f.name, raw_bytes)
+            del raw_bytes
             with transaction.atomic():
                 kdoc = None
                 if parsed['extracted_text'].strip() or parsed['pages']:

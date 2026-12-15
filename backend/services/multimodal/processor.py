@@ -62,31 +62,37 @@ def _pil_to_jpeg_bytes(img: Image.Image, max_edge: int, quality: int = 88) -> tu
     return buf.getvalue(), rgb.width, rgb.height
 
 
-def _estimate_skew_angle(gray: np.ndarray) -> float:
+def _estimate_skew_angle(small_gray: np.ndarray) -> float:
     try:
-        inv = cv2.bitwise_not(gray)
+        inv = cv2.bitwise_not(small_gray)
         _, thresh = cv2.threshold(inv, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
         coords = np.column_stack(np.where(thresh > 0))
         if len(coords) < 200:
             return 0.0
+        if len(coords) > 50000:
+            step = max(1, len(coords) // 50000)
+            coords = coords[::step]
         angle = cv2.minAreaRect(coords)[-1]
         if angle < -45:
             angle = -(90 + angle)
         else:
             angle = -angle
-        if 1.5 <= abs(angle) <= 20.0:
+        if 1.5 <= abs(angle) <= 15.0:
             return float(angle)
     except Exception:
         pass
     return 0.0
 
 
-def _preprocess_cv_image(pil_img: Image.Image) -> tuple[Image.Image, Image.Image, dict]:
+def _preprocess_cv_image(pil_img: Image.Image) -> tuple[Image.Image, Image.Image | None, dict]:
     """
-    Applies EXIF orientation correction, noise/contrast evaluation, gentle enhancement for dark/low-contrast
-    frames, optional deskew, and prepares both a high-resolution vision RGB image and an OCR-ready grayscale image.
+    Memory-safe image preprocessing for 512 MB containers:
+    EXIF orientation correction, bounded resize (<=2048px) before OpenCV matrices,
+    fast thumbnail quality diagnostics, optional document deskew, CLAHE for dark frames,
+    and optional OCR matrix only when system Tesseract is installed.
     """
     oriented = ImageOps.exif_transpose(pil_img)
+    orig_w, orig_h = oriented.size
     if oriented.mode in ('RGBA', 'LA') or (oriented.mode == 'P' and 'transparency' in oriented.info):
         rgba = oriented.convert('RGBA')
         bg = Image.new('RGB', rgba.size, (255, 255, 255))
@@ -95,44 +101,49 @@ def _preprocess_cv_image(pil_img: Image.Image) -> tuple[Image.Image, Image.Image
     else:
         rgb_pil = oriented.convert('RGB')
 
+    if max(rgb_pil.size) > MAX_VISION_EDGE:
+        rgb_pil.thumbnail((MAX_VISION_EDGE, MAX_VISION_EDGE), Image.Resampling.LANCZOS)
+
     bgr = cv2.cvtColor(np.array(rgb_pil), cv2.COLOR_RGB2BGR)
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    h, w = gray.shape[:2]
+    h, w = bgr.shape[:2]
 
-    blur_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-    mean_luma = float(np.mean(gray))
-    contrast_std = float(np.std(gray))
+    # Run quality metrics and skew estimation on a compact <=640px grayscale copy
+    diag_scale = min(1.0, 640.0 / float(max(w, h)))
+    small_bgr = cv2.resize(bgr, (max(1, int(w * diag_scale)), max(1, int(h * diag_scale))), interpolation=cv2.INTER_AREA) if diag_scale < 1.0 else bgr
+    small_gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
 
-    skew = _estimate_skew_angle(gray)
+    blur_var = float(cv2.Laplacian(small_gray, cv2.CV_32F).var())
+    mean_luma = float(np.mean(small_gray))
+    contrast_std = float(np.std(small_gray))
+
+    skew = _estimate_skew_angle(small_gray) if mean_luma >= 145.0 else 0.0
     deskewed = False
     if skew != 0.0:
         center = (w / 2.0, h / 2.0)
         mat = cv2.getRotationMatrix2D(center, skew, 1.0)
-        bgr = cv2.warpAffine(bgr, mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        bgr = cv2.warpAffine(bgr, mat, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         deskewed = True
 
-    vision_bgr = bgr
     enhanced_contrast = False
     if mean_luma < 85 or contrast_std < 32:
-        lab = cv2.cvtColor(vision_bgr, cv2.COLOR_BGR2LAB)
+        lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
         l_ch, a_ch, b_ch = cv2.split(lab)
         clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         l_ch = clahe.apply(l_ch)
-        vision_bgr = cv2.cvtColor(cv2.merge((l_ch, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+        bgr = cv2.cvtColor(cv2.merge((l_ch, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
         enhanced_contrast = True
 
-    vision_pil = Image.fromarray(cv2.cvtColor(vision_bgr, cv2.COLOR_BGR2RGB))
+    vision_pil = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
 
-    # OCR variant: upscale small text images, denoise, and normalize local lighting
-    ocr_gray = gray
-    if w < 1200:
-        scale = min(2.0, 1400.0 / max(1, w))
-        ocr_gray = cv2.resize(ocr_gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
-    denoised = cv2.bilateralFilter(ocr_gray, 7, 50, 50)
-    clahe_ocr = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
-    ocr_norm = clahe_ocr.apply(denoised)
-    ocr_pil = Image.fromarray(ocr_norm)
+    ocr_pil = None
+    if shutil.which('tesseract'):
+        ocr_gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        if w < 1200:
+            scale = min(1.8, 1400.0 / max(1, w))
+            ocr_gray = cv2.resize(ocr_gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
+        denoised = cv2.bilateralFilter(ocr_gray, 5, 45, 45)
+        clahe_ocr = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+        ocr_pil = Image.fromarray(clahe_ocr.apply(denoised))
 
     warnings = []
     if blur_var < 35.0:
@@ -141,8 +152,8 @@ def _preprocess_cv_image(pil_img: Image.Image) -> tuple[Image.Image, Image.Image
         warnings.append('Image lighting is very dark.')
 
     metrics = {
-        'width': int(w),
-        'height': int(h),
+        'width': int(orig_w),
+        'height': int(orig_h),
         'blur_score': round(blur_var, 2),
         'mean_brightness': round(mean_luma, 1),
         'contrast_std': round(contrast_std, 1),
@@ -153,12 +164,12 @@ def _preprocess_cv_image(pil_img: Image.Image) -> tuple[Image.Image, Image.Image
     return vision_pil, ocr_pil, metrics
 
 
-def _run_optional_tesseract(ocr_pil: Image.Image) -> tuple[str, str]:
+def _run_optional_tesseract(ocr_pil: Image.Image | None) -> tuple[str, str]:
     """
     Runs local Tesseract OCR (English + Hindi + Gujarati) if the `tesseract` system binary is installed.
     Returns (text, languages_used). Gracefully returns ('', '') when binary is absent (e.g. Render Linux).
     """
-    if not shutil.which('tesseract'):
+    if ocr_pil is None or not shutil.which('tesseract'):
         return '', ''
     try:
         import pytesseract
