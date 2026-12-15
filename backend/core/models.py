@@ -44,6 +44,54 @@ class Message(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
 
+class ConversationAttachment(models.Model):
+    uuid = models.UUIDField(default=uuid.uuid4, editable=False, unique=True, db_index=True)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='chat_attachments')
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name='attachments')
+    message = models.ForeignKey(Message, null=True, blank=True, on_delete=models.SET_NULL, related_name='attachments')
+    filename = models.CharField(max_length=255)
+    ext = models.CharField(max_length=20)
+    mime_type = models.CharField(max_length=120)
+    file_size = models.PositiveIntegerField(default=0)
+    kind = models.CharField(max_length=24, default='document')
+    page_count = models.PositiveIntegerField(default=1)
+    is_scanned = models.BooleanField(default=False)
+    ocr_languages = models.CharField(max_length=64, blank=True)
+    status = models.CharField(max_length=24, default='ready')
+    error_message = models.TextField(blank=True)
+    extracted_text = models.TextField(blank=True)
+    analysis_metadata = models.JSONField(default=dict, blank=True)
+    knowledge_document = models.ForeignKey(
+        'knowledge_base.KnowledgeDocument',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='chat_attachments',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+        indexes = [
+            models.Index(fields=['conversation', 'user', 'created_at']),
+        ]
+
+
+class AttachmentVisualAsset(models.Model):
+    attachment = models.ForeignKey(ConversationAttachment, on_delete=models.CASCADE, related_name='visual_assets')
+    page_number = models.PositiveIntegerField(default=1)
+    label = models.CharField(max_length=120, blank=True)
+    mime_type = models.CharField(max_length=64, default='image/jpeg')
+    width = models.PositiveIntegerField(default=0)
+    height = models.PositiveIntegerField(default=0)
+    is_preview = models.BooleanField(default=False)
+    image_bytes = models.BinaryField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['page_number', 'id']
+
+
 class Passkey(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='legacy_passkeys')
     credential_id = models.CharField(max_length=1024, unique=True)

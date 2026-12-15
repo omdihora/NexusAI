@@ -65,6 +65,9 @@ urlpatterns = [
     path('api/v1/conversations/<int:pk>/', v.chat),
     path('api/v1/conversations/<int:pk>/stream/', v.chat_stream),
     path('api/v1/conversations/<int:pk>/messages/<int:msg_id>/', v.message_action),
+    path('api/v1/conversations/<int:pk>/attachments/', v.conversation_attachments),
+    path('api/v1/conversations/<int:pk>/attachments/<int:att_id>/', v.conversation_attachment_detail),
+    path('api/v1/attachments/<int:att_id>/preview/', v.attachment_preview),
     # Agents
     path('api/v1/agents/', av.agents_list_create),
     path('api/v1/agents/<int:pk>/', av.custom_agent_detail),

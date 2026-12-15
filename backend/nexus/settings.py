@@ -102,6 +102,7 @@ REST_FRAMEWORK = {
         'user': '240/min',
         'anon': '120/min',
         'auth': '30/min',
+        'upload': '30/min',
     },
 }
 
@@ -173,7 +174,11 @@ EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 DEFAULT_FROM_EMAIL = EMAIL_HOST_USER or 'nexus@example.com'
 
-DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024  # 10 MB
+DATA_UPLOAD_MAX_MEMORY_SIZE = 25 * 1024 * 1024  # 25 MB
+FILE_UPLOAD_MAX_MEMORY_SIZE = 15 * 1024 * 1024  # 15 MB
+MAX_UPLOAD_FILE_MB = int(os.getenv('MAX_UPLOAD_FILE_MB', '10'))
+MAX_UPLOAD_FILES_PER_MESSAGE = int(os.getenv('MAX_UPLOAD_FILES_PER_MESSAGE', '5'))
+MAX_SCANNED_PAGES_VISION = int(os.getenv('MAX_SCANNED_PAGES_VISION', '6'))
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'

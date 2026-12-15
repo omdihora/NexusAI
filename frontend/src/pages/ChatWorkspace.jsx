@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowUp,
+  BarChart3,
   Bookmark,
   BookOpen,
   Bot,
@@ -11,24 +12,67 @@ import {
   Copy,
   Download,
   Edit3,
+  Eye,
+  FileCode2,
+  FileSpreadsheet,
   FileText,
   FolderKanban,
   Globe,
+  Image as ImageIcon,
+  Loader2,
   Mic,
   MicOff,
   Paperclip,
   PenLine,
+  Presentation,
   RefreshCw,
+  ScanText,
   Sparkles,
   Square,
   ThumbsDown,
   ThumbsUp,
+  UploadCloud,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import MarkdownView from '../components/MarkdownView';
 import { useAuth } from '../context/AuthContext';
-import { api, streamConversationMessage, uploadFile } from '../services/api';
+import { api, resolveApiUrl, streamConversationMessage, uploadFile } from '../services/api';
+
+const ACCEPTED_EXTENSIONS = new Set([
+  'jpg', 'jpeg', 'png', 'webp', 'heic', 'gif',
+  'pdf', 'docx', 'pptx', 'xlsx', 'csv', 'txt', 'json', 'md',
+  'py', 'js', 'jsx', 'ts', 'tsx', 'java', 'c', 'cpp', 'h', 'hpp', 'cs',
+  'go', 'rs', 'rb', 'php', 'sql', 'html', 'htm', 'css', 'scss', 'yaml',
+  'yml', 'xml', 'sh', 'bash', 'ps1', 'r', 'kt', 'swift', 'dart', 'toml', 'ini',
+]);
+
+const ACCEPT_ATTR = Array.from(ACCEPTED_EXTENSIONS).map((e) => `.${e}`).join(',');
+
+function formatBytes(n = 0) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function attachmentIcon(kind) {
+  if (kind === 'image') return ImageIcon;
+  if (kind === 'spreadsheet') return FileSpreadsheet;
+  if (kind === 'presentation') return Presentation;
+  if (kind === 'code') return FileCode2;
+  return FileText;
+}
 
 const SUGGESTIONS = [
   { icon: PenLine, text: 'Write something creative' },
@@ -70,6 +114,12 @@ export default function ChatWorkspace({
   const [speakingId, setSpeakingId] = useState(null);
   const [recording, setRecording] = useState(false);
   const [mode, setMode] = useState('chat'); // chat | concise | deep
+  const [stagedFiles, setStagedFiles] = useState([]);
+  const [convAttachments, setConvAttachments] = useState([]);
+  const [dragActive, setDragActive] = useState(false);
+  const [inspectAtt, setInspectAtt] = useState(null);
+  const [inspectFull, setInspectFull] = useState(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
 
   const endRef = useRef(null);
   const textareaRef = useRef(null);
@@ -77,6 +127,7 @@ export default function ChatWorkspace({
   const fileInputRef = useRef(null);
   const recognitionRef = useRef(null);
   const skipNextLoadRef = useRef(null);
+  const dragDepthRef = useRef(0);
 
   const greeting = useMemo(() => getGreeting(user?.name || user?.email?.split('@')[0]), [user]);
 
@@ -90,6 +141,8 @@ export default function ChatWorkspace({
   useEffect(() => {
     if (!activeConvId) {
       setMessages([]);
+      setConvAttachments([]);
+      setStagedFiles([]);
       setError('');
       return;
     }
@@ -97,9 +150,13 @@ export default function ChatWorkspace({
       skipNextLoadRef.current = null;
       return;
     }
-    api(`conversations/${activeConvId}/`)
-      .then((data) => {
+    Promise.all([
+      api(`conversations/${activeConvId}/`),
+      api(`conversations/${activeConvId}/attachments/`).catch(() => []),
+    ])
+      .then(([data, atts]) => {
         setMessages(data);
+        setConvAttachments(Array.isArray(atts) ? atts : []);
         setError('');
       })
       .catch((e) => setError(e.message));
@@ -116,15 +173,144 @@ export default function ChatWorkspace({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   };
 
+  const readyStaged = stagedFiles.filter((f) => f.status === 'ready' && f.serverId);
+  const uploadingAny = stagedFiles.some((f) => f.status === 'uploading' || f.status === 'processing');
+
+  const ensureConversation = async () => {
+    if (activeConvId) return activeConvId;
+    const created = await api('conversations/', 'POST', {
+      provider: selectedProvider,
+      model_id: selectedModel,
+    });
+    skipNextLoadRef.current = created.id;
+    onConversationCreated(created.id);
+    await onConversationsRefresh();
+    return created.id;
+  };
+
+  const processFilesBatch = async (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+    setError('');
+    setNotice('');
+
+    const validFiles = [];
+    for (const file of incoming) {
+      const ext = (file.name.split('.').pop() || '').toLowerCase();
+      if (!ACCEPTED_EXTENSIONS.has(ext)) {
+        setError(
+          `Unsupported format ".${ext || 'unknown'}" for "${file.name}". Supported: JPG, JPEG, PNG, WEBP, HEIC, GIF, PDF, DOCX, PPTX, XLSX, CSV, TXT, JSON, and code files.`
+        );
+        return;
+      }
+      validFiles.push(file);
+    }
+
+    let convId;
+    try {
+      convId = await ensureConversation();
+    } catch (e) {
+      setError(e.message);
+      return;
+    }
+
+    for (const file of validFiles) {
+      const tempId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const isImg = file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|heic)$/i.test(file.name);
+      const localPreview = isImg && !/\.heic$/i.test(file.name) ? URL.createObjectURL(file) : null;
+
+      setStagedFiles((prev) => [
+        ...prev,
+        {
+          tempId,
+          filename: file.name,
+          file_size: file.size,
+          kind: isImg ? 'image' : 'document',
+          localPreview,
+          progress: 0,
+          status: 'uploading',
+        },
+      ]);
+
+      try {
+        const fd = new FormData();
+        fd.append('files', file);
+        const uploadedList = await uploadFile(`conversations/${convId}/attachments/`, fd, (pct) => {
+          setStagedFiles((prev) =>
+            prev.map((item) =>
+              item.tempId === tempId
+                ? {
+                    ...item,
+                    progress: pct,
+                    status: pct >= 100 ? 'processing' : 'uploading',
+                  }
+                : item
+            )
+          );
+        });
+        const serverAtt = Array.isArray(uploadedList) ? uploadedList[0] : uploadedList;
+        setStagedFiles((prev) =>
+          prev.map((item) =>
+            item.tempId === tempId
+              ? {
+                  ...item,
+                  ...serverAtt,
+                  serverId: serverAtt.id,
+                  progress: 100,
+                  status: 'ready',
+                }
+              : item
+          )
+        );
+        setConvAttachments((prev) => [...prev.filter((a) => a.id !== serverAtt.id), serverAtt]);
+      } catch (err) {
+        setStagedFiles((prev) => prev.filter((item) => item.tempId !== tempId));
+        if (localPreview) URL.revokeObjectURL(localPreview);
+        setError(err.message);
+      }
+    }
+  };
+
+  const handleRemoveStaged = async (item) => {
+    setStagedFiles((prev) => prev.filter((x) => x.tempId !== item.tempId));
+    if (item.localPreview) URL.revokeObjectURL(item.localPreview);
+    if (item.serverId && activeConvId) {
+      try {
+        await api(`conversations/${activeConvId}/attachments/${item.serverId}/`, 'DELETE');
+        setConvAttachments((prev) => prev.filter((a) => a.id !== item.serverId));
+      } catch {
+        // ignore if already deleted
+      }
+    }
+  };
+
+  const openInspector = async (att) => {
+    setInspectAtt(att);
+    setInspectFull(null);
+    const convId = activeConvId;
+    if (!convId || !att?.id) return;
+    setInspectLoading(true);
+    try {
+      const detail = await api(`conversations/${convId}/attachments/${att.id}/`);
+      setInspectFull(detail);
+    } catch {
+      // show summary metadata if fetch fails
+    } finally {
+      setInspectLoading(false);
+    }
+  };
+
   const sendPrompt = async (promptOverride = null) => {
     const raw = (promptOverride ?? text).trim();
-    if (!raw || busy) return;
-    const finalPrompt =
-      mode === 'concise'
-        ? `[Respond concisely]\n${raw}`
-        : mode === 'deep'
-        ? `[Provide deep step-by-step reasoning]\n${raw}`
-        : raw;
+    const attachmentIds = promptOverride ? [] : readyStaged.map((a) => a.serverId);
+    if ((!raw && attachmentIds.length === 0) || busy || uploadingAny) return;
+    const finalPrompt = !raw
+      ? ''
+      : mode === 'concise'
+      ? `[Respond concisely]\n${raw}`
+      : mode === 'deep'
+      ? `[Provide deep step-by-step reasoning]\n${raw}`
+      : raw;
 
     setBusy(true);
     setError('');
@@ -135,18 +321,20 @@ export default function ChatWorkspace({
     let convId = activeConvId;
     try {
       if (!convId) {
-        const created = await api('conversations/', 'POST', {
-          provider: selectedProvider,
-          model_id: selectedModel,
-        });
-        convId = created.id;
-        skipNextLoadRef.current = convId;
-        onConversationCreated(convId);
-        await onConversationsRefresh();
+        convId = await ensureConversation();
       }
 
-      if (!promptOverride) setText('');
-      const optimisticUser = { id: `tmp-${Date.now()}`, role: 'user', content: raw };
+      const sentAttachmentsSnapshot = promptOverride ? [] : [...readyStaged];
+      if (!promptOverride) {
+        setText('');
+        setStagedFiles([]);
+      }
+      const optimisticUser = {
+        id: `tmp-${Date.now()}`,
+        role: 'user',
+        content: raw || `Analyze ${sentAttachmentsSnapshot.length} attached file(s).`,
+        attachments: sentAttachmentsSnapshot,
+      };
       setMessages((prev) => [...prev, optimisticUser]);
 
       const controller = new AbortController();
@@ -155,7 +343,12 @@ export default function ChatWorkspace({
       let acc = '';
       await streamConversationMessage(
         convId,
-        { message: finalPrompt, provider: selectedProvider, model_id: selectedModel },
+        {
+          message: finalPrompt,
+          attachment_ids: attachmentIds,
+          provider: selectedProvider,
+          model_id: selectedModel,
+        },
         {
           onMeta: (m) => setStreamingMeta(m),
           onDelta: (delta) => {
@@ -192,20 +385,28 @@ export default function ChatWorkspace({
   };
 
   const handleFileAttach = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError('');
-    setNotice('');
-    try {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('external_ai_consent', 'false');
-      const doc = await uploadFile('knowledge/documents/', fd);
-      setNotice(`Uploaded "${doc.filename}" (${doc.chunk_count} chunks) to Knowledge Base. Enable consent in Knowledge Base to query with AI.`);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      e.target.value = '';
+    const files = e.target.files;
+    if (files?.length) {
+      await processFilesBatch(files);
+    }
+    e.target.value = '';
+  };
+
+  const handlePaste = async (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imageFiles = [];
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const blob = item.getAsFile();
+        if (blob) {
+          const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+          imageFiles.push(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: blob.type }));
+        }
+      }
+    }
+    if (imageFiles.length) {
+      e.preventDefault();
+      await processFilesBatch(imageFiles);
     }
   };
 
@@ -329,7 +530,40 @@ export default function ChatWorkspace({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0">
+    <div
+      className="flex-1 flex flex-col min-h-0 relative"
+      onDragEnter={(e) => {
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDragActive(true);
+      }}
+      onDragOver={(e) => {
+        e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragActive(false);
+      }}
+      onDrop={async (e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDragActive(false);
+        if (e.dataTransfer?.files?.length) {
+          await processFilesBatch(e.dataTransfer.files);
+        }
+      }}
+    >
+      {dragActive && (
+        <div className="absolute inset-3 z-40 rounded-3xl border-2 border-dashed border-violet-400 bg-violet-950/75 backdrop-blur-md flex flex-col items-center justify-center text-center p-6 pointer-events-none">
+          <UploadCloud className="w-12 h-12 text-cyan-300 mb-3 animate-bounce" />
+          <div className="text-lg font-semibold text-white">Drop files to analyze with Nexus Multimodal AI</div>
+          <div className="text-xs text-slate-300 mt-1 max-w-md">
+            Images (JPG, PNG, WEBP, HEIC, GIF), PDFs (including scanned), Word, PowerPoint, Excel, CSV, JSON, and Code files.
+          </div>
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
         <div className="max-w-3xl mx-auto space-y-5">
           {messages.length === 0 && !streamingText ? (
@@ -425,7 +659,58 @@ export default function ChatWorkspace({
                       </div>
                     </div>
                   ) : (
-                    <MarkdownView content={m.content} />
+                    <>
+                      {Array.isArray(m.attachments) && m.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-2 mb-3">
+                          {m.attachments.map((att) => {
+                            const Icon = attachmentIcon(att.kind);
+                            const imgSrc = att.localPreview || resolveApiUrl(att.preview_url);
+                            return (
+                              <button
+                                key={att.id || att.tempId || att.filename}
+                                type="button"
+                                onClick={() => att.id && openInspector(att)}
+                                className="group flex items-center gap-2.5 p-2 rounded-xl border border-[var(--border-color)] nexus-surface hover:border-violet-500/60 transition text-left max-w-[260px]"
+                              >
+                                {imgSrc ? (
+                                  <img
+                                    src={imgSrc}
+                                    alt={att.filename}
+                                    className="w-11 h-11 rounded-lg object-cover border border-[var(--border-color)] shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-10 h-10 rounded-lg bg-violet-500/15 text-violet-400 flex items-center justify-center shrink-0">
+                                    <Icon className="w-5 h-5" />
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <div className="text-xs font-medium truncate">{att.filename}</div>
+                                  <div className="text-[10px] nexus-muted flex items-center gap-1.5 mt-0.5">
+                                    <span>{formatBytes(att.file_size)}</span>
+                                    {att.is_scanned && <span className="text-cyan-400">· Scanned OCR</span>}
+                                    {att.kind === 'spreadsheet' && <span className="text-emerald-400">· Data</span>}
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <MarkdownView content={m.content} />
+                      {Array.isArray(m.citations) && m.citations.length > 0 && (
+                        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] uppercase tracking-wider nexus-muted mr-1">Sources:</span>
+                          {m.citations.slice(0, 6).map((c, idx) => (
+                            <span
+                              key={`${c.filename}-${idx}`}
+                              className="text-[11px] px-2 py-0.5 rounded-full bg-violet-500/10 text-violet-300 border border-violet-500/20"
+                            >
+                              {c.filename} · {c.section_label || (c.page_number ? `Page ${c.page_number}` : 'Excerpt')}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   )}
 
                   <div className="flex flex-wrap items-center gap-2 mt-3 pt-2 border-t border-[var(--border-color)]/60 text-xs nexus-muted">
@@ -529,7 +814,86 @@ export default function ChatWorkspace({
             </div>
           )}
 
+          {convAttachments.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-1 text-[11px] nexus-muted">
+              <span className="text-cyan-400 font-medium">Conversation Memory:</span>
+              {convAttachments.slice(0, 5).map((att) => (
+                <button
+                  key={att.id}
+                  type="button"
+                  onClick={() => openInspector(att)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full nexus-card border hover:border-violet-500/50 transition max-w-[180px]"
+                  title="Inspect file preview, OCR text, or spreadsheet stats"
+                >
+                  <Eye className="w-3 h-3 text-violet-400 shrink-0" />
+                  <span className="truncate">{att.filename}</span>
+                </button>
+              ))}
+              {convAttachments.length > 5 && <span>+{convAttachments.length - 5} more</span>}
+            </div>
+          )}
+
           <div className="rounded-2xl nexus-card border border-[var(--border-color)] focus-within:border-violet-500 p-2.5 shadow-xl">
+            {stagedFiles.length > 0 && (
+              <div className="flex flex-wrap gap-2 px-1 pb-2.5 mb-2 border-b border-[var(--border-color)]/60">
+                {stagedFiles.map((item) => {
+                  const Icon = attachmentIcon(item.kind);
+                  const previewSrc = item.localPreview || resolveApiUrl(item.preview_url);
+                  return (
+                    <div
+                      key={item.tempId}
+                      className="relative flex items-center gap-2.5 p-2 pr-7 rounded-xl nexus-surface border border-[var(--border-color)] max-w-[260px]"
+                    >
+                      {previewSrc ? (
+                        <img
+                          src={previewSrc}
+                          alt={item.filename}
+                          className="w-10 h-10 rounded-lg object-cover border border-[var(--border-color)] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-lg bg-violet-500/15 text-violet-400 flex items-center justify-center shrink-0">
+                          <Icon className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-medium truncate">{item.filename}</div>
+                        <div className="text-[10px] nexus-muted flex items-center gap-1.5">
+                          {item.status === 'uploading' && <span>Uploading {item.progress}%…</span>}
+                          {item.status === 'processing' && (
+                            <span className="inline-flex items-center gap-1 text-cyan-400">
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" /> OCR & Indexing…
+                            </span>
+                          )}
+                          {item.status === 'ready' && (
+                            <span className="text-emerald-400">
+                              Ready · {item.page_count > 1 ? `${item.page_count}p` : formatBytes(item.file_size)}
+                              {item.is_scanned ? ' · Scanned OCR' : ''}
+                            </span>
+                          )}
+                        </div>
+                        {(item.status === 'uploading' || item.status === 'processing') && (
+                          <div className="mt-1 h-1 rounded-full bg-slate-700/40 overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-all"
+                              style={{ width: `${item.progress || 15}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveStaged(item)}
+                        className="absolute top-1.5 right-1.5 p-0.5 rounded-md hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
+                        aria-label={`Remove ${item.filename}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             <textarea
               ref={textareaRef}
               value={text}
@@ -537,26 +901,38 @@ export default function ChatWorkspace({
                 setText(e.target.value);
                 autoResize();
               }}
+              onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   sendPrompt();
                 }
               }}
-              placeholder="Ask Nexus anything… (Enter to send, Shift+Enter for new line)"
+              placeholder={
+                readyStaged.length > 0
+                  ? 'Ask about your attached file(s) or press Enter for automatic full analysis…'
+                  : 'Ask Nexus anything, paste screenshots, or drop files… (Enter to send, Shift+Enter for new line)'
+              }
               rows={2}
               className="w-full bg-transparent resize-none focus:outline-none text-sm px-2 py-1 max-h-44"
             />
 
             <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-color)]/60">
               <div className="flex items-center gap-1.5">
-                <input ref={fileInputRef} type="file" accept=".pdf,.txt,.docx,.csv,.json,.md" className="hidden" onChange={handleFileAttach} />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept={ACCEPT_ATTR}
+                  className="hidden"
+                  onChange={handleFileAttach}
+                />
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="p-2 rounded-xl hover:bg-violet-500/10 nexus-muted hover:text-violet-400 transition"
-                  title="Attach document to Knowledge Base"
-                  aria-label="Attach file"
+                  title="Attach images, PDFs, Word, PowerPoint, Excel, CSV, or code files"
+                  aria-label="Attach files"
                 >
                   <Paperclip className="w-4 h-4" />
                 </button>
@@ -603,7 +979,7 @@ export default function ChatWorkspace({
               ) : (
                 <button
                   type="button"
-                  disabled={!text.trim()}
+                  disabled={(!text.trim() && readyStaged.length === 0) || uploadingAny}
                   onClick={() => sendPrompt()}
                   className="p-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white disabled:opacity-40 transition"
                   aria-label="Send message"
@@ -615,10 +991,104 @@ export default function ChatWorkspace({
           </div>
 
           <p className="text-[11px] text-center nexus-muted">
-            Zero-cost strict policy active. Free provider rate limits apply; Nexus never switches to paid models automatically.
+            Multimodal Vision & OCR (EN/HI/GU) · Drag & drop, paste screenshots, or attach PDF/Office/Excel/Code · Zero-cost strict policy active.
           </p>
         </div>
       </div>
+
+      <AnimatePresence>
+        {inspectAtt && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setInspectAtt(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.96, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.96, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-3xl nexus-card border border-[var(--border-color)] shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-color)]">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold truncate">{inspectAtt.filename}</div>
+                  <div className="text-[11px] nexus-muted flex flex-wrap items-center gap-2">
+                    <span>{inspectAtt.kind?.toUpperCase()}</span>
+                    <span>· {formatBytes(inspectAtt.file_size)}</span>
+                    {inspectAtt.page_count > 0 && <span>· {inspectAtt.page_count} page(s)/sheet(s)</span>}
+                    {inspectAtt.ocr_languages && (
+                      <span className="inline-flex items-center gap-1 text-cyan-400">
+                        <ScanText className="w-3 h-3" /> {inspectAtt.ocr_languages}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInspectAtt(null)}
+                  className="p-1.5 rounded-lg hover:bg-violet-500/15 nexus-muted hover:text-white"
+                  aria-label="Close inspector"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                {inspectAtt.preview_url && (
+                  <div className="rounded-2xl overflow-hidden border border-[var(--border-color)] bg-black/30 flex justify-center">
+                    <img
+                      src={resolveApiUrl(inspectAtt.preview_url)}
+                      alt={inspectAtt.filename}
+                      className="max-h-96 object-contain"
+                    />
+                  </div>
+                )}
+
+                {inspectAtt.metadata?.chart_preview?.data?.length > 0 && (
+                  <div className="p-4 rounded-2xl nexus-surface border border-[var(--border-color)] space-y-2">
+                    <div className="text-xs font-semibold flex items-center gap-1.5 text-emerald-400">
+                      <BarChart3 className="w-4 h-4" />
+                      Spreadsheet Visualization · {inspectAtt.metadata.chart_preview.title}
+                    </div>
+                    <div className="w-full h-56">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={inspectAtt.metadata.chart_preview.data}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
+                          <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                          <YAxis tick={{ fontSize: 11 }} />
+                          <Tooltip />
+                          <Legend />
+                          {(inspectAtt.metadata.chart_preview.series || []).map((s, i) => (
+                            <Bar key={s} dataKey={s} fill={['#8B5CF6', '#22D3EE', '#10B981'][i % 3]} radius={[6, 6, 0, 0]} />
+                          ))}
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold nexus-muted uppercase tracking-wider">
+                    Extracted Content & Grounded Stats
+                  </div>
+                  {inspectLoading ? (
+                    <div className="text-xs nexus-muted flex items-center gap-2 py-4">
+                      <Loader2 className="w-4 h-4 animate-spin" /> Loading extracted content…
+                    </div>
+                  ) : (
+                    <pre className="p-3.5 rounded-2xl nexus-surface border border-[var(--border-color)] text-xs whitespace-pre-wrap break-words max-h-72 overflow-y-auto font-mono">
+                      {inspectFull?.extracted_text || inspectAtt.extracted_preview || '(Visual image attachment — analyzed directly by Gemini Vision.)'}
+                    </pre>
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

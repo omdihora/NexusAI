@@ -351,3 +351,97 @@ class NexusPlatformTests(TestCase):
             HTTP_X_CSRFTOKEN=csrf,
         )
         self.assertEqual(reset_ok.status_code, 200)
+
+    def test_multimodal_attachments_and_isolation(self):
+        import io
+        import json
+        import pymupdf
+        import pandas as pd
+        from PIL import Image, ImageDraw
+        from docx import Document as DocxDoc
+        from pptx import Presentation
+
+        owner = User.objects.create_user(username='mm_owner@example.com', email='mm_owner@example.com', password='StrongPassword123!', is_active=True)
+        other = User.objects.create_user(username='mm_other@example.com', email='mm_other@example.com', password='StrongPassword123!', is_active=True)
+
+        c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
+        login_res = c.post('/api/v1/auth/login/', {'email': 'mm_owner@example.com', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(login_res.status_code, 200)
+        csrf = login_res.json()['csrf']
+
+        conv = c.post('/api/v1/conversations/', {'provider': 'auto'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()
+        cid = conv['id']
+
+        # Unsupported file format rejected clearly
+        bad = SimpleUploadedFile('malware.exe', b'MZ', content_type='application/octet-stream')
+        bad_res = c.post(f'/api/v1/conversations/{cid}/attachments/', {'files': [bad]}, HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(bad_res.status_code, 400)
+        self.assertIn('Unsupported file format', bad_res.json()['error'])
+
+        # Image PNG + Scanned PDF + DOCX + PPTX + XLSX + Code upload
+        img = Image.new('RGB', (320, 120), 'white')
+        ImageDraw.Draw(img).text((15, 45), 'Total = 450', fill='black')
+        img_buf = io.BytesIO()
+        img.save(img_buf, format='PNG')
+
+        pdf = pymupdf.open()
+        p1 = pdf.new_page()
+        p1.insert_image(pymupdf.Rect(40, 40, 320, 180), stream=img_buf.getvalue())
+        pdf_bytes = pdf.tobytes()
+        pdf.close()
+
+        dx = DocxDoc()
+        dx.add_paragraph('Contract clause alpha.')
+        dx_buf = io.BytesIO()
+        dx.save(dx_buf)
+
+        prs = Presentation()
+        s = prs.slides.add_slide(prs.slide_layouts[1])
+        s.shapes.title.text = 'Roadmap'
+        s.placeholders[1].text = 'Launch Q1'
+        pr_buf = io.BytesIO()
+        prs.save(pr_buf)
+
+        xl_buf = io.BytesIO()
+        with pd.ExcelWriter(xl_buf, engine='openpyxl') as w:
+            pd.DataFrame({'Item': ['A', 'B'], 'Cost': [120, 80]}).to_excel(w, index=False, sheet_name='Budget')
+
+        uploads = [
+            SimpleUploadedFile('receipt.png', img_buf.getvalue(), content_type='image/png'),
+            SimpleUploadedFile('scan.pdf', pdf_bytes, content_type='application/pdf'),
+            SimpleUploadedFile('notes.docx', dx_buf.getvalue(), content_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+            SimpleUploadedFile('deck.pptx', pr_buf.getvalue(), content_type='application/vnd.openxmlformats-officedocument.presentationml.presentation'),
+            SimpleUploadedFile('budget.xlsx', xl_buf.getvalue(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+        ]
+        up_res = c.post(f'/api/v1/conversations/{cid}/attachments/', {'files': uploads}, HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(up_res.status_code, 201, up_res.content)
+        atts = up_res.json()
+        self.assertEqual(len(atts), 5)
+        png_att = next(a for a in atts if a['filename'] == 'receipt.png')
+        pdf_att = next(a for a in atts if a['filename'] == 'scan.pdf')
+        xl_att = next(a for a in atts if a['filename'] == 'budget.xlsx')
+        self.assertTrue(pdf_att['is_scanned'])
+        self.assertTrue(xl_att['metadata']['chart_preview'])
+
+        # Preview works for owner, blocked (404) for other user
+        self.assertEqual(c.get(png_att['preview_url']).status_code, 200)
+        other_client = APIClient(HTTP_HOST='localhost')
+        other_client.force_authenticate(other)
+        self.assertEqual(other_client.get(png_att['preview_url']).status_code, 404)
+        self.assertEqual(other_client.get(f'/api/v1/conversations/{cid}/attachments/').status_code, 404)
+
+        # Multimodal stream with empty message (auto analysis) routes to Gemini Vision SDK & attaches files
+        with patch('core.views.stream_gemini_multimodal', return_value=iter(['Grounded ', 'visual summary.'])):
+            stream_res = c.post(
+                f'/api/v1/conversations/{cid}/stream/',
+                {'message': '', 'attachment_ids': [png_att['id'], xl_att['id']], 'provider': 'auto'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+            self.assertEqual(stream_res.status_code, 200)
+            raw_sse = b''.join(stream_res.streaming_content).decode('utf-8')
+        events = [json.loads(ln[6:]) for ln in raw_sse.split('\n\n') if ln.strip().startswith('data: ')]
+        done_evt = [e for e in events if e['type'] == 'done'][0]
+        self.assertEqual(done_evt['assistant_message']['content'], 'Grounded visual summary.')
+        self.assertEqual(len(done_evt['user_message']['attachments']), 2)

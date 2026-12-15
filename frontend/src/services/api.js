@@ -3,6 +3,12 @@ import axios from 'axios';
 const API_ORIGIN = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 const apiUrl = (path) => `${API_ORIGIN}${path}`;
 
+export function resolveApiUrl(path) {
+  if (!path) return '';
+  if (/^https?:\/\//i.test(path) || path.startsWith('blob:') || path.startsWith('data:')) return path;
+  return apiUrl(path.startsWith('/') ? path : `/${path}`);
+}
+
 function formatErrorValue(val) {
   if (!val) return '';
   if (typeof val === 'string') return val.trim();
@@ -159,14 +165,20 @@ export async function api(path, method = 'GET', data = undefined) {
   return res.data;
 }
 
-export async function uploadFile(path, formData) {
+export async function uploadFile(path, formData, onProgress = null) {
   const tok = getCsrfToken() || (await fetchFreshCsrf());
   const res = await http.post(path, formData, {
     headers: {
       'Content-Type': 'multipart/form-data',
       ...(tok ? { 'X-CSRFToken': tok } : {}),
     },
+    onUploadProgress: (evt) => {
+      if (onProgress && evt.total) {
+        onProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+      }
+    },
   });
+  if (onProgress) onProgress(100);
   return res.data;
 }
 

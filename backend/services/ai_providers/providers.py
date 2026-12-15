@@ -488,3 +488,122 @@ def stream_reply(provider: str, messages: list[dict], model_id: str | None = Non
         raise ValueError('Streaming connection interrupted.')
     dur = int((time.monotonic() - t0) * 1000)
     _log_usage(user, provider, chosen_model, 'chat_stream', 200, dur, True)
+
+
+def stream_gemini_multimodal(
+    history_messages: list[dict],
+    user_text: str,
+    visual_parts: list[dict],
+    document_context: str = '',
+    system_instruction: str = '',
+    model_id: str | None = None,
+    temperature: float = 0.4,
+    max_tokens: int = 4096,
+    user=None,
+):
+    """
+    Streams multimodal responses (images, scanned PDFs, embedded document figures + text context)
+    using the official Google Gen AI SDK (`google-genai`) and verified free Gemini models only.
+    """
+    chosen_model = _verify_zero_cost('gemini', model_id)
+    key = os.getenv('GEMINI_API_KEY', '').strip()
+    if not key:
+        raise ValueError('GEMINI_API_KEY is required for multimodal vision analysis.')
+
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=key)
+    contents: list[types.Content] = []
+    for msg in history_messages:
+        role = 'model' if msg.get('role') == 'assistant' else 'user'
+        txt = str(msg.get('content') or '').strip()
+        if txt:
+            contents.append(types.Content(role=role, parts=[types.Part.from_text(text=txt)]))
+
+    current_parts: list[types.Part] = []
+    for vp in visual_parts:
+        raw = vp.get('image_bytes')
+        if raw:
+            if vp.get('label'):
+                current_parts.append(types.Part.from_text(text=f"[Visual Attachment: {vp['label']}]"))
+            current_parts.append(
+                types.Part.from_bytes(
+                    data=bytes(raw),
+                    mime_type=vp.get('mime_type') or 'image/jpeg',
+                )
+            )
+    if document_context:
+        current_parts.append(types.Part.from_text(text=document_context))
+    current_parts.append(types.Part.from_text(text=user_text))
+    contents.append(types.Content(role='user', parts=current_parts))
+
+    cfg = types.GenerateContentConfig(
+        system_instruction=system_instruction or None,
+        temperature=float(temperature),
+        max_output_tokens=int(max_tokens),
+    )
+
+    t0 = time.monotonic()
+    usage_dict = {}
+    try:
+        for chunk in client.models.generate_content_stream(
+            model=chosen_model,
+            contents=contents,
+            config=cfg,
+        ):
+            um = getattr(chunk, 'usage_metadata', None)
+            if um:
+                usage_dict = {
+                    'prompt_tokens': getattr(um, 'prompt_token_count', 0) or 0,
+                    'completion_tokens': getattr(um, 'candidates_token_count', 0) or 0,
+                }
+            piece = getattr(chunk, 'text', None)
+            if piece:
+                yield piece
+    except Exception as exc:
+        dur = int((time.monotonic() - t0) * 1000)
+        err_s = str(exc)
+        status = 429 if '429' in err_s or 'quota' in err_s.lower() else 503
+        msg = _format_provider_error(status, err_s) if status == 429 else f'Gemini multimodal request failed: {err_s[:180]}'
+        _log_usage(user, 'gemini', chosen_model, 'chat_multimodal_stream', status, dur, False, error_message=msg)
+        raise ValueError(msg)
+
+    dur = int((time.monotonic() - t0) * 1000)
+    _log_usage(user, 'gemini', chosen_model, 'chat_multimodal_stream', 200, dur, True, usage=usage_dict)
+
+
+def reply_gemini_multimodal(
+    history_messages: list[dict],
+    user_text: str,
+    visual_parts: list[dict],
+    document_context: str = '',
+    system_instruction: str = '',
+    model_id: str | None = None,
+    temperature: float = 0.4,
+    max_tokens: int = 4096,
+    user=None,
+) -> dict:
+    chosen_model = _verify_zero_cost('gemini', model_id)
+    t0 = time.monotonic()
+    chunks = list(
+        stream_gemini_multimodal(
+            history_messages=history_messages,
+            user_text=user_text,
+            visual_parts=visual_parts,
+            document_context=document_context,
+            system_instruction=system_instruction,
+            model_id=chosen_model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            user=user,
+        )
+    )
+    dur = int((time.monotonic() - t0) * 1000)
+    return {
+        'content': ''.join(chunks),
+        'provider': 'gemini',
+        'model': chosen_model,
+        'duration_ms': dur,
+        'token_count': 0,
+    }
