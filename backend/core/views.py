@@ -1175,49 +1175,50 @@ def conversation_attachments(r, pk):
         raw_bytes = f.read()
         try:
             parsed = process_uploaded_file(f.name, raw_bytes)
+            with transaction.atomic():
+                kdoc = None
+                if parsed['extracted_text'].strip() or parsed['pages']:
+                    kdoc = index_pages_as_knowledge_doc(
+                        user=r.user,
+                        filename=parsed['filename'],
+                        file_type=parsed['ext'],
+                        file_size=parsed['file_size'],
+                        pages=parsed['pages'],
+                        fallback_text=parsed['extracted_text'],
+                        external_ai_consent=True,
+                    )
+                att = ConversationAttachment.objects.create(
+                    user=r.user,
+                    conversation=c,
+                    filename=parsed['filename'][:255],
+                    ext=parsed['ext'][:20],
+                    mime_type=parsed['mime_type'][:120],
+                    file_size=parsed['file_size'],
+                    kind=parsed['kind'][:24],
+                    page_count=parsed['page_count'],
+                    is_scanned=parsed['is_scanned'],
+                    ocr_languages=parsed['ocr_languages'][:64],
+                    status='ready',
+                    extracted_text=parsed['extracted_text'],
+                    analysis_metadata=parsed['metadata'],
+                    knowledge_document=kdoc,
+                )
+                for va in parsed['visual_assets']:
+                    AttachmentVisualAsset.objects.create(
+                        attachment=att,
+                        page_number=va['page_number'],
+                        label=va['label'][:120],
+                        mime_type=va['mime_type'][:64],
+                        width=va['width'],
+                        height=va['height'],
+                        is_preview=va['is_preview'],
+                        image_bytes=va['image_bytes'],
+                    )
+                created_atts.append(att)
         except ValueError as ve:
             return error(str(ve), 400)
-
-        with transaction.atomic():
-            kdoc = None
-            if parsed['extracted_text'].strip() or parsed['pages']:
-                kdoc = index_pages_as_knowledge_doc(
-                    user=r.user,
-                    filename=parsed['filename'],
-                    file_type=parsed['ext'],
-                    file_size=parsed['file_size'],
-                    pages=parsed['pages'],
-                    fallback_text=parsed['extracted_text'],
-                    external_ai_consent=True,
-                )
-            att = ConversationAttachment.objects.create(
-                user=r.user,
-                conversation=c,
-                filename=parsed['filename'][:255],
-                ext=parsed['ext'][:20],
-                mime_type=parsed['mime_type'][:120],
-                file_size=parsed['file_size'],
-                kind=parsed['kind'][:24],
-                page_count=parsed['page_count'],
-                is_scanned=parsed['is_scanned'],
-                ocr_languages=parsed['ocr_languages'][:64],
-                status='ready',
-                extracted_text=parsed['extracted_text'],
-                analysis_metadata=parsed['metadata'],
-                knowledge_document=kdoc,
-            )
-            for va in parsed['visual_assets']:
-                AttachmentVisualAsset.objects.create(
-                    attachment=att,
-                    page_number=va['page_number'],
-                    label=va['label'][:120],
-                    mime_type=va['mime_type'][:64],
-                    width=va['width'],
-                    height=va['height'],
-                    is_preview=va['is_preview'],
-                    image_bytes=va['image_bytes'],
-                )
-            created_atts.append(att)
+        except Exception as exc:
+            return error(f'Could not process "{f.name}": {str(exc)[:180]}', 400)
 
     created_atts = list(ConversationAttachment.objects.filter(id__in=[a.id for a in created_atts]).prefetch_related('visual_assets'))
     return Response([_serialize_attachment(a) for a in created_atts], status=201)

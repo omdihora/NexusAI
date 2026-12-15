@@ -61,7 +61,8 @@ function extractApiError(error) {
   }
 
   if (error?.message === 'Network Error') {
-    return 'Cannot reach backend server (Network / CORS error). Verify VITE_API_URL in Vercel and FRONTEND_URL on Render.';
+    const target = API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : 'backend');
+    return `Cannot reach backend server (${target}). If on Render free tier, wait 30–50s for wake-up and Retry; otherwise verify VITE_API_URL and FRONTEND_URL.`;
   }
   return typeof error?.message === 'string' && error.message ? error.message : 'Request failed';
 }
@@ -92,6 +93,13 @@ async function fetchFreshCsrf() {
 
 function attachInterceptors(instance) {
   instance.interceptors.request.use(async (config) => {
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+      if (config.headers?.delete) {
+        config.headers.delete('Content-Type');
+      } else if (config.headers) {
+        delete config.headers['Content-Type'];
+      }
+    }
     const method = (config.method || 'get').toLowerCase();
     if (['post', 'put', 'patch', 'delete'].includes(method)) {
       let tok = getCsrfToken();
@@ -168,8 +176,8 @@ export async function api(path, method = 'GET', data = undefined) {
 export async function uploadFile(path, formData, onProgress = null) {
   const tok = getCsrfToken() || (await fetchFreshCsrf());
   const res = await http.post(path, formData, {
+    timeout: 90000,
     headers: {
-      'Content-Type': 'multipart/form-data',
       ...(tok ? { 'X-CSRFToken': tok } : {}),
     },
     onUploadProgress: (evt) => {
@@ -183,17 +191,24 @@ export async function uploadFile(path, formData, onProgress = null) {
 }
 
 export async function streamConversationMessage(conversationId, payload, handlers, signal) {
-  const sendStream = async (tok) =>
-    fetch(apiUrl(`/api/v1/conversations/${conversationId}/stream/`), {
-      method: 'POST',
-      credentials: 'include',
-      signal,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(tok ? { 'X-CSRFToken': tok } : {}),
-      },
-      body: JSON.stringify(payload),
-    });
+  const sendStream = async (tok) => {
+    try {
+      return await fetch(apiUrl(`/api/v1/conversations/${conversationId}/stream/`), {
+        method: 'POST',
+        credentials: 'include',
+        signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(tok ? { 'X-CSRFToken': tok } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      const target = API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : 'backend');
+      throw new Error(`Cannot reach backend stream (${target}). Wait briefly for Render wake-up and Retry.`);
+    }
+  };
 
   let tok = getCsrfToken() || (await fetchFreshCsrf());
   let res = await sendStream(tok);

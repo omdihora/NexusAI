@@ -38,13 +38,17 @@ MAX_DOCX_VISUALS = 4
 MAX_PPTX_VISUALS = 4
 
 
+def _clean_pg_text(val: str) -> str:
+    return (val or '').replace('\x00', '')
+
+
 def _decode_text_bytes(raw_bytes: bytes) -> str:
     for enc in ('utf-8', 'utf-8-sig', 'cp1252', 'latin-1'):
         try:
-            return raw_bytes.decode(enc)
+            return _clean_pg_text(raw_bytes.decode(enc))
         except UnicodeDecodeError:
             continue
-    return raw_bytes.decode('utf-8', errors='replace')
+    return _clean_pg_text(raw_bytes.decode('utf-8', errors='replace'))
 
 
 def _pil_to_jpeg_bytes(img: Image.Image, max_edge: int, quality: int = 88) -> tuple[bytes, int, int]:
@@ -640,9 +644,19 @@ def process_uploaded_file(filename: str, raw_bytes: bytes) -> dict[str, Any]:
     else:
         res = _process_text_or_code(clean_name, ext, raw_bytes)
 
+    clean_pages = [
+        {
+            **p,
+            'label': _clean_pg_text(str(p.get('label') or '')),
+            'text': _clean_pg_text(str(p.get('text') or '')),
+        }
+        for p in (res.get('pages') or [])
+    ]
     return {
-        'filename': clean_name,
+        'filename': _clean_pg_text(clean_name),
         'ext': ext,
         'file_size': len(raw_bytes),
         **res,
+        'extracted_text': _clean_pg_text(res.get('extracted_text') or ''),
+        'pages': clean_pages,
     }
