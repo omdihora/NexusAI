@@ -72,6 +72,10 @@ export default function Sidebar({
 
   const grouped = useMemo(() => groupConversations(conversations), [conversations]);
 
+  const isAdmin = Boolean(
+    user && (user.is_admin || user.is_staff || ['moderator', 'admin', 'superadmin'].includes(user.role))
+  );
+
   const navItems = [
     { to: '/app/chat', label: 'AI Chat', icon: MessageSquare },
     { to: '/app/agents', label: 'AI Agents', icon: Bot },
@@ -80,7 +84,7 @@ export default function Sidebar({
     { to: '/app/knowledge', label: 'Knowledge Base', icon: Database },
     { to: '/app/prompts', label: 'Prompt Library', icon: BookOpen },
     { to: '/app/saved', label: 'Saved Responses', icon: Bookmark },
-    ...(user?.is_staff ? [{ to: '/app/admin', label: 'Admin Analytics', icon: ShieldAlert }] : []),
+    ...(isAdmin ? [{ to: '/admin', label: 'Admin Console', icon: ShieldAlert }] : []),
     { to: '/app/settings', label: 'Settings', icon: Settings },
   ];
 

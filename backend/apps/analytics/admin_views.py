@@ -1,0 +1,1310 @@
+import csv
+import io
+import os
+import time
+from datetime import datetime, timedelta
+from django.conf import settings
+from django.contrib.auth import authenticate, login
+from django.contrib.auth.models import User
+from django.contrib.sessions.models import Session
+from django.db import connection, transaction
+from django.db.models import Avg, Count, Max, Q, Sum
+from django.db.models.functions import TruncDate
+from django.http import HttpResponse
+from django.middleware.csrf import get_token
+from django.utils import timezone
+from django.utils.dateparse import parse_date
+from drf_spectacular.utils import OpenApiTypes, extend_schema
+from openpyxl import Workbook
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.throttling import SimpleRateThrottle
+
+from apps.accounts.models import FaceTemplate, PasskeyCredential, UserProfile, UserSessionMeta
+from apps.agents.models import AgentExecution
+from apps.analytics.models import APIUsageRecord, AdminAuditLog, PlatformSettings, UserActivityEvent
+from apps.analytics.telemetry import (
+    append_admin_audit,
+    extract_approx_location,
+    get_user_role,
+    is_admin_user,
+    parse_user_agent,
+    record_activity_event,
+    verify_admin_audit_chain,
+)
+from apps.analytics.totp import (
+    build_otpauth_uri,
+    decrypt_totp_secret,
+    encrypt_totp_secret,
+    generate_totp_secret,
+    verify_totp_code,
+)
+from apps.knowledge_base.models import KnowledgeDocument
+from core.models import Conversation, ConversationAttachment, Message
+from services.face_engine.face import get_configured_engine
+
+ADMIN_SESSION_TTL_SECONDS = 4 * 60 * 60
+ONLINE_WINDOW_MINUTES = 5
+
+
+class AdminAuthThrottle(SimpleRateThrottle):
+    scope = 'auth'
+
+    def get_cache_key(self, request, view):
+        ident = request.user.pk if (request.user and request.user.is_authenticated) else self.get_ident(request)
+        return self.cache_format % {'scope': self.scope, 'ident': f'adm:{ident}'}
+
+
+def _has_admin_portal_session(request) -> bool:
+    if not request.user or not request.user.is_authenticated or not is_admin_user(request.user):
+        return False
+    ts = float(request.session.get('admin_portal_verified_at', 0) or 0)
+    if (timezone.now().timestamp() - ts) > ADMIN_SESSION_TTL_SECONDS:
+        return False
+    return True
+
+
+class IsVerifiedAdmin(BasePermission):
+    message = 'Administrator authentication required.'
+
+    def has_permission(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            self.message = 'Authentication required.'
+            return False
+        if not is_admin_user(request.user):
+            self.message = 'Access denied: administrator privileges are required.'
+            return False
+        if not _has_admin_portal_session(request):
+            self.message = 'Admin portal verification required. Authenticate via the Admin Console gate.'
+            return False
+        return True
+
+
+class IsFullAdmin(IsVerifiedAdmin):
+    message = 'Full administrator privileges required for this action.'
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        role = get_user_role(request.user)
+        return role in ('admin', 'superadmin')
+
+
+def _safe_csv_cell(val):
+    if val is None:
+        return ''
+    s = str(val)
+    if s and s[0] in ('=', '+', '-', '@', '\t', '\r'):
+        return "'" + s
+    return s
+
+
+def _process_rss_mb() -> float:
+    try:
+        status_path = '/proc/self/status'
+        if os.path.exists(status_path):
+            with open(status_path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    if line.startswith('VmRSS:'):
+                        kb = float(line.split()[1])
+                        return round(kb / 1024.0, 1)
+        if os.name == 'nt':
+            import ctypes
+            from ctypes import wintypes
+
+            class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ('cb', wintypes.DWORD),
+                    ('PageFaultCount', wintypes.DWORD),
+                    ('PeakWorkingSetSize', ctypes.c_size_t),
+                    ('WorkingSetSize', ctypes.c_size_t),
+                    ('QuotaPeakPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaNonPagedPoolUsage', ctypes.c_size_t),
+                    ('PagefileUsage', ctypes.c_size_t),
+                    ('PeakPagefileUsage', ctypes.c_size_t),
+                ]
+
+            pmc = PROCESS_MEMORY_COUNTERS()
+            pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+                return round(pmc.WorkingSetSize / (1024.0 * 1024.0), 1)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _date_filters(request, qs, field: str = 'created_at'):
+    df = request.query_params.get('date_from', '').strip()
+    dt = request.query_params.get('date_to', '').strip()
+    if df:
+        d = parse_date(df)
+        if d:
+            qs = qs.filter(**{f'{field}__date__gte': d})
+    if dt:
+        d = parse_date(dt)
+        if d:
+            qs = qs.filter(**{f'{field}__date__lte': d})
+    return qs
+
+
+def _paginate(request, qs, default_size: int = 25, max_size: int = 100):
+    try:
+        page = max(1, int(request.query_params.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = max(1, min(max_size, int(request.query_params.get('page_size', default_size))))
+    except (TypeError, ValueError):
+        page_size = default_size
+    total = qs.count()
+    offset = (page - 1) * page_size
+    items = list(qs[offset:offset + page_size])
+    return items, {
+        'page': page,
+        'page_size': page_size,
+        'total': total,
+        'total_pages': max(1, (total + page_size - 1) // page_size),
+    }
+
+
+def _client_ip_local(request) -> str:
+    xff = request.META.get('HTTP_X_FORWARDED_FOR', '')
+    return (xff.split(',')[0].strip() if xff else request.META.get('REMOTE_ADDR', ''))[:64]
+
+
+# --- Separate Admin Authentication & Optional Two-Factor Authentication ---
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def admin_auth_status(r):
+    ps = PlatformSettings.get_solo()
+    eligible = is_admin_user(r.user)
+    prof = UserProfile.objects.filter(user=r.user).first() if eligible else None
+    return Response({
+        'authenticated': bool(r.user and r.user.is_authenticated),
+        'admin_eligible': eligible,
+        'admin_session_verified': _has_admin_portal_session(r),
+        'role': get_user_role(r.user) if eligible else 'none',
+        'two_factor_enabled': bool(prof and prof.admin_2fa_enabled),
+        'two_factor_required': ps.require_admin_2fa,
+        'csrf': get_token(r),
+    })
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([AdminAuthThrottle])
+def admin_auth_login(r):
+    email = str(r.data.get('email', '')).strip().lower()
+    password = str(r.data.get('password', ''))
+    totp_code = str(r.data.get('totp_code', '')).strip()
+
+    user = None
+    if email and password:
+        user = authenticate(r, username=email, password=password)
+    elif r.user and r.user.is_authenticated and password:
+        if r.user.has_usable_password() and r.user.check_password(password):
+            user = r.user
+
+    if not user:
+        cand = User.objects.filter(username=email).first() if email else None
+        record_activity_event(
+            request=r,
+            user=cand,
+            category='security',
+            action='admin.login_failed',
+            feature='admin_portal',
+            status='warning',
+            status_code=401,
+            metadata={'email_attempted': email[:150]},
+        )
+        return Response({'error': 'Invalid administrator credentials.'}, status=401)
+
+    if not is_admin_user(user):
+        record_activity_event(
+            request=r,
+            user=user,
+            category='security',
+            action='admin.unauthorized_portal_attempt',
+            feature='admin_portal',
+            status='warning',
+            status_code=403,
+        )
+        return Response({'error': 'Access denied. This account does not have administrator privileges.'}, status=403)
+
+    prof, _ = UserProfile.objects.get_or_create(user=user)
+    if prof.admin_2fa_enabled and prof.admin_2fa_secret_encrypted:
+        if not totp_code:
+            return Response({
+                'requires_2fa': True,
+                'message': 'Enter the 6-digit code from your authenticator app.',
+            }, status=202)
+        try:
+            secret = decrypt_totp_secret(prof.admin_2fa_secret_encrypted)
+        except Exception:
+            return Response({'error': '2FA configuration error; contact a super administrator.'}, status=500)
+        if not verify_totp_code(secret, totp_code):
+            record_activity_event(
+                request=r,
+                user=user,
+                category='security',
+                action='admin.2fa_failed',
+                feature='admin_portal',
+                status='warning',
+                status_code=401,
+            )
+            return Response({'error': 'Invalid 2FA authenticator code.'}, status=401)
+
+    if not r.user.is_authenticated or r.user.pk != user.pk:
+        login(r, user, backend='django.contrib.auth.backends.ModelBackend')
+
+    now_ts = timezone.now()
+    r.session['admin_portal_verified_at'] = now_ts.timestamp()
+    r.session['recent_auth_at'] = now_ts.timestamp()
+    prof.admin_last_verified_at = now_ts
+    prof.save(update_fields=['admin_last_verified_at'])
+
+    if not r.session.session_key:
+        r.session.save()
+    ua = str(r.META.get('HTTP_USER_AGENT', ''))[:255]
+    browser, os_name, device_type = parse_user_agent(ua)
+    UserSessionMeta.objects.update_or_create(
+        session_key=r.session.session_key,
+        defaults={
+            'user': user,
+            'user_agent': ua,
+            'browser': browser[:64],
+            'os': os_name[:64],
+            'device_type': device_type[:24],
+            'ip_address': _client_ip_local(r),
+            'approx_location': extract_approx_location(r),
+            'last_path': '/admin',
+            'is_revoked': False,
+        },
+    )
+
+    append_admin_audit(
+        request=r,
+        actor=user,
+        action='admin.portal_login',
+        target_user_id=user.id,
+        target_label=user.email,
+        metadata={'two_factor_used': prof.admin_2fa_enabled},
+    )
+    return Response({
+        'verified': True,
+        'role': get_user_role(user),
+        'two_factor_enabled': prof.admin_2fa_enabled,
+        'email': user.email,
+        'name': user.first_name,
+        'csrf': get_token(r),
+    })
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def admin_auth_logout(r):
+    actor = r.user if is_admin_user(r.user) else None
+    r.session.pop('admin_portal_verified_at', None)
+    if actor:
+        append_admin_audit(request=r, actor=actor, action='admin.portal_logout', target_user_id=actor.id, target_label=actor.email)
+    return Response({'verified': False, 'message': 'Admin portal session locked.'})
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+@permission_classes([IsVerifiedAdmin])
+def admin_2fa_setup(r):
+    prof, _ = UserProfile.objects.get_or_create(user=r.user)
+    secret = generate_totp_secret()
+    r.session['pending_admin_2fa_secret'] = secret
+    return Response({
+        'secret': secret,
+        'otpauth_uri': build_otpauth_uri(r.user.email, secret),
+        'already_enabled': prof.admin_2fa_enabled,
+    })
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+@permission_classes([IsVerifiedAdmin])
+def admin_2fa_enable(r):
+    secret = r.session.get('pending_admin_2fa_secret', '')
+    code = str(r.data.get('code', '')).strip()
+    if not secret:
+        return Response({'error': 'Start 2FA setup first.'}, status=400)
+    if not verify_totp_code(secret, code):
+        return Response({'error': 'Verification code did not match. Check your authenticator app clock.'}, status=400)
+    prof, _ = UserProfile.objects.get_or_create(user=r.user)
+    prof.admin_2fa_secret_encrypted = encrypt_totp_secret(secret)
+    prof.admin_2fa_enabled = True
+    prof.save(update_fields=['admin_2fa_secret_encrypted', 'admin_2fa_enabled'])
+    r.session.pop('pending_admin_2fa_secret', None)
+    append_admin_audit(request=r, actor=r.user, action='admin.2fa_enabled', target_user_id=r.user.id, target_label=r.user.email)
+    return Response({'two_factor_enabled': True, 'message': 'Admin 2FA enabled.'})
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+@permission_classes([IsVerifiedAdmin])
+def admin_2fa_disable(r):
+    pw = str(r.data.get('password', ''))
+    if not r.user.check_password(pw):
+        return Response({'error': 'Confirm your administrator password to disable 2FA.'}, status=403)
+    prof, _ = UserProfile.objects.get_or_create(user=r.user)
+    prof.admin_2fa_enabled = False
+    prof.admin_2fa_secret_encrypted = None
+    prof.save(update_fields=['admin_2fa_enabled', 'admin_2fa_secret_encrypted'])
+    append_admin_audit(request=r, actor=r.user, action='admin.2fa_disabled', target_user_id=r.user.id, target_label=r.user.email)
+    return Response({'two_factor_enabled': False, 'message': 'Admin 2FA disabled.'})
+
+
+# --- Overview & Real-Time Metrics ---
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_overview(r):
+    try:
+        days = max(1, min(90, int(r.query_params.get('days', 14))))
+    except (TypeError, ValueError):
+        days = 14
+
+    now = timezone.now()
+    since = now - timedelta(days=days)
+    online_cutoff = now - timedelta(minutes=ONLINE_WINDOW_MINUTES)
+
+    t_db0 = time.perf_counter()
+    with connection.cursor() as cur:
+        cur.execute('SELECT 1')
+        cur.fetchone()
+    db_latency_ms = round((time.perf_counter() - t_db0) * 1000, 2)
+
+    total_users = User.objects.count()
+    active_accounts = User.objects.filter(is_active=True).exclude(profile__account_status__in=['suspended', 'deactivated']).count()
+    suspended_accounts = UserProfile.objects.filter(account_status='suspended').count()
+    deactivated_accounts = UserProfile.objects.filter(account_status='deactivated').count()
+    new_users_period = User.objects.filter(date_joined__gte=since).count()
+
+    valid_session_keys = set(
+        Session.objects.filter(expire_date__gt=now).values_list('session_key', flat=True)
+    )
+    active_sessions_qs = UserSessionMeta.objects.filter(session_key__in=valid_session_keys, is_revoked=False)
+    online_user_ids = set(active_sessions_qs.filter(last_seen_at__gte=online_cutoff).values_list('user_id', flat=True))
+    recent_profile_online = set(UserProfile.objects.filter(last_activity_at__gte=online_cutoff).values_list('user_id', flat=True))
+    online_now = len(online_user_ids | recent_profile_online)
+
+    api_qs = APIUsageRecord.objects.filter(created_at__gte=since)
+    tok_agg = api_qs.aggregate(
+        prompt_sum=Sum('prompt_tokens'),
+        completion_sum=Sum('completion_tokens'),
+        avg_ms=Avg('duration_ms'),
+    )
+    total_tokens = int(tok_agg.get('prompt_sum') or 0) + int(tok_agg.get('completion_sum') or 0)
+
+    ev_qs = UserActivityEvent.objects.filter(created_at__gte=since)
+    face_success = ev_qs.filter(action='auth.face_login').count()
+    face_failed = ev_qs.filter(action__in=['auth.face_login_failed', 'security.face_spoof_blocked']).count()
+    suspicious_events = ev_qs.filter(category='security').count()
+
+    # Daily timeseries across selected window
+    daily_events = {
+        row['day'].isoformat(): row['count']
+        for row in ev_qs.annotate(day=TruncDate('created_at')).values('day').annotate(count=Count('id'))
+        if row['day']
+    }
+    daily_ai = {
+        row['day'].isoformat(): {'calls': row['calls'], 'errors': row['errors'], 'tokens': int(row['ptok'] or 0) + int(row['ctok'] or 0)}
+        for row in api_qs.annotate(day=TruncDate('created_at')).values('day').annotate(
+            calls=Count('id'),
+            errors=Count('id', filter=Q(success=False)),
+            ptok=Sum('prompt_tokens'),
+            ctok=Sum('completion_tokens'),
+        )
+        if row['day']
+    }
+    timeseries = []
+    for offset in range(days - 1, -1, -1):
+        d_str = (now - timedelta(days=offset)).date().isoformat()
+        ai_d = daily_ai.get(d_str, {'calls': 0, 'errors': 0, 'tokens': 0})
+        timeseries.append({
+            'date': d_str,
+            'events': daily_events.get(d_str, 0),
+            'ai_calls': ai_d['calls'],
+            'errors': ai_d['errors'],
+            'tokens': ai_d['tokens'],
+        })
+
+    provider_usage = list(
+        api_qs.values('provider')
+        .annotate(
+            calls=Count('id'),
+            errors=Count('id', filter=Q(success=False)),
+            avg_ms=Avg('duration_ms'),
+            prompt_tokens=Sum('prompt_tokens'),
+            completion_tokens=Sum('completion_tokens'),
+        )
+        .order_by('-calls')
+    )
+
+    feature_usage = list(
+        ev_qs.exclude(feature='').values('feature').annotate(count=Count('id')).order_by('-count')[:10]
+    )
+    device_breakdown = list(
+        ev_qs.exclude(device_type='').values('device_type').annotate(count=Count('id')).order_by('-count')
+    )
+    browser_breakdown = list(
+        ev_qs.exclude(browser='').values('browser').annotate(count=Count('id')).order_by('-count')[:8]
+    )
+
+    face_eng, face_model = get_configured_engine()
+
+    return Response({
+        'window_days': days,
+        'summary': {
+            'total_users': total_users,
+            'active_accounts': active_accounts,
+            'suspended_accounts': suspended_accounts,
+            'deactivated_accounts': deactivated_accounts,
+            'online_now': online_now,
+            'new_users_period': new_users_period,
+            'active_sessions': active_sessions_qs.count(),
+            'total_conversations': Conversation.objects.count(),
+            'total_messages': Message.objects.count(),
+            'total_ai_requests': api_qs.count(),
+            'total_tokens': total_tokens,
+            'api_errors': api_qs.filter(success=False).count(),
+            'avg_ai_latency_ms': round(float(tok_agg.get('avg_ms') or 0), 1),
+            'total_uploads': ConversationAttachment.objects.count() + KnowledgeDocument.objects.count(),
+            'agent_executions': AgentExecution.objects.count(),
+            'face_enrolled_users': FaceTemplate.objects.filter(is_active=True, consent_given=True).count(),
+            'face_auth_success': face_success,
+            'face_auth_failed': face_failed,
+            'suspicious_events': suspicious_events,
+        },
+        'timeseries': timeseries,
+        'provider_usage': provider_usage,
+        'feature_usage': feature_usage,
+        'device_breakdown': device_breakdown,
+        'browser_breakdown': browser_breakdown,
+        'system': {
+            'process_rss_mb': _process_rss_mb(),
+            'db_latency_ms': db_latency_ms,
+            'db_vendor': connection.vendor,
+            'face_engine': f'{face_eng} ({face_model})',
+            'debug_mode': settings.DEBUG,
+            'server_time': now,
+        },
+    })
+
+
+# --- User Management & Individual User Timeline ---
+
+
+def _serialize_admin_user_row(u: User, online_ids: set[int], last_ev_map: dict, token_map: dict, conv_map: dict, req_map: dict, upload_map: dict, face_set: set[int]):
+    prof = getattr(u, 'profile', None)
+    last_ev = last_ev_map.get(u.id)
+    is_online = u.id in online_ids
+    return {
+        'id': u.id,
+        'email': u.email,
+        'name': u.first_name,
+        'role': get_user_role(u),
+        'is_staff': u.is_staff,
+        'is_superuser': u.is_superuser,
+        'is_active': u.is_active,
+        'account_status': prof.account_status if prof else 'active',
+        'suspended_reason': prof.suspended_reason if prof else '',
+        'analytics_consent': prof.analytics_consent if prof else True,
+        'daily_ai_request_limit': prof.daily_ai_request_limit if prof else 0,
+        'daily_token_limit': prof.daily_token_limit if prof else 0,
+        'admin_2fa_enabled': prof.admin_2fa_enabled if prof else False,
+        'date_joined': u.date_joined,
+        'last_login': u.last_login,
+        'last_activity_at': (prof.last_activity_at if prof and prof.last_activity_at else last_ev),
+        'is_online': is_online,
+        'conversations': conv_map.get(u.id, 0),
+        'ai_requests': req_map.get(u.id, 0),
+        'tokens_consumed': token_map.get(u.id, 0),
+        'uploads': upload_map.get(u.id, 0),
+        'face_enrolled': u.id in face_set,
+    }
+
+
+@extend_schema(operation_id='admin_users_list', responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_users_list(r):
+    q = r.query_params.get('q', '').strip()
+    role_f = r.query_params.get('role', '').strip()
+    status_f = r.query_params.get('status', '').strip()
+    online_f = r.query_params.get('online', '').strip().lower()
+
+    qs = User.objects.select_related('profile').order_by('-date_joined')
+    if q:
+        qs = qs.filter(Q(email__icontains=q) | Q(first_name__icontains=q))
+    if role_f:
+        qs = qs.filter(profile__role=role_f)
+    if status_f:
+        qs = qs.filter(profile__account_status=status_f)
+
+    online_cutoff = timezone.now() - timedelta(minutes=ONLINE_WINDOW_MINUTES)
+    online_ids = set(
+        UserSessionMeta.objects.filter(last_seen_at__gte=online_cutoff, is_revoked=False).values_list('user_id', flat=True)
+    ) | set(
+        UserProfile.objects.filter(last_activity_at__gte=online_cutoff).values_list('user_id', flat=True)
+    )
+    if online_f == 'true':
+        qs = qs.filter(id__in=online_ids)
+    elif online_f == 'false':
+        qs = qs.exclude(id__in=online_ids)
+
+    qs = _date_filters(r, qs, field='date_joined')
+    users_page, pagination = _paginate(r, qs, default_size=20)
+    uids = [u.id for u in users_page]
+
+    conv_map = dict(Conversation.objects.filter(user_id__in=uids).values('user_id').annotate(c=Count('id')).values_list('user_id', 'c'))
+    api_aggs = APIUsageRecord.objects.filter(user_id__in=uids).values('user_id').annotate(
+        reqs=Count('id'), p=Sum('prompt_tokens'), c=Sum('completion_tokens')
+    )
+    req_map = {x['user_id']: x['reqs'] for x in api_aggs}
+    token_map = {x['user_id']: int(x['p'] or 0) + int(x['c'] or 0) for x in api_aggs}
+    att_map = dict(ConversationAttachment.objects.filter(user_id__in=uids).values('user_id').annotate(c=Count('id')).values_list('user_id', 'c'))
+    kb_map = dict(KnowledgeDocument.objects.filter(user_id__in=uids).values('user_id').annotate(c=Count('id')).values_list('user_id', 'c'))
+    upload_map = {uid: att_map.get(uid, 0) + kb_map.get(uid, 0) for uid in uids}
+    face_set = set(FaceTemplate.objects.filter(user_id__in=uids, is_active=True, consent_given=True).values_list('user_id', flat=True))
+    last_ev_map = dict(UserActivityEvent.objects.filter(user_id__in=uids).values('user_id').annotate(mx=Max('created_at')).values_list('user_id', 'mx'))
+
+    results = [
+        _serialize_admin_user_row(u, online_ids, last_ev_map, token_map, conv_map, req_map, upload_map, face_set)
+        for u in users_page
+    ]
+    return Response({'results': results, 'pagination': pagination})
+
+
+@extend_schema(methods=['GET'], operation_id='admin_user_detail_get', responses=OpenApiTypes.OBJECT)
+@extend_schema(methods=['PATCH'], operation_id='admin_user_detail_patch', request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@extend_schema(methods=['DELETE'], operation_id='admin_user_detail_delete', responses=OpenApiTypes.OBJECT)
+@api_view(['GET', 'PATCH', 'DELETE'])
+@permission_classes([IsVerifiedAdmin])
+def admin_user_detail(r, user_id: int):
+    target = User.objects.select_related('profile').filter(pk=user_id).first()
+    if not target:
+        return Response({'error': 'User not found.'}, status=404)
+    prof, _ = UserProfile.objects.get_or_create(user=target)
+    actor_role = get_user_role(r.user)
+
+    if r.method == 'DELETE':
+        if actor_role not in ('admin', 'superadmin'):
+            return Response({'error': 'Only full administrators can delete accounts.'}, status=403)
+        if target.pk == r.user.pk:
+            return Response({'error': 'Administrators cannot delete their own account from the Admin Console.'}, status=400)
+        if target.is_superuser and actor_role != 'superadmin':
+            return Response({'error': 'Only a Super Administrator can remove another Super Administrator.'}, status=403)
+        target_email = target.email
+        append_admin_audit(
+            request=r,
+            actor=r.user,
+            action='admin.user_deleted',
+            target_user_id=target.id,
+            target_label=target_email,
+        )
+        Session.objects.filter(session_key__in=UserSessionMeta.objects.filter(user=target).values_list('session_key', flat=True)).delete()
+        target.delete()
+        return Response(status=204)
+
+    if r.method == 'PATCH':
+        if actor_role not in ('admin', 'superadmin'):
+            return Response({'error': 'Moderators have read-only access and cannot modify accounts or permissions.'}, status=403)
+        changes = {}
+
+        if 'account_status' in r.data:
+            new_status = str(r.data['account_status']).strip().lower()
+            if new_status not in ('active', 'suspended', 'deactivated'):
+                return Response({'error': 'Invalid account status.'}, status=400)
+            if target.pk == r.user.pk and new_status != 'active':
+                return Response({'error': 'You cannot suspend or deactivate your own administrator account.'}, status=400)
+            prof.account_status = new_status
+            prof.suspended_reason = str(r.data.get('suspended_reason', '')).strip()[:255] if new_status != 'active' else ''
+            target.is_active = new_status == 'active'
+            changes['account_status'] = new_status
+            if new_status != 'active':
+                # Instantly revoke all active sessions for this user
+                skeys = list(UserSessionMeta.objects.filter(user=target).values_list('session_key', flat=True))
+                UserSessionMeta.objects.filter(user=target).update(is_revoked=True)
+                Session.objects.filter(session_key__in=skeys).delete()
+
+        if 'role' in r.data:
+            new_role = str(r.data['role']).strip().lower()
+            if new_role not in ('user', 'moderator', 'admin', 'superadmin'):
+                return Response({'error': 'Invalid role.'}, status=400)
+            if target.pk == r.user.pk and new_role != prof.role:
+                return Response({'error': 'You cannot alter your own administrative role.'}, status=400)
+            if (new_role in ('admin', 'superadmin') or prof.role == 'superadmin') and actor_role != 'superadmin':
+                return Response({'error': 'Only a Super Administrator can assign or revoke Admin / SuperAdmin roles.'}, status=403)
+            prof.role = new_role
+            target.is_staff = new_role in ('moderator', 'admin', 'superadmin')
+            target.is_superuser = new_role == 'superadmin'
+            changes['role'] = new_role
+
+        for limit_field in ('daily_ai_request_limit', 'daily_token_limit'):
+            if limit_field in r.data:
+                try:
+                    val = max(0, min(10_000_000, int(r.data[limit_field])))
+                    setattr(prof, limit_field, val)
+                    changes[limit_field] = val
+                except (TypeError, ValueError):
+                    return Response({'error': f'Invalid integer for {limit_field}.'}, status=400)
+
+        with transaction.atomic():
+            prof.save()
+            target.save(update_fields=['is_active', 'is_staff', 'is_superuser'])
+
+        append_admin_audit(
+            request=r,
+            actor=r.user,
+            action='admin.user_updated',
+            target_user_id=target.id,
+            target_label=target.email,
+            metadata=changes,
+        )
+
+    # GET full metadata profile + chronological timeline (never exposes private prompts/file contents/embeddings)
+    if r.method == 'GET':
+        append_admin_audit(
+            request=r,
+            actor=r.user,
+            action='admin.view_user_profile',
+            target_user_id=target.id,
+            target_label=target.email,
+        )
+
+    online_cutoff = timezone.now() - timedelta(minutes=ONLINE_WINDOW_MINUTES)
+    online_ids = set(
+        UserSessionMeta.objects.filter(user=target, last_seen_at__gte=online_cutoff, is_revoked=False).values_list('user_id', flat=True)
+    )
+    if prof.last_activity_at and prof.last_activity_at >= online_cutoff:
+        online_ids.add(target.id)
+
+    api_agg = APIUsageRecord.objects.filter(user=target).aggregate(
+        reqs=Count('id'),
+        errs=Count('id', filter=Q(success=False)),
+        p=Sum('prompt_tokens'),
+        c=Sum('completion_tokens'),
+        avg_ms=Avg('duration_ms'),
+    )
+
+    tl_qs = UserActivityEvent.objects.filter(user=target)
+    cat_f = r.query_params.get('category', '').strip()
+    if cat_f:
+        tl_qs = tl_qs.filter(category=cat_f)
+    tl_qs = _date_filters(r, tl_qs)
+    timeline_items, tl_pag = _paginate(r, tl_qs, default_size=25)
+
+    # File upload metadata ONLY (no extracted_text or private content)
+    chat_files = list(
+        ConversationAttachment.objects.filter(user=target)
+        .order_by('-created_at')[:30]
+        .values('id', 'filename', 'ext', 'mime_type', 'file_size', 'kind', 'page_count', 'is_scanned', 'status', 'created_at')
+    )
+    kb_files = list(
+        KnowledgeDocument.objects.filter(user=target)
+        .order_by('-created_at')[:30]
+        .values('id', 'filename', 'file_type', 'file_size', 'chunk_count', 'status', 'created_at')
+    )
+    sessions = list(
+        UserSessionMeta.objects.filter(user=target, is_revoked=False)
+        .order_by('-last_seen_at')[:20]
+        .values('id', 'browser', 'os', 'device_type', 'approx_location', 'last_path', 'created_at', 'last_seen_at')
+    )
+    for s in sessions:
+        s['duration_seconds'] = max(0, int((s['last_seen_at'] - s['created_at']).total_seconds()))
+        s['is_online'] = s['last_seen_at'] >= online_cutoff
+
+    return Response({
+        'user': {
+            'id': target.id,
+            'email': target.email,
+            'name': target.first_name,
+            'role': get_user_role(target),
+            'is_active': target.is_active,
+            'account_status': prof.account_status,
+            'suspended_reason': prof.suspended_reason,
+            'analytics_consent': prof.analytics_consent,
+            'daily_ai_request_limit': prof.daily_ai_request_limit,
+            'daily_token_limit': prof.daily_token_limit,
+            'auth_provider': prof.auth_provider,
+            'date_joined': target.date_joined,
+            'last_login': target.last_login,
+            'last_activity_at': prof.last_activity_at,
+            'is_online': target.id in online_ids,
+            'passkey_count': PasskeyCredential.objects.filter(user=target, is_active=True).count(),
+            'face_enrolled': FaceTemplate.objects.filter(user=target, is_active=True, consent_given=True).exists(),
+            'conversations_count': Conversation.objects.filter(user=target).count(),
+            'messages_count': Message.objects.filter(conversation__user=target).count(),
+            'agent_runs_count': AgentExecution.objects.filter(user=target).count(),
+            'ai_requests_count': api_agg.get('reqs') or 0,
+            'ai_errors_count': api_agg.get('errs') or 0,
+            'tokens_consumed': int(api_agg.get('p') or 0) + int(api_agg.get('c') or 0),
+            'avg_ai_latency_ms': round(float(api_agg.get('avg_ms') or 0), 1),
+        },
+        'sessions': sessions,
+        'uploads': {'chat_attachments': chat_files, 'knowledge_documents': kb_files},
+        'timeline': [
+            {
+                'id': e.id,
+                'category': e.category,
+                'action': e.action,
+                'path': e.path,
+                'feature': e.feature,
+                'status': e.status,
+                'status_code': e.status_code,
+                'duration_ms': e.duration_ms,
+                'browser': e.browser,
+                'os': e.os,
+                'device_type': e.device_type,
+                'approx_location': e.approx_location,
+                'metadata': e.metadata,
+                'created_at': e.created_at,
+            }
+            for e in timeline_items
+        ],
+        'timeline_pagination': tl_pag,
+    })
+
+
+# --- Live Activity Feed, Security Logs, AI Analytics, Files, Sessions ---
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_activity_feed(r):
+    qs = UserActivityEvent.objects.select_related('user').order_by('-created_at', '-id')
+    since_id = r.query_params.get('since_id', '').strip()
+    if since_id.isdigit():
+        qs = qs.filter(id__gt=int(since_id))
+    user_id = r.query_params.get('user_id', '').strip()
+    if user_id.isdigit():
+        qs = qs.filter(user_id=int(user_id))
+    cat = r.query_params.get('category', '').strip()
+    if cat:
+        qs = qs.filter(category=cat)
+    status_f = r.query_params.get('status', '').strip()
+    if status_f:
+        qs = qs.filter(status=status_f)
+    q = r.query_params.get('q', '').strip()
+    if q:
+        qs = qs.filter(Q(user_email_snapshot__icontains=q) | Q(action__icontains=q) | Q(path__icontains=q) | Q(feature__icontains=q))
+    qs = _date_filters(r, qs)
+
+    items, pagination = _paginate(r, qs, default_size=30, max_size=100)
+    return Response({
+        'results': [
+            {
+                'id': e.id,
+                'user_id': e.user_id,
+                'user_email': e.user_email_snapshot or (e.user.email if e.user else 'anonymous'),
+                'category': e.category,
+                'action': e.action,
+                'path': e.path,
+                'feature': e.feature,
+                'status': e.status,
+                'status_code': e.status_code,
+                'duration_ms': e.duration_ms,
+                'browser': e.browser,
+                'os': e.os,
+                'device_type': e.device_type,
+                'approx_location': e.approx_location,
+                'ip_hash': e.ip_hash,
+                'metadata': e.metadata,
+                'created_at': e.created_at,
+            }
+            for e in items
+        ],
+        'pagination': pagination,
+        'latest_id': items[0].id if items else (int(since_id) if since_id.isdigit() else 0),
+    })
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_security_logs(r):
+    qs = UserActivityEvent.objects.filter(category__in=['auth', 'security']).order_by('-created_at', '-id')
+    action_f = r.query_params.get('action', '').strip()
+    if action_f:
+        qs = qs.filter(action__icontains=action_f)
+    qs = _date_filters(r, qs)
+    items, pagination = _paginate(r, qs, default_size=25)
+
+    last_24h = timezone.now() - timedelta(hours=24)
+    suspicious_ips = list(
+        UserActivityEvent.objects.filter(
+            created_at__gte=last_24h,
+            status__in=['warning', 'error'],
+            category__in=['auth', 'security'],
+        )
+        .exclude(ip_hash='')
+        .values('ip_hash')
+        .annotate(failures=Count('id'), last_seen=Max('created_at'))
+        .filter(failures__gte=2)
+        .order_by('-failures')[:15]
+    )
+
+    face_summary = {
+        'enrolled': FaceTemplate.objects.filter(is_active=True, consent_given=True).count(),
+        'login_success_24h': UserActivityEvent.objects.filter(created_at__gte=last_24h, action='auth.face_login').count(),
+        'login_failed_24h': UserActivityEvent.objects.filter(created_at__gte=last_24h, action='auth.face_login_failed').count(),
+        'spoof_blocked_24h': UserActivityEvent.objects.filter(created_at__gte=last_24h, action='security.face_spoof_blocked').count(),
+        'passkeys_active': PasskeyCredential.objects.filter(is_active=True).count(),
+    }
+
+    return Response({
+        'face_summary': face_summary,
+        'suspicious_sources': suspicious_ips,
+        'results': [
+            {
+                'id': e.id,
+                'user_email': e.user_email_snapshot or 'anonymous',
+                'category': e.category,
+                'action': e.action,
+                'status': e.status,
+                'status_code': e.status_code,
+                'browser': e.browser,
+                'os': e.os,
+                'device_type': e.device_type,
+                'approx_location': e.approx_location,
+                'ip_hash': e.ip_hash,
+                'metadata': e.metadata,
+                'created_at': e.created_at,
+            }
+            for e in items
+        ],
+        'pagination': pagination,
+    })
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_ai_analytics(r):
+    try:
+        days = max(1, min(90, int(r.query_params.get('days', 14))))
+    except (TypeError, ValueError):
+        days = 14
+    since = timezone.now() - timedelta(days=days)
+    qs = _date_filters(r, APIUsageRecord.objects.filter(created_at__gte=since))
+
+    by_provider = list(
+        qs.values('provider').annotate(
+            calls=Count('id'),
+            errors=Count('id', filter=Q(success=False)),
+            avg_ms=Avg('duration_ms'),
+            prompt_tokens=Sum('prompt_tokens'),
+            completion_tokens=Sum('completion_tokens'),
+        ).order_by('-calls')
+    )
+    by_model = list(
+        qs.exclude(model_id='').values('provider', 'model_id').annotate(
+            calls=Count('id'),
+            errors=Count('id', filter=Q(success=False)),
+            avg_ms=Avg('duration_ms'),
+            tokens=Sum('prompt_tokens') + Sum('completion_tokens'),
+        ).order_by('-calls')[:15]
+    )
+    by_endpoint = list(
+        qs.values('endpoint').annotate(
+            calls=Count('id'),
+            errors=Count('id', filter=Q(success=False)),
+        ).order_by('-calls')
+    )
+    recent_errors = list(
+        qs.filter(success=False).select_related('user').order_by('-created_at')[:30].values(
+            'id', 'user__email', 'provider', 'model_id', 'endpoint', 'status_code', 'error_message', 'duration_ms', 'created_at'
+        )
+    )
+    return Response({
+        'by_provider': by_provider,
+        'by_model': by_model,
+        'by_endpoint': by_endpoint,
+        'recent_errors': recent_errors,
+    })
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_files_analytics(r):
+    att_qs = _date_filters(r, ConversationAttachment.objects.select_related('user').order_by('-created_at'))
+    kb_qs = _date_filters(r, KnowledgeDocument.objects.select_related('user').order_by('-created_at'))
+    q = r.query_params.get('q', '').strip()
+    if q:
+        att_qs = att_qs.filter(Q(filename__icontains=q) | Q(user__email__icontains=q) | Q(ext__icontains=q))
+        kb_qs = kb_qs.filter(Q(filename__icontains=q) | Q(user__email__icontains=q) | Q(file_type__icontains=q))
+
+    att_items, att_pag = _paginate(r, att_qs, default_size=20)
+    by_type = list(
+        ConversationAttachment.objects.values('kind', 'ext').annotate(
+            count=Count('id'),
+            total_bytes=Sum('file_size'),
+        ).order_by('-count')[:15]
+    )
+    downloads_count = UserActivityEvent.objects.filter(action__in=['attachment.preview', 'conversations.export', 'file.download']).count()
+
+    return Response({
+        'summary': {
+            'chat_attachments': ConversationAttachment.objects.count(),
+            'knowledge_documents': KnowledgeDocument.objects.count(),
+            'scanned_ocr_files': ConversationAttachment.objects.filter(is_scanned=True).count(),
+            'total_bytes': int(ConversationAttachment.objects.aggregate(s=Sum('file_size')).get('s') or 0)
+            + int(KnowledgeDocument.objects.aggregate(s=Sum('file_size')).get('s') or 0),
+            'downloads_and_exports': downloads_count,
+        },
+        'by_type': by_type,
+        'chat_files': [
+            {
+                'id': a.id,
+                'user_email': a.user.email,
+                'filename': a.filename,
+                'ext': a.ext,
+                'mime_type': a.mime_type,
+                'file_size': a.file_size,
+                'kind': a.kind,
+                'page_count': a.page_count,
+                'is_scanned': a.is_scanned,
+                'status': a.status,
+                'created_at': a.created_at,
+            }
+            for a in att_items
+        ],
+        'knowledge_files': list(
+            kb_qs[:20].values('id', 'user__email', 'filename', 'file_type', 'file_size', 'chunk_count', 'status', 'created_at')
+        ),
+        'pagination': att_pag,
+    })
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_sessions_list(r):
+    now = timezone.now()
+    online_cutoff = now - timedelta(minutes=ONLINE_WINDOW_MINUTES)
+    active_keys = set(Session.objects.filter(expire_date__gt=now).values_list('session_key', flat=True))
+    qs = UserSessionMeta.objects.select_related('user').filter(
+        session_key__in=active_keys,
+        is_revoked=False,
+    ).order_by('-last_seen_at')
+
+    items, pagination = _paginate(r, qs, default_size=25)
+    current_sk = r.session.session_key
+    return Response({
+        'results': [
+            {
+                'id': m.id,
+                'user_id': m.user_id,
+                'user_email': m.user.email,
+                'user_name': m.user.first_name,
+                'browser': m.browser or 'Unknown',
+                'os': m.os or 'Unknown',
+                'device_type': m.device_type or 'Desktop',
+                'approx_location': m.approx_location or 'Undisclosed',
+                'last_path': m.last_path,
+                'is_current': m.session_key == current_sk,
+                'is_online': m.last_seen_at >= online_cutoff,
+                'duration_seconds': max(0, int((m.last_seen_at - m.created_at).total_seconds())),
+                'created_at': m.created_at,
+                'last_seen_at': m.last_seen_at,
+            }
+            for m in items
+        ],
+        'pagination': pagination,
+    })
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+@permission_classes([IsFullAdmin])
+def admin_session_revoke(r, meta_id: int):
+    m = UserSessionMeta.objects.select_related('user').filter(pk=meta_id).first()
+    if not m:
+        return Response({'error': 'Session not found.'}, status=404)
+    if m.session_key == r.session.session_key:
+        return Response({'error': 'Cannot revoke your own active administrator session from here; use Logout instead.'}, status=400)
+    m.is_revoked = True
+    m.save(update_fields=['is_revoked'])
+    Session.objects.filter(session_key=m.session_key).delete()
+    append_admin_audit(
+        request=r,
+        actor=r.user,
+        action='admin.session_revoked',
+        target_user_id=m.user_id,
+        target_label=m.user.email,
+        metadata={'session_meta_id': m.id},
+    )
+    return Response({'revoked': True, 'message': f'Session terminated for {m.user.email}.'})
+
+
+# --- Tamper-Resistant Admin Audit Trail & Settings ---
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_audit_trail(r):
+    qs = AdminAuditLog.objects.order_by('-id')
+    action_f = r.query_params.get('action', '').strip()
+    if action_f:
+        qs = qs.filter(action__icontains=action_f)
+    qs = _date_filters(r, qs)
+    items, pagination = _paginate(r, qs, default_size=25)
+    return Response({
+        'results': [
+            {
+                'id': a.id,
+                'actor_email': a.actor_email,
+                'actor_role': a.actor_role,
+                'action': a.action,
+                'target_user_id': a.target_user_id,
+                'target_label': a.target_label,
+                'ip_hash': a.ip_hash,
+                'metadata': a.metadata,
+                'prev_hash': a.prev_hash[:12] + '…',
+                'entry_hash': a.entry_hash[:12] + '…',
+                'created_at': a.created_at,
+            }
+            for a in items
+        ],
+        'pagination': pagination,
+    })
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_audit_verify(r):
+    res = verify_admin_audit_chain()
+    return Response(res)
+
+
+@extend_schema(methods=['GET'], responses=OpenApiTypes.OBJECT)
+@extend_schema(methods=['PATCH'], request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['GET', 'PATCH'])
+@permission_classes([IsVerifiedAdmin])
+def admin_settings_view(r):
+    ps = PlatformSettings.get_solo()
+    if r.method == 'PATCH':
+        if get_user_role(r.user) not in ('admin', 'superadmin'):
+            return Response({'error': 'Only full administrators can modify platform settings.'}, status=403)
+        bool_fields = [
+            'feature_chat', 'feature_agents', 'feature_arena', 'feature_research',
+            'feature_knowledge', 'feature_prompts', 'feature_voice', 'feature_face_auth',
+            'feature_passkeys', 'feature_registration', 'require_admin_2fa', 'maintenance_mode',
+        ]
+        int_fields = [
+            'default_daily_ai_requests', 'default_daily_tokens', 'max_upload_mb',
+            'activity_retention_days', 'api_log_retention_days',
+        ]
+        changes = {}
+        for f in bool_fields:
+            if f in r.data:
+                setattr(ps, f, bool(r.data[f]))
+                changes[f] = bool(r.data[f])
+        for f in int_fields:
+            if f in r.data:
+                try:
+                    val = max(1, min(10_000_000, int(r.data[f])))
+                    setattr(ps, f, val)
+                    changes[f] = val
+                except (TypeError, ValueError):
+                    return Response({'error': f'Invalid integer for {f}.'}, status=400)
+        if 'privacy_notice_version' in r.data:
+            ps.privacy_notice_version = str(r.data['privacy_notice_version'])[:32]
+            changes['privacy_notice_version'] = ps.privacy_notice_version
+        ps.updated_by = r.user
+        ps.save()
+        append_admin_audit(request=r, actor=r.user, action='admin.settings_updated', metadata=changes)
+
+    return Response({
+        'feature_chat': ps.feature_chat,
+        'feature_agents': ps.feature_agents,
+        'feature_arena': ps.feature_arena,
+        'feature_research': ps.feature_research,
+        'feature_knowledge': ps.feature_knowledge,
+        'feature_prompts': ps.feature_prompts,
+        'feature_voice': ps.feature_voice,
+        'feature_face_auth': ps.feature_face_auth,
+        'feature_passkeys': ps.feature_passkeys,
+        'feature_registration': ps.feature_registration,
+        'default_daily_ai_requests': ps.default_daily_ai_requests,
+        'default_daily_tokens': ps.default_daily_tokens,
+        'max_upload_mb': ps.max_upload_mb,
+        'activity_retention_days': ps.activity_retention_days,
+        'api_log_retention_days': ps.api_log_retention_days,
+        'require_admin_2fa': ps.require_admin_2fa,
+        'maintenance_mode': ps.maintenance_mode,
+        'privacy_notice_version': ps.privacy_notice_version,
+        'updated_at': ps.updated_at,
+    })
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+@permission_classes([IsFullAdmin])
+def admin_retention_purge(r):
+    ps = PlatformSettings.get_solo()
+    act_cutoff = timezone.now() - timedelta(days=max(1, ps.activity_retention_days))
+    api_cutoff = timezone.now() - timedelta(days=max(1, ps.api_log_retention_days))
+    del_act, _ = UserActivityEvent.objects.filter(created_at__lt=act_cutoff).delete()
+    del_api, _ = APIUsageRecord.objects.filter(created_at__lt=api_cutoff).delete()
+    append_admin_audit(
+        request=r,
+        actor=r.user,
+        action='admin.retention_purge',
+        metadata={'deleted_activity': del_act, 'deleted_api_records': del_api},
+    )
+    return Response({
+        'deleted_activity': del_act,
+        'deleted_api_records': del_api,
+        'message': f'Purged {del_act} expired activity events and {del_api} expired API logs.',
+    })
+
+
+# --- CSV & Excel Report Exports ---
+
+
+@extend_schema(operation_id='admin_export_report', responses=OpenApiTypes.BINARY)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_export_report(r):
+    report = r.query_params.get('report', 'activity').strip().lower()
+    fmt = (r.query_params.get('file_format') or r.query_params.get('format') or 'csv').strip().lower()
+    if fmt not in ('csv', 'xlsx'):
+        fmt = 'csv'
+
+    if report == 'users':
+        headers = ['ID', 'Email', 'Name', 'Role', 'Status', 'Consent', 'Joined', 'Last Login', 'Last Activity']
+        rows = [
+            [
+                u.id,
+                u.email,
+                u.first_name,
+                get_user_role(u),
+                u.profile.account_status if hasattr(u, 'profile') else 'active',
+                u.profile.analytics_consent if hasattr(u, 'profile') else True,
+                u.date_joined.isoformat(),
+                u.last_login.isoformat() if u.last_login else '',
+                u.profile.last_activity_at.isoformat() if (hasattr(u, 'profile') and u.profile.last_activity_at) else '',
+            ]
+            for u in _date_filters(r, User.objects.select_related('profile').order_by('-date_joined'), 'date_joined')[:2000]
+        ]
+    elif report == 'ai_usage':
+        headers = ['ID', 'User Email', 'Provider', 'Model', 'Endpoint', 'Status Code', 'Success', 'Duration Ms', 'Prompt Tokens', 'Completion Tokens', 'Created At']
+        rows = [
+            [
+                a.id,
+                a.user.email if a.user else 'system',
+                a.provider,
+                a.model_id,
+                a.endpoint,
+                a.status_code,
+                a.success,
+                a.duration_ms,
+                a.prompt_tokens,
+                a.completion_tokens,
+                a.created_at.isoformat(),
+            ]
+            for a in _date_filters(r, APIUsageRecord.objects.select_related('user').order_by('-created_at'))[:5000]
+        ]
+    elif report == 'files':
+        headers = ['ID', 'User Email', 'Filename', 'Extension', 'MIME Type', 'Size Bytes', 'Pages', 'Scanned OCR', 'Status', 'Created At']
+        rows = [
+            [
+                f.id,
+                f.user.email,
+                f.filename,
+                f.ext,
+                f.mime_type,
+                f.file_size,
+                f.page_count,
+                f.is_scanned,
+                f.status,
+                f.created_at.isoformat(),
+            ]
+            for f in _date_filters(r, ConversationAttachment.objects.select_related('user').order_by('-created_at'))[:3000]
+        ]
+    elif report == 'audit':
+        headers = ['ID', 'Actor Email', 'Actor Role', 'Action', 'Target', 'IP Hash', 'Entry Hash', 'Created At']
+        rows = [
+            [a.id, a.actor_email, a.actor_role, a.action, a.target_label, a.ip_hash, a.entry_hash, a.created_at.isoformat()]
+            for a in _date_filters(r, AdminAuditLog.objects.order_by('-id'))[:3000]
+        ]
+    else:
+        report = 'activity'
+        headers = ['ID', 'User Email', 'Category', 'Action', 'Path', 'Feature', 'Status', 'HTTP Status', 'Duration Ms', 'Browser', 'OS', 'Device', 'Approx Location', 'Created At']
+        rows = [
+            [
+                e.id,
+                e.user_email_snapshot or 'anonymous',
+                e.category,
+                e.action,
+                e.path,
+                e.feature,
+                e.status,
+                e.status_code,
+                e.duration_ms,
+                e.browser,
+                e.os,
+                e.device_type,
+                e.approx_location,
+                e.created_at.isoformat(),
+            ]
+            for e in _date_filters(r, UserActivityEvent.objects.order_by('-created_at'))[:5000]
+        ]
+
+    append_admin_audit(
+        request=r,
+        actor=r.user,
+        action='admin.export_report',
+        target_label=f'{report}.{fmt}',
+        metadata={'row_count': len(rows)},
+    )
+
+    stamp = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+    filename = f'nexus_{report}_{stamp}.{fmt}'
+
+    if fmt == 'xlsx':
+        wb = Workbook()
+        ws = wb.active
+        ws.title = report[:31]
+        ws.append(headers)
+        for row in rows:
+            ws.append([_safe_csv_cell(c) for c in row])
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        resp = HttpResponse(
+            buf.getvalue(),
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        resp['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return resp
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(headers)
+    for row in rows:
+        writer.writerow([_safe_csv_cell(c) for c in row])
+    resp = HttpResponse(buf.getvalue(), content_type='text/csv; charset=utf-8')
+    resp['Content-Disposition'] = f'attachment; filename="{filename}"'
+    return resp

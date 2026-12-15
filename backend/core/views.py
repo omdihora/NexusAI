@@ -41,6 +41,15 @@ from webauthn.helpers.structs import (
 )
 
 from apps.accounts.models import AuditLog, FaceTemplate, PasskeyCredential, PasswordResetToken, UserProfile, UserSessionMeta
+from apps.analytics.models import PlatformSettings
+from apps.analytics.telemetry import (
+    check_ai_quota_and_feature,
+    extract_approx_location,
+    get_user_role,
+    is_admin_user,
+    parse_user_agent,
+    record_activity_event,
+)
 from apps.notifications.models import Notification
 from services.ai_providers.providers import (
     catalog,
@@ -145,23 +154,40 @@ def _track_session(r, u: User):
         r.session.save()
     sk = r.session.session_key
     if sk:
+        ua = str(r.META.get('HTTP_USER_AGENT', ''))[:255]
+        browser, os_name, device_type = parse_user_agent(ua)
         UserSessionMeta.objects.update_or_create(
             session_key=sk,
             defaults={
                 'user': u,
-                'user_agent': str(r.META.get('HTTP_USER_AGENT', ''))[:255],
+                'user_agent': ua,
+                'browser': browser[:64],
+                'os': os_name[:64],
+                'device_type': device_type[:24],
                 'ip_address': _client_ip(r)[:64],
+                'approx_location': extract_approx_location(r),
+                'last_path': r.path[:160],
+                'is_revoked': False,
             },
         )
+        UserProfile.objects.filter(user=u).update(last_activity_at=timezone.now())
 
 
 def profile_dict(u: User) -> dict:
     p = _ensure_profile(u)
+    ps = PlatformSettings.get_solo()
     return {
         'id': u.id,
         'email': u.email,
         'name': u.first_name,
         'is_staff': u.is_staff,
+        'is_superuser': u.is_superuser,
+        'is_admin': is_admin_user(u),
+        'role': get_user_role(u),
+        'account_status': p.account_status,
+        'admin_2fa_enabled': p.admin_2fa_enabled,
+        'analytics_consent': p.analytics_consent,
+        'privacy_notice_version': ps.privacy_notice_version,
         'auth_provider': p.auth_provider,
         'passkey_count': u.passkeys.filter(is_active=True).count(),
         'face_enrolled': FaceTemplate.objects.filter(user=u, is_active=True, consent_given=True).exists(),
@@ -198,11 +224,26 @@ def rp_origin() -> str:
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def bootstrap(r):
+    ps = PlatformSettings.get_solo()
     return Response({
         'csrf': get_token(r),
         'authenticated': r.user.is_authenticated,
         'recent_auth': _has_recent_auth(r),
         'user': profile_dict(r.user) if r.user.is_authenticated else None,
+        'platform_features': {
+            'chat': ps.feature_chat,
+            'agents': ps.feature_agents,
+            'arena': ps.feature_arena,
+            'research': ps.feature_research,
+            'knowledge': ps.feature_knowledge,
+            'prompts': ps.feature_prompts,
+            'voice': ps.feature_voice,
+            'face_auth': ps.feature_face_auth,
+            'passkeys': ps.feature_passkeys,
+            'registration': ps.feature_registration,
+            'maintenance_mode': ps.maintenance_mode,
+            'privacy_notice_version': ps.privacy_notice_version,
+        },
     })
 
 
@@ -234,6 +275,8 @@ def reauth_view(r):
 @permission_classes([AllowAny])
 @throttle_classes([AuthRateThrottle])
 def register(r):
+    if not PlatformSettings.get_solo().feature_registration:
+        return error('New account registrations are temporarily paused by an administrator.', 403)
     email = str(r.data.get('email', '')).strip().lower()
     password = str(r.data.get('password', ''))
     confirm_password = r.data.get('confirm_password')
@@ -281,6 +324,15 @@ def register(r):
     login(r, u, backend='django.contrib.auth.backends.ModelBackend')
     _mark_recent_auth(r)
     _track_session(r, u)
+    record_activity_event(
+        request=r,
+        user=u,
+        category='auth',
+        action='auth.register',
+        feature='registration',
+        status='success',
+        status_code=201,
+    )
     return Response(
         {
             'message': 'Account created and signed in.',
@@ -375,7 +427,30 @@ def signin(r):
     remember_me = bool(r.data.get('remember_me', True))
     u = authenticate(r, username=email, password=password)
     if not u:
+        cand = User.objects.filter(username=email).first()
+        record_activity_event(
+            request=r,
+            user=cand,
+            category='auth',
+            action='auth.login_failed',
+            feature='password_login',
+            status='warning',
+            status_code=401,
+            metadata={'email_attempted': email[:150]},
+        )
         return error('Invalid email or password.', 401)
+    prof = _ensure_profile(u)
+    if prof.account_status != 'active':
+        record_activity_event(
+            request=r,
+            user=u,
+            category='security',
+            action='auth.blocked_suspended',
+            feature='password_login',
+            status='warning',
+            status_code=403,
+        )
+        return error(f'Account is {prof.account_status}. {prof.suspended_reason or "Contact an administrator."}'.strip(), 403)
     login(r, u)
     _mark_recent_auth(r)
     if not remember_me:
@@ -384,6 +459,15 @@ def signin(r):
         r.session.set_expiry(settings.SESSION_COOKIE_AGE)
     _track_session(r, u)
     _audit(r, 'auth.login', target=email, user=u)
+    record_activity_event(
+        request=r,
+        user=u,
+        category='auth',
+        action='auth.login',
+        feature='password_login',
+        status='success',
+        status_code=200,
+    )
     return Response({'user': profile_dict(u), 'csrf': get_token(r)})
 
 
@@ -493,6 +577,10 @@ def profile_view(r):
             else:
                 val = str(val)[:500 if field in ('avatar_url', 'custom_instructions') else 120]
             setattr(p, field, val)
+    if 'analytics_consent' in r.data:
+        p.analytics_consent = bool(r.data['analytics_consent'])
+    elif isinstance(prefs, dict) and 'analytics_consent' in prefs:
+        p.analytics_consent = bool(prefs['analytics_consent'])
     p.save()
     _audit(r, 'account.profile_update')
     return Response(profile_dict(r.user))
@@ -848,6 +936,10 @@ def chat(r, pk):
         qs = c.messages.prefetch_related('attachments__visual_assets').order_by('id')
         return Response([_serialize_msg(m) for m in qs])
 
+    ok_quota, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_chat')
+    if not ok_quota:
+        return error(q_err, q_code)
+
     text = str(r.data.get('message', '')).strip()
     provider = str(r.data.get('provider', 'auto')).strip()
     model_id = str(r.data.get('model_id', '')).strip()
@@ -936,6 +1028,9 @@ def chat_stream(r, pk):
     c = Conversation.objects.filter(pk=pk, user=r.user).first()
     if not c:
         return error('Not found', 404)
+    ok_quota, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_chat')
+    if not ok_quota:
+        return error(q_err, q_code)
     text = str(r.data.get('message', '')).strip()
     provider = str(r.data.get('provider', 'auto')).strip()
     model_id = str(r.data.get('model_id', '')).strip()
@@ -1654,6 +1749,8 @@ def face_enroll(r):
 @permission_classes([AllowAny])
 @throttle_classes([AuthRateThrottle])
 def face_login(r):
+    if not PlatformSettings.get_solo().feature_face_auth:
+        return error('Facial authentication is currently disabled by an administrator.', 403)
     ok_chal, chal_err = _consume_face_challenge(r, 'login', require_when_present=True)
     if not ok_chal:
         return error(chal_err, 400)
@@ -1674,20 +1771,41 @@ def face_login(r):
             require_multi_frame=multi,
         )
     except ValueError as e:
-        return error(str(e), 400)
+        msg = str(e)
+        is_spoof = 'Anti-spoofing' in msg or 'Static or replayed' in msg
+        record_activity_event(
+            request=r,
+            category='security' if is_spoof else 'auth',
+            action='security.face_spoof_blocked' if is_spoof else 'auth.face_login_failed',
+            feature='face_auth',
+            status='warning',
+            status_code=400,
+            metadata={'reason': msg[:140], 'email_attempted': email[:150]},
+        )
+        return error(msg, 400)
     except Exception:
         return error('Facial recognition engine unavailable right now.', 503)
 
-    qs = FaceTemplate.objects.select_related('user').filter(
+    qs = FaceTemplate.objects.select_related('user', 'user__profile').filter(
         is_active=True,
         consent_given=True,
         allow_login=True,
         user__is_active=True,
+        user__profile__account_status='active',
     )
     if email:
         qs = qs.filter(user__username=email)
     candidates = list(qs)
     if not candidates:
+        record_activity_event(
+            request=r,
+            category='auth',
+            action='auth.face_login_failed',
+            feature='face_auth',
+            status='warning',
+            status_code=401,
+            metadata={'reason': 'no_active_template', 'email_attempted': email[:150]},
+        )
         return error('No enrolled face template found. Create an account and enroll your face first.', 401)
 
     active_eng = res['engine']
@@ -1712,6 +1830,15 @@ def face_login(r):
 
     scored.sort(key=lambda item: item[0], reverse=True)
     if not scored or scored[0][0] < threshold:
+        record_activity_event(
+            request=r,
+            category='auth',
+            action='auth.face_login_failed',
+            feature='face_auth',
+            status='warning',
+            status_code=401,
+            metadata={'reason': 'threshold_mismatch', 'engine': active_eng},
+        )
         return error('Face verification uncertain or did not match. Look directly at the camera in clear lighting.', 401)
     if not email and len(scored) > 1 and (scored[0][0] - scored[1][0]) < 0.08:
         return error('Multiple similar faces matched; enter your email address for targeted verification.', 401)
@@ -1734,6 +1861,21 @@ def face_login(r):
             'antispoof_score': res['antispoof_score'],
         },
         user=best_tpl.user,
+    )
+    record_activity_event(
+        request=r,
+        user=best_tpl.user,
+        category='auth',
+        action='auth.face_login',
+        feature='face_auth',
+        status='success',
+        status_code=200,
+        metadata={
+            'similarity': round(best_score, 4),
+            'engine': active_eng,
+            'model_name': active_model,
+            'antispoof_score': res['antispoof_score'],
+        },
     )
     return Response({
         'success': True,

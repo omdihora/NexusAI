@@ -506,3 +506,173 @@ class NexusPlatformTests(TestCase):
         done_evt = [e for e in events if e['type'] == 'done'][0]
         self.assertEqual(done_evt['assistant_message']['content'], 'Grounded visual summary.')
         self.assertEqual(len(done_evt['user_message']['attachments']), 2)
+
+
+class AdminRBACAndTelemetryTests(TestCase):
+    def test_admin_rbac_2fa_sanitization_and_tamper_resistance(self):
+        from apps.accounts.models import UserProfile
+        from apps.analytics.models import AdminAuditLog, UserActivityEvent
+        from apps.analytics.telemetry import sanitize_metadata, verify_admin_audit_chain
+        from apps.analytics.totp import _hotp
+        import time
+
+        # 1. Privilege escalation impossible via register & profile PATCH
+        reg_client = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf = reg_client.get('/api/v1/auth/bootstrap/').json()['csrf']
+        r_reg = reg_client.post(
+            '/api/v1/auth/register/',
+            {
+                'name': 'Regular User',
+                'email': 'regular@example.com',
+                'password': 'StrongPassword123!',
+                'confirm_password': 'StrongPassword123!',
+                'is_staff': True,
+                'is_superuser': True,
+                'role': 'superadmin',
+            },
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(r_reg.status_code, 201)
+        reg_user = User.objects.get(email='regular@example.com')
+        self.assertFalse(reg_user.is_staff)
+        self.assertFalse(reg_user.is_superuser)
+        self.assertEqual(reg_user.profile.role, 'user')
+
+        csrf = r_reg.json()['csrf']
+        reg_client.patch(
+            '/api/v1/auth/profile/',
+            {'role': 'superadmin', 'is_staff': True, 'analytics_consent': True},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        reg_user.refresh_from_db()
+        self.assertFalse(reg_user.is_staff)
+        self.assertEqual(reg_user.profile.role, 'user')
+
+        # 2. Regular user blocked from EVERY admin API and admin login gate
+        for ep in (
+            '/api/v1/admin/overview/',
+            '/api/v1/admin/users/',
+            f'/api/v1/admin/users/{reg_user.id}/',
+            '/api/v1/admin/activity/',
+            '/api/v1/admin/security/',
+            '/api/v1/admin/ai-analytics/',
+            '/api/v1/admin/files-analytics/',
+            '/api/v1/admin/sessions/',
+            '/api/v1/admin/audit-trail/',
+            '/api/v1/admin/settings/',
+            '/api/v1/admin/export/?report=users&format=csv',
+        ):
+            self.assertEqual(reg_client.get(ep).status_code, 403, f'Regular user accessed {ep}')
+
+        bad_gate = reg_client.post(
+            '/api/v1/admin/auth/login/',
+            {'email': 'regular@example.com', 'password': 'StrongPassword123!'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(bad_gate.status_code, 403)
+
+        # 3. Consent-aware telemetry & metadata sanitization (no secrets/contents leaked)
+        clean_meta = sanitize_metadata({
+            'password': 'secret',
+            'api_key': 'sk-123',
+            'embedding': [0.1, 0.2],
+            'extracted_text': 'private doc',
+            'path': '/app/chat',
+        })
+        self.assertEqual(clean_meta['password'], '[redacted]')
+        self.assertEqual(clean_meta['api_key'], '[redacted]')
+        self.assertEqual(clean_meta['embedding'], '[redacted]')
+        self.assertEqual(clean_meta['extracted_text'], '[redacted]')
+        self.assertEqual(clean_meta['path'], '/app/chat')
+
+        t1 = reg_client.post(
+            '/api/v1/analytics/track/',
+            {'category': 'navigation', 'action': 'page.view', 'path': '/app/chat'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertTrue(t1.json()['recorded'])
+
+        reg_client.patch('/api/v1/auth/profile/', {'analytics_consent': False}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        t2 = reg_client.post(
+            '/api/v1/analytics/track/',
+            {'category': 'navigation', 'action': 'page.view', 'path': '/app/arena'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertFalse(t2.json()['recorded'])
+
+        del_act = reg_client.delete('/api/v1/privacy/activity/', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(del_act.status_code, 200)
+        self.assertEqual(UserActivityEvent.objects.filter(user=reg_user, category='navigation').count(), 0)
+
+        # 4. Separate Admin Auth + TOTP 2FA + Audit Trail Chain Verification + Suspension + Exports
+        adm = User.objects.create_user(
+            username='boss@example.com',
+            email='boss@example.com',
+            password='BossPassword123!',
+            first_name='Super Admin',
+            is_active=True,
+            is_staff=True,
+            is_superuser=True,
+        )
+        UserProfile.objects.create(user=adm, role='superadmin', account_status='active')
+
+        adm_client = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        acsf = adm_client.get('/api/v1/auth/bootstrap/').json()['csrf']
+        # Even normal user login does NOT bypass separate admin gate
+        adm_client.post('/api/v1/auth/login/', {'email': 'boss@example.com', 'password': 'BossPassword123!'}, format='json', HTTP_X_CSRFTOKEN=acsf)
+        acsf = adm_client.get('/api/v1/auth/me/').json()['csrf']
+        self.assertEqual(adm_client.get('/api/v1/admin/overview/').status_code, 403)
+
+        # Authenticate via dedicated Admin Portal gate
+        gate = adm_client.post(
+            '/api/v1/admin/auth/login/',
+            {'email': 'boss@example.com', 'password': 'BossPassword123!'},
+            format='json',
+            HTTP_X_CSRFTOKEN=acsf,
+        )
+        self.assertEqual(gate.status_code, 200)
+        acsf = gate.json()['csrf']
+        self.assertEqual(adm_client.get('/api/v1/admin/overview/').status_code, 200)
+
+        # Configure and enforce Admin TOTP 2FA
+        setup = adm_client.post('/api/v1/admin/auth/2fa/setup/', {}, format='json', HTTP_X_CSRFTOKEN=acsf).json()
+        code = _hotp(setup['secret'], int(time.time() // 30))
+        self.assertEqual(adm_client.post('/api/v1/admin/auth/2fa/enable/', {'code': code}, format='json', HTTP_X_CSRFTOKEN=acsf).status_code, 200)
+        adm_client.post('/api/v1/admin/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=acsf)
+        self.assertEqual(adm_client.get('/api/v1/admin/overview/').status_code, 403)
+        step1 = adm_client.post('/api/v1/admin/auth/login/', {'email': 'boss@example.com', 'password': 'BossPassword123!'}, format='json', HTTP_X_CSRFTOKEN=acsf)
+        self.assertEqual(step1.status_code, 202)
+        self.assertTrue(step1.json()['requires_2fa'])
+        step2 = adm_client.post('/api/v1/admin/auth/login/', {'email': 'boss@example.com', 'password': 'BossPassword123!', 'totp_code': code}, format='json', HTTP_X_CSRFTOKEN=acsf)
+        self.assertEqual(step2.status_code, 200)
+        acsf = step2.json()['csrf']
+
+        # Suspend regular user -> instantly blocks their existing session via middleware!
+        susp = adm_client.patch(
+            f'/api/v1/admin/users/{reg_user.id}/',
+            {'account_status': 'suspended', 'suspended_reason': 'Policy review'},
+            format='json',
+            HTTP_X_CSRFTOKEN=acsf,
+        )
+        self.assertEqual(susp.status_code, 200)
+        self.assertEqual(reg_client.get('/api/v1/conversations/').status_code, 403)
+
+        # CSV & Excel exports succeed
+        self.assertEqual(adm_client.get('/api/v1/admin/export/?report=users&format=csv').status_code, 200)
+        xlsx_res = adm_client.get('/api/v1/admin/export/?report=audit&format=xlsx')
+        self.assertEqual(xlsx_res.status_code, 200)
+        self.assertIn('spreadsheetml.sheet', xlsx_res['Content-Type'])
+
+        # Tamper-resistant audit trail verifies hash chain & rejects update
+        chain = verify_admin_audit_chain()
+        self.assertTrue(chain['valid'])
+        self.assertGreater(chain['checked_count'], 0)
+        entry = AdminAuditLog.objects.first()
+        entry.action = 'tampered'
+        with self.assertRaises(PermissionError):
+            entry.save()

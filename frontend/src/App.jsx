@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
-import { Sparkles } from 'lucide-react';
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { ShieldAlert, Sparkles } from 'lucide-react';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
-import AdminDashboard from './pages/AdminDashboard';
+import AdminPortal from './pages/AdminPortal';
 import AgentsWorkspace from './pages/AgentsWorkspace';
 import AuthPage from './pages/AuthPage';
 import ChatWorkspace from './pages/ChatWorkspace';
@@ -17,6 +17,18 @@ import ResearchWorkspace from './pages/ResearchWorkspace';
 import SavedResponses from './pages/SavedResponses';
 import SettingsPage from './pages/SettingsPage';
 import { api } from './services/api';
+import { trackEvent } from './utils/telemetry';
+
+function RouteTracker() {
+  const { user } = useAuth();
+  const location = useLocation();
+  useEffect(() => {
+    if (user && user.analytics_consent !== false) {
+      trackEvent({ user, category: 'navigation', action: 'page.view', path: location.pathname });
+    }
+  }, [location.pathname, user]);
+  return null;
+}
 
 function WorkspaceShell() {
   const { user, logout } = useAuth();
@@ -142,12 +154,50 @@ function WorkspaceShell() {
           <Route path="prompts" element={<PromptLibrary onUsePrompt={setPrefillPrompt} />} />
           <Route path="saved" element={<SavedResponses />} />
           <Route path="settings" element={<SettingsPage onConversationsRefresh={refreshConversations} />} />
-          <Route path="admin" element={<AdminDashboard />} />
+          <Route
+            path="admin"
+            element={
+              <AdminRoute>
+                <Navigate to="/admin" replace />
+              </AdminRoute>
+            }
+          />
           <Route path="*" element={<Navigate to="/app/chat" replace />} />
         </Routes>
+        <RouteTracker />
       </div>
     </div>
   );
+}
+
+function AdminRoute({ children }) {
+  const { user, isAdmin, ready } = useAuth();
+  if (!ready) {
+    return (
+      <div className="h-screen flex items-center justify-center gap-2 text-sm nexus-muted">
+        <Sparkles className="w-5 h-5 text-violet-400 animate-spin" /> Verifying authorization…
+      </div>
+    );
+  }
+  if (user && !isAdmin) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6 bg-[#08090D] text-slate-100">
+        <div className="max-w-md w-full p-8 rounded-3xl nexus-card border border-rose-500/30 text-center space-y-4">
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
+            <ShieldAlert className="w-6 h-6 text-rose-400" />
+          </div>
+          <h1 className="text-lg font-bold">403 · Restricted Administrator Console</h1>
+          <p className="text-xs nexus-muted">
+            Regular user accounts cannot access administrator dashboards, telemetry, or controls.
+          </p>
+          <Link to="/app/chat" className="inline-block px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
+            Return to Chat
+          </Link>
+        </div>
+      </div>
+    );
+  }
+  return children;
 }
 
 function ProtectedRoute({ children }) {
@@ -172,6 +222,14 @@ export default function App() {
             <Route path="/" element={<LandingPage />} />
             <Route path="/auth" element={<AuthPage />} />
             <Route path="/dashboard" element={<Navigate to="/app/chat" replace />} />
+            <Route
+              path="/admin"
+              element={
+                <AdminRoute>
+                  <AdminPortal />
+                </AdminRoute>
+              }
+            />
             <Route
               path="/app/*"
               element={

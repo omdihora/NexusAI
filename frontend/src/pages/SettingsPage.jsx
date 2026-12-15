@@ -31,6 +31,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
   const [editingPkName, setEditingPkName] = useState('');
   const [pwForm, setPwForm] = useState({ current_password: '', new_password: '' });
   const [deletePw, setDeletePw] = useState('');
+  const [analyticsConsent, setAnalyticsConsent] = useState(user?.analytics_consent ?? true);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -49,6 +50,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
     if (user) {
       setName(user.name || '');
       setPrefs(user.preferences || {});
+      setAnalyticsConsent(user.analytics_consent ?? true);
     }
   }, [user]);
 
@@ -210,6 +212,32 @@ export default function SettingsPage({ onConversationsRefresh }) {
     try {
       await api('auth/delete-account/', 'POST', { password: deletePw });
       setUser(null);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleToggleAnalyticsConsent = async () => {
+    const next = !analyticsConsent;
+    setError('');
+    setNotice('');
+    try {
+      const updated = await api('auth/profile/', 'PATCH', { analytics_consent: next });
+      setUser(updated);
+      setAnalyticsConsent(updated.analytics_consent ?? next);
+      setNotice(next ? 'Non-essential feature analytics enabled.' : 'Non-essential behavioral analytics disabled.');
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleClearActivity = async () => {
+    if (!window.confirm('Clear your non-essential navigation and UI activity history?')) return;
+    setError('');
+    setNotice('');
+    try {
+      const res = await api('privacy/activity/', 'DELETE');
+      setNotice(res.message || 'Activity history cleared.');
     } catch (err) {
       setError(err.message);
     }
@@ -570,6 +598,41 @@ export default function SettingsPage({ onConversationsRefresh }) {
 
         {tab === 'privacy' && (
           <div className="space-y-4">
+            <div className="p-6 rounded-2xl nexus-card border space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-semibold text-base">Transparent Privacy & Analytics Consent</h2>
+                  <p className="text-xs nexus-muted mt-0.5">
+                    Policy version {user?.privacy_notice_version || '2026.12'}. Essential security, authentication, and error telemetry protects account safety. Non-essential navigation & feature analytics are optional.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleAnalyticsConsent}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition ${
+                    analyticsConsent
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : 'nexus-surface border-[var(--border-color)] nexus-muted'
+                  }`}
+                >
+                  {analyticsConsent ? 'Non-Essential Analytics: On' : 'Non-Essential Analytics: Off'}
+                </button>
+              </div>
+              <div className="p-3 rounded-xl nexus-surface border text-[11px] nexus-muted space-y-1">
+                <div>• What we record: account lifecycle, session browser/OS metadata, feature counts, API error metrics, and file metadata (filename, size, type).</div>
+                <div>• What we NEVER expose or spy on: passwords, API keys, auth tokens, raw camera frames, biometric embeddings, keystrokes, private chat prompts, or document contents.</div>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  onClick={handleClearActivity}
+                  className="px-4 py-2 rounded-xl border border-[var(--border-color)] hover:border-violet-500 text-xs font-medium inline-flex items-center gap-2"
+                >
+                  <Trash2 className="w-4 h-4" /> Delete My Non-Essential Activity History
+                </button>
+              </div>
+            </div>
+
             <div className="p-6 rounded-2xl nexus-card border space-y-3">
               <h2 className="font-semibold text-base">Export & History Controls</h2>
               <div className="flex flex-wrap gap-3">

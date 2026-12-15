@@ -3,6 +3,7 @@ from drf_spectacular.utils import OpenApiTypes, extend_schema
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from apps.agents.models import AgentExecution, CustomAgent
+from apps.analytics.telemetry import check_ai_quota_and_feature
 from services.agent_engine.engine import PREDEFINED_AGENTS, resume_agent_execution, run_agent_workflow
 
 
@@ -112,6 +113,9 @@ def agent_executions(r):
     objective = str(r.data.get('objective', '')).strip()
     if not slug or not objective:
         return Response({'error': 'Select an agent and enter an objective.'}, status=400)
+    ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_agents')
+    if not ok_q:
+        return Response({'error': q_err}, status=q_code)
     try:
         ex = run_agent_workflow(
             user=r.user,

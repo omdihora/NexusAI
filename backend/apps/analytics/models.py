@@ -1,3 +1,5 @@
+import hashlib
+import json
 from django.db import models
 from django.contrib.auth.models import User
 
@@ -7,6 +9,7 @@ class APIUsageRecord(models.Model):
     provider = models.CharField(max_length=32, db_index=True)
     model_id = models.CharField(max_length=120, blank=True)
     endpoint = models.CharField(max_length=80)
+    feature = models.CharField(max_length=32, default='chat', db_index=True)
     status_code = models.PositiveIntegerField(default=200)
     duration_ms = models.PositiveIntegerField(default=0)
     prompt_tokens = models.PositiveIntegerField(default=0)
@@ -14,3 +17,111 @@ class APIUsageRecord(models.Model):
     success = models.BooleanField(default=True, db_index=True)
     error_message = models.CharField(max_length=255, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['user', 'created_at']),
+            models.Index(fields=['success', 'created_at']),
+        ]
+
+
+class UserActivityEvent(models.Model):
+    user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='activity_events')
+    user_email_snapshot = models.CharField(max_length=150, blank=True, db_index=True)
+    session_key = models.CharField(max_length=64, blank=True, db_index=True)
+    category = models.CharField(max_length=32, db_index=True)
+    action = models.CharField(max_length=80, db_index=True)
+    path = models.CharField(max_length=200, blank=True, db_index=True)
+    feature = models.CharField(max_length=64, blank=True, db_index=True)
+    status = models.CharField(max_length=16, default='success', db_index=True)
+    status_code = models.PositiveIntegerField(default=200)
+    duration_ms = models.PositiveIntegerField(default=0)
+    browser = models.CharField(max_length=64, blank=True)
+    os = models.CharField(max_length=64, blank=True)
+    device_type = models.CharField(max_length=24, blank=True, db_index=True)
+    approx_location = models.CharField(max_length=120, blank=True)
+    ip_hash = models.CharField(max_length=64, blank=True, db_index=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(fields=['user', '-created_at']),
+            models.Index(fields=['category', '-created_at']),
+            models.Index(fields=['status', '-created_at']),
+        ]
+
+
+class AdminAuditLog(models.Model):
+    """
+    Append-only tamper-resistant cryptographic hash-chained ledger of administrative actions.
+    """
+    actor = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='admin_audit_entries')
+    actor_email = models.CharField(max_length=150, db_index=True)
+    actor_role = models.CharField(max_length=32, default='admin')
+    action = models.CharField(max_length=80, db_index=True)
+    target_user_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    target_label = models.CharField(max_length=160, blank=True)
+    ip_hash = models.CharField(max_length=64, blank=True)
+    user_agent = models.CharField(max_length=200, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    prev_hash = models.CharField(max_length=64, blank=True)
+    entry_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-id']
+
+    def compute_hash(self, ts_iso: str) -> str:
+        payload = json.dumps(
+            {
+                'prev_hash': self.prev_hash,
+                'ts': ts_iso,
+                'actor_email': self.actor_email,
+                'actor_role': self.actor_role,
+                'action': self.action,
+                'target_user_id': self.target_user_id,
+                'target_label': self.target_label,
+                'ip_hash': self.ip_hash,
+                'metadata': self.metadata or {},
+            },
+            sort_keys=True,
+            separators=(',', ':'),
+            default=str,
+        )
+        return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise PermissionError('AdminAuditLog entries are append-only and cannot be modified.')
+        super().save(*args, **kwargs)
+
+
+class PlatformSettings(models.Model):
+    singleton_key = models.PositiveSmallIntegerField(default=1, unique=True)
+    feature_chat = models.BooleanField(default=True)
+    feature_agents = models.BooleanField(default=True)
+    feature_arena = models.BooleanField(default=True)
+    feature_research = models.BooleanField(default=True)
+    feature_knowledge = models.BooleanField(default=True)
+    feature_prompts = models.BooleanField(default=True)
+    feature_voice = models.BooleanField(default=True)
+    feature_face_auth = models.BooleanField(default=True)
+    feature_passkeys = models.BooleanField(default=True)
+    feature_registration = models.BooleanField(default=True)
+    default_daily_ai_requests = models.PositiveIntegerField(default=250)
+    default_daily_tokens = models.PositiveIntegerField(default=250000)
+    max_upload_mb = models.PositiveIntegerField(default=10)
+    activity_retention_days = models.PositiveIntegerField(default=90)
+    api_log_retention_days = models.PositiveIntegerField(default=90)
+    require_admin_2fa = models.BooleanField(default=False)
+    maintenance_mode = models.BooleanField(default=False)
+    privacy_notice_version = models.CharField(max_length=32, default='2026.12')
+    updated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    @classmethod
+    def get_solo(cls):
+        obj, _ = cls.objects.get_or_create(singleton_key=1)
+        return obj

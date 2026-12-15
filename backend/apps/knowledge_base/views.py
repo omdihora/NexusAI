@@ -2,6 +2,7 @@ from drf_spectacular.utils import OpenApiTypes, extend_schema
 from rest_framework.decorators import api_view, parser_classes
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
+from apps.analytics.telemetry import check_ai_quota_and_feature
 from apps.knowledge_base.models import KnowledgeDocument
 from services.ai_providers.providers import reply
 from services.model_router.router import select_best_model
@@ -63,6 +64,9 @@ def document_detail(r, pk):
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
 @api_view(['POST'])
 def rag_query(r):
+    ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_knowledge')
+    if not ok_q:
+        return Response({'error': q_err}, status=q_code)
     query = str(r.data.get('query', '')).strip()
     if not query:
         return Response({'error': 'Enter a question to search your Knowledge Base.'}, status=400)

@@ -4,6 +4,7 @@ from django.urls import path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from apps.agents import views as av
+from apps.analytics import admin_views as admv
 from apps.analytics import views as anv
 from apps.knowledge_base import views as kbv
 from apps.notifications import views as nv
@@ -91,5 +92,28 @@ urlpatterns = [
     path('api/v1/notifications/', nv.notifications_list),
     path('api/v1/notifications/read/', nv.notifications_mark_read),
     path('api/v1/analytics/me/', anv.my_usage),
+    path('api/v1/analytics/track/', anv.track_client_event),
+    path('api/v1/privacy/activity/', anv.clear_my_activity),
     path('api/v1/analytics/admin/', anv.admin_stats),
+    # Dedicated RBAC Admin Portal APIs (strictly server-verified)
+    path('api/v1/admin/auth/status/', admv.admin_auth_status),
+    path('api/v1/admin/auth/login/', admv.admin_auth_login),
+    path('api/v1/admin/auth/logout/', admv.admin_auth_logout),
+    path('api/v1/admin/auth/2fa/setup/', admv.admin_2fa_setup),
+    path('api/v1/admin/auth/2fa/enable/', admv.admin_2fa_enable),
+    path('api/v1/admin/auth/2fa/disable/', admv.admin_2fa_disable),
+    path('api/v1/admin/overview/', admv.admin_overview),
+    path('api/v1/admin/users/', admv.admin_users_list),
+    path('api/v1/admin/users/<int:user_id>/', admv.admin_user_detail),
+    path('api/v1/admin/activity/', admv.admin_activity_feed),
+    path('api/v1/admin/security/', admv.admin_security_logs),
+    path('api/v1/admin/ai-analytics/', admv.admin_ai_analytics),
+    path('api/v1/admin/files-analytics/', admv.admin_files_analytics),
+    path('api/v1/admin/sessions/', admv.admin_sessions_list),
+    path('api/v1/admin/sessions/<int:meta_id>/revoke/', admv.admin_session_revoke),
+    path('api/v1/admin/audit-trail/', admv.admin_audit_trail),
+    path('api/v1/admin/audit-trail/verify/', admv.admin_audit_verify),
+    path('api/v1/admin/settings/', admv.admin_settings_view),
+    path('api/v1/admin/retention/purge/', admv.admin_retention_purge),
+    path('api/v1/admin/export/', admv.admin_export_report),
 ]

@@ -4,7 +4,29 @@ from django.contrib.auth.models import User
 
 
 class UserProfile(models.Model):
+    ROLE_CHOICES = [
+        ('user', 'User'),
+        ('moderator', 'Moderator'),
+        ('admin', 'Administrator'),
+        ('superadmin', 'Super Administrator'),
+    ]
+    STATUS_CHOICES = [
+        ('active', 'Active'),
+        ('suspended', 'Suspended'),
+        ('deactivated', 'Deactivated'),
+    ]
+
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
+    role = models.CharField(max_length=24, choices=ROLE_CHOICES, default='user', db_index=True)
+    account_status = models.CharField(max_length=24, choices=STATUS_CHOICES, default='active', db_index=True)
+    suspended_reason = models.CharField(max_length=255, blank=True)
+    daily_ai_request_limit = models.PositiveIntegerField(default=0)
+    daily_token_limit = models.PositiveIntegerField(default=0)
+    analytics_consent = models.BooleanField(default=True)
+    admin_2fa_enabled = models.BooleanField(default=False)
+    admin_2fa_secret_encrypted = models.BinaryField(null=True, blank=True)
+    admin_last_verified_at = models.DateTimeField(null=True, blank=True)
+    last_activity_at = models.DateTimeField(null=True, blank=True, db_index=True)
     auth_provider = models.CharField(max_length=24, default='email')
     google_sub = models.CharField(max_length=128, blank=True, db_index=True)
     webauthn_user_handle = models.BinaryField(null=True, blank=True, unique=True)
@@ -38,9 +60,15 @@ class UserSessionMeta(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='session_metas')
     session_key = models.CharField(max_length=64, unique=True)
     user_agent = models.CharField(max_length=255, blank=True)
+    browser = models.CharField(max_length=64, blank=True)
+    os = models.CharField(max_length=64, blank=True)
+    device_type = models.CharField(max_length=24, blank=True, default='Desktop')
     ip_address = models.CharField(max_length=64, blank=True)
+    approx_location = models.CharField(max_length=120, blank=True)
+    last_path = models.CharField(max_length=160, blank=True)
+    is_revoked = models.BooleanField(default=False, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
-    last_seen_at = models.DateTimeField(auto_now=True)
+    last_seen_at = models.DateTimeField(auto_now=True, db_index=True)
 
 
 class AuditLog(models.Model):

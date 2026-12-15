@@ -3,6 +3,7 @@ from django.db.models import Q
 from drf_spectacular.utils import OpenApiTypes, extend_schema
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
+from apps.analytics.telemetry import check_ai_quota_and_feature
 from apps.prompts.models import FavoritePrompt, ModelComparison, PromptTemplate, SavedResponse
 from services.ai_providers.providers import reply
 from services.model_router.router import select_best_model
@@ -212,6 +213,9 @@ def arena_list_run(r):
     targets = r.data.get('targets', [])
     if not prompt or not isinstance(targets, list) or not (2 <= len(targets) <= 3):
         return Response({'error': 'Enter a prompt and select 2 or 3 models to compare.'}, status=400)
+    ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_arena')
+    if not ok_q:
+        return Response({'error': q_err}, status=q_code)
 
     def _run_target(t):
         prov = str(t.get('provider', '')).strip()
@@ -278,6 +282,9 @@ def research_run(r):
     model_id = str(r.data.get('model_id', ''))
     if not topic:
         return Response({'error': 'Enter a research question or topic.'}, status=400)
+    ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_research')
+    if not ok_q:
+        return Response({'error': q_err}, status=q_code)
 
     excerpts = []
     if use_kb:
