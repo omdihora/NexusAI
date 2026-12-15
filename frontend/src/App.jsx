@@ -171,7 +171,7 @@ function WorkspaceShell() {
 }
 
 function AdminRoute({ children }) {
-  const { user, isAdmin, ready } = useAuth();
+  const { user, isAdmin, ready, logout } = useAuth();
   if (!ready) {
     return (
       <div className="h-screen flex items-center justify-center gap-2 text-sm nexus-muted">
@@ -188,11 +188,20 @@ function AdminRoute({ children }) {
           </div>
           <h1 className="text-lg font-bold">403 · Restricted Administrator Console</h1>
           <p className="text-xs nexus-muted">
-            Regular user accounts cannot access administrator dashboards, telemetry, or controls.
+            Currently signed in as <span className="text-white font-semibold">{user.email}</span> (Role: {user.role || 'user'}). Regular user accounts cannot access administrator dashboards, telemetry, or controls.
           </p>
-          <Link to="/app/chat" className="inline-block px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
-            Return to Chat
-          </Link>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <Link to="/app/chat" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
+              Return to Chat
+            </Link>
+            <button
+              type="button"
+              onClick={() => logout()}
+              className="px-4 py-2 rounded-xl border border-[var(--border-color)] hover:border-cyan-400 text-xs font-semibold text-cyan-300"
+            >
+              Sign Out &amp; Switch Account
+            </button>
+          </div>
         </div>
       </div>
     );
