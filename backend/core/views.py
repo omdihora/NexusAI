@@ -2,6 +2,7 @@ import datetime
 import json
 import os
 import secrets
+import threading
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
@@ -71,6 +72,7 @@ from services.face_engine.face import (
     get_configured_engine,
     get_threshold_for_engine,
     verify_burst_frames,
+    warm_active_engine,
 )
 from services.model_router.router import select_best_model, select_candidate_models
 from services.multimodal.processor import process_uploaded_file
@@ -1614,6 +1616,8 @@ def face_challenge(r):
         op = 'login'
     nonce = secrets.token_urlsafe(24)
     eng, model = get_configured_engine()
+    # Pre-warm ONNX / DeepFace model in background while user camera opens
+    threading.Thread(target=warm_active_engine, daemon=True).start()
     r.session['face_challenge'] = {
         'nonce': nonce,
         'op': op,
@@ -1701,6 +1705,7 @@ def face_enroll(r):
             frames_list,
             client_liveness=r.data.get('client_liveness') if isinstance(r.data.get('client_liveness'), dict) else None,
             require_multi_frame=multi,
+            fast_login=False,
         )
         enc = encrypt_template_payload(res['engine'], res['model_name'], res['embeddings'])
         dim = int(res['embeddings'][0].size)
@@ -1769,6 +1774,7 @@ def face_login(r):
             frames_list,
             client_liveness=r.data.get('client_liveness') if isinstance(r.data.get('client_liveness'), dict) else None,
             require_multi_frame=multi,
+            fast_login=True,
         )
     except ValueError as e:
         msg = str(e)

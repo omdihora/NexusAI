@@ -12,9 +12,9 @@ from cryptography.fernet import Fernet
 from django.conf import settings
 
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
-MAX_ANALYSIS_EDGE = 720
-MIN_BLUR_SCORE = 16.0
-MIN_FACE_AREA_RATIO = 0.035
+MAX_ANALYSIS_EDGE = 480
+MIN_BLUR_SCORE = 14.0
+MIN_FACE_AREA_RATIO = 0.030
 
 _BASE_DIR = Path(getattr(settings, 'BASE_DIR', Path(__file__).resolve().parent.parent.parent))
 _MODELS_ROOT = _BASE_DIR / '.face_models'
@@ -77,7 +77,7 @@ def _get_insightface_app(model_name: str = 'buffalo_sc'):
             root_dir = _MODELS_ROOT / 'insightface'
             root_dir.mkdir(parents=True, exist_ok=True)
             app = FaceAnalysis(name=model_name, root=str(root_dir), providers=['CPUExecutionProvider'])
-            app.prepare(ctx_id=-1, det_size=(320, 320))
+            app.prepare(ctx_id=-1, det_size=(256, 256))
             _INSIGHT_APP = app
             _ACTIVE_ENGINE_NAME = 'insightface'
         return _INSIGHT_APP
@@ -172,10 +172,10 @@ def _adaptive_lighting_bgr(img_bgr: np.ndarray) -> tuple[np.ndarray, dict]:
         clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         y_eq = clahe.apply(y_ch)
         processed = cv2.cvtColor(cv2.merge((y_eq, cr, cb)), cv2.COLOR_YCrCb2BGR)
+        processed = cv2.GaussianBlur(processed, (3, 3), 0)
         lighting_corrected = True
 
-    denoised = cv2.bilateralFilter(processed, 5, 35, 35)
-    return denoised, {
+    return processed, {
         'blur_score': round(blur_score, 2),
         'mean_luma': round(mean_luma, 1),
         'contrast_std': round(contrast_std, 1),
@@ -322,13 +322,15 @@ def verify_burst_frames(
     frames_b64: list[str],
     client_liveness: dict | None = None,
     require_multi_frame: bool = True,
+    fast_login: bool = False,
 ) -> dict[str, Any]:
     """
     Processes a multi-frame burst:
     - Enforces frame count and temporal pixel diversity (anti-replay / frozen image block)
     - Preprocesses & extracts aligned face embeddings via active recognition engine
-    - Verifies cross-frame identity consistency
     - Runs DeepFace Fasnet CNN anti-spoofing + client MediaPipe blink/pose liveness corroboration
+    - In fast_login mode, picks the sharpest live frame for single-pass sub-300ms neural inference
+      plus fast OpenCV histogram continuity check across frames.
     """
     if not frames_b64:
         raise ValueError('No camera frames received.')
@@ -341,17 +343,31 @@ def verify_burst_frames(
     temporal_diffs = []
     if len(decoded) >= 2:
         for i in range(1, len(decoded)):
-            a = cv2.resize(decoded[i - 1], (160, 120), interpolation=cv2.INTER_AREA)
-            b = cv2.resize(decoded[i], (160, 120), interpolation=cv2.INTER_AREA)
+            a = cv2.resize(decoded[i - 1], (120, 90), interpolation=cv2.INTER_AREA)
+            b = cv2.resize(decoded[i], (120, 90), interpolation=cv2.INTER_AREA)
             temporal_diffs.append(float(np.mean(np.abs(a.astype(np.float32) - b.astype(np.float32)))))
-        if max(temporal_diffs) < 0.75:
+        if max(temporal_diffs) < 0.60:
             raise ValueError('Static or replayed image detected. Keep live camera facing you.')
 
     analyses = []
-    for idx, bgr in enumerate(decoded):
-        # Run Fasnet anti-spoofing on first and middle frames
-        run_spoof = idx in (0, len(decoded) // 2)
-        analyses.append(analyze_face_frame(bgr, check_spoof=run_spoof))
+    if fast_login:
+        # Fast normalized grayscale spatial continuity check across burst + single-pass neural inference on sharpest frame
+        if len(decoded) >= 2:
+            g0 = cv2.resize(cv2.cvtColor(decoded[0], cv2.COLOR_BGR2GRAY), (16, 16), interpolation=cv2.INTER_AREA).astype(np.float32).flatten()
+            g1 = cv2.resize(cv2.cvtColor(decoded[-1], cv2.COLOR_BGR2GRAY), (16, 16), interpolation=cv2.INTER_AREA).astype(np.float32).flatten()
+            g0 = _normalize_vec(g0 - g0.mean())
+            g1 = _normalize_vec(g1 - g1.mean())
+            if float(np.dot(g0, g1)) < 0.65:
+                raise ValueError('Face changed or moved unpredictably across frames. Hold steady and try again.')
+        sharpest_bgr = max(
+            decoded,
+            key=lambda im: float(cv2.Laplacian(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), cv2.CV_32F).var()),
+        )
+        analyses.append(analyze_face_frame(sharpest_bgr, check_spoof=True))
+    else:
+        for idx, bgr in enumerate(decoded):
+            run_spoof = idx in (0, len(decoded) // 2)
+            analyses.append(analyze_face_frame(bgr, check_spoof=run_spoof))
 
     embeddings = [a['embedding'] for a in analyses]
     # Cross-frame identity consistency

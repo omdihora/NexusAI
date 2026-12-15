@@ -10,7 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { AIOrb, NexusLogo } from '../components/Brand';
-import FaceCamera from '../components/FaceCamera';
+import FaceCamera, { preloadFaceLandmarker } from '../components/FaceCamera';
 import { useAuth } from '../context/AuthContext';
 import { api, rootHttp, setCsrfToken } from '../services/api';
 import {
@@ -57,6 +57,12 @@ export default function AuthPage() {
   const [bioSupported] = useState(() => supportsWebAuthn());
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    if (showLoginCam || mode === 'enroll_face') {
+      preloadFaceLandmarker().catch(() => {});
+    }
+  }, [showLoginCam, mode]);
 
   useEffect(() => {
     if (user && mode !== 'enroll_face') navigate('/dashboard', { replace: true });
@@ -155,7 +161,7 @@ export default function AuthPage() {
       setTimeout(() => {
         setUser(verifiedUser || pendingUser);
         navigate('/dashboard');
-      }, 650);
+      }, 150);
       return true;
     } catch (err) {
       setError(typeof err?.message === 'string' && err.message ? err.message : 'Face enrollment failed.');
@@ -184,12 +190,12 @@ export default function AuthPage() {
       setFaceVerified(true);
       sessionStorage.removeItem('nexus_just_logged_out');
       setNotice(`Face ID verified (${data.engine || 'arcface'}). Opening workspace…`);
-      const verifiedUser = await refreshMe();
+      const nextUser = data?.user || (await refreshMe());
       setTimeout(() => {
         setShowLoginCam(false);
-        if (verifiedUser) setUser(verifiedUser);
+        if (nextUser) setUser(nextUser);
         navigate('/dashboard');
-      }, 550);
+      }, 150);
       return true;
     } catch (err) {
       setError(typeof err?.message === 'string' && err.message ? err.message : 'Face verification failed.');

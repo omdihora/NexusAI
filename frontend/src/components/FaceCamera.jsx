@@ -13,13 +13,51 @@ import {
 import { rootHttp } from '../services/api';
 
 const MEDIAPIPE_WASM_PATH = '/mediapipe/wasm';
-const MEDIAPIPE_FACE_MODEL_URL =
+const MEDIAPIPE_LOCAL_MODEL_URL = '/mediapipe/models/face_landmarker.task';
+const MEDIAPIPE_CDN_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+
+let _landmarkerSingleton = null;
+let _landmarkerLoadPromise = null;
+
+export function preloadFaceLandmarker() {
+  if (_landmarkerSingleton) return Promise.resolve(_landmarkerSingleton);
+  if (_landmarkerLoadPromise) return _landmarkerLoadPromise;
+
+  _landmarkerLoadPromise = (async () => {
+    const { FilesetResolver, FaceLandmarker } = await import('@mediapipe/tasks-vision');
+    const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_PATH);
+
+    const createWithModel = async (modelAssetPath, delegate) =>
+      FaceLandmarker.createFromOptions(vision, {
+        baseOptions: { modelAssetPath, delegate },
+        outputFaceBlendshapes: true,
+        outputFacialTransformationMatrixes: true,
+        runningMode: 'VIDEO',
+        numFaces: 2,
+      });
+
+    try {
+      _landmarkerSingleton = await createWithModel(MEDIAPIPE_LOCAL_MODEL_URL, 'CPU');
+      return _landmarkerSingleton;
+    } catch {
+      try {
+        _landmarkerSingleton = await createWithModel(MEDIAPIPE_CDN_MODEL_URL, 'CPU');
+        return _landmarkerSingleton;
+      } catch (err) {
+        _landmarkerLoadPromise = null;
+        throw err;
+      }
+    }
+  })();
+
+  return _landmarkerLoadPromise;
+}
 
 const ENROLL_STEPS = [
   { id: 'front', label: 'Look straight at the camera', check: (p) => Math.abs(p.yaw) < 12 && Math.abs(p.pitch) < 14 },
-  { id: 'left', label: 'Turn your head slightly left', check: (p) => p.yaw <= -7 || p.yaw >= 7 },
-  { id: 'right', label: 'Turn your head slightly right', check: (p) => Math.abs(p.yaw) >= 7 },
+  { id: 'left', label: 'Turn your head slightly left', check: (p) => Math.abs(p.yaw) >= 6 },
+  { id: 'right', label: 'Turn your head slightly right', check: (p) => Math.abs(p.yaw) >= 6 },
   { id: 'blink', label: 'Hold steady or blink naturally', check: () => true },
 ];
 
@@ -52,13 +90,21 @@ export default function FaceCamera({
   const landmarkerRef = useRef(null);
   const rafRef = useRef(null);
   const challengeRef = useRef('');
+  const challengePromiseRef = useRef(null);
   const submittingRef = useRef(false);
   const cooldownUntilRef = useRef(0);
   const attemptsRef = useRef(0);
   const burstFramesRef = useRef([]);
   const lastCaptureTsRef = useRef(0);
   const enrollSamplesRef = useRef([]);
+  const enrollStepIdxRef = useRef(0);
   const stepStartTsRef = useRef(0);
+  const onCaptureRef = useRef(onCapture);
+  const consentCheckedRef = useRef(consentChecked);
+  const busyRef = useRef(busy);
+  onCaptureRef.current = onCapture;
+  consentCheckedRef.current = consentChecked;
+  busyRef.current = busy;
   const livenessStatsRef = useRef({
     blinkDetected: false,
     minYaw: 0,
@@ -71,7 +117,12 @@ export default function FaceCamera({
   const [camError, setCamError] = useState('');
   const [engineBadge, setEngineBadge] = useState('MediaPipe + ArcFace');
   const [stage, setStage] = useState('initializing'); // initializing | aligning | capturing | verifying | verified | paused
-  const [statusText, setStatusText] = useState('Initializing Apple Face ID scanner…');
+  const stageRef = useRef('initializing');
+  const updateStage = useCallback((next) => {
+    stageRef.current = next;
+    setStage(next);
+  }, []);
+  const [statusText, setStatusText] = useState('Starting Face ID…');
   const [progressPct, setProgressPct] = useState(0);
   const [enrollStepIdx, setEnrollStepIdx] = useState(0);
   const [faceTracking, setFaceTracking] = useState({ detected: false, count: 0, x: 50, y: 50, size: 0 });
@@ -88,40 +139,54 @@ export default function FaceCamera({
     }
   }, []);
 
-  const fetchChallenge = useCallback(async () => {
-    try {
-      const { data } = await rootHttp.post('/api/auth/face/challenge/', { op: mode });
-      challengeRef.current = data?.challenge || '';
-      if (data?.engine) {
-        setEngineBadge(
-          `MediaPipe + ${data.engine === 'insightface' ? 'InsightFace ArcFace' : `DeepFace ${data.model_name || ''}`}`
-        );
-      }
-    } catch {
-      challengeRef.current = '';
-    }
+  const fetchChallenge = useCallback(() => {
+    const p = rootHttp
+      .post('/api/auth/face/challenge/', { op: mode })
+      .then(({ data }) => {
+        challengeRef.current = data?.challenge || '';
+        if (data?.engine) {
+          setEngineBadge(
+            `MediaPipe + ${data.engine === 'insightface' ? 'InsightFace ArcFace' : `DeepFace ${data.model_name || ''}`}`
+          );
+        }
+        return challengeRef.current;
+      })
+      .catch(() => {
+        challengeRef.current = '';
+        return '';
+      });
+    challengePromiseRef.current = p;
+    return p;
   }, [mode]);
 
   const grabFrameDataUrl = useCallback(() => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas || video.videoWidth === 0) return null;
-    const targetW = Math.min(640, video.videoWidth);
+    const targetW = Math.min(480, video.videoWidth);
     const scale = targetW / video.videoWidth;
     canvas.width = targetW;
     canvas.height = Math.round(video.videoHeight * scale);
     const ctx = canvas.getContext('2d');
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.85);
+    return canvas.toDataURL('image/jpeg', 0.8);
   }, []);
 
   const submitCapturedBurst = useCallback(
     async (frames) => {
       if (submittingRef.current || !frames.length) return;
       submittingRef.current = true;
-      setStage('verifying');
+      updateStage('verifying');
       setProgressPct(92);
-      setStatusText(mode === 'enroll' ? 'Encrypting multi-angle facial profile…' : 'Verifying encrypted ArcFace identity…');
+      setStatusText(mode === 'enroll' ? 'Saving Face ID profile…' : 'Verifying Face ID…');
+
+      if (!challengeRef.current && challengePromiseRef.current) {
+        try {
+          await challengePromiseRef.current;
+        } catch {
+          // fallback
+        }
+      }
 
       const ls = livenessStatsRef.current;
       const payload = {
@@ -136,49 +201,53 @@ export default function FaceCamera({
       };
 
       try {
-        const ok = await onCapture(payload);
+        const ok = await onCaptureRef.current(payload);
         if (ok) {
-          setStage('verified');
+          updateStage('verified');
           setProgressPct(100);
-          setStatusText(mode === 'enroll' ? 'Face ID enrolled!' : 'Face ID verified — unlocking workspace…');
+          setStatusText(mode === 'enroll' ? 'Face ID enrolled!' : 'Face ID verified!');
           stopCamera();
           return;
         }
       } catch {
-        // parent sets externalError; handle retry cooldown below
+        // parent sets externalError
       }
 
-      // Reset for automatic retry after cooldown
-      submittingRef.current = false;
+      // Refresh single-use challenge cleanly before retry cooldown expires
+      challengeRef.current = '';
       burstFramesRef.current = [];
       enrollSamplesRef.current = [];
+      enrollStepIdxRef.current = 0;
       setEnrollStepIdx(0);
       attemptsRef.current += 1;
       if (attemptsRef.current >= 5 && mode === 'login') {
-        setStage('paused');
+        submittingRef.current = false;
+        updateStage('paused');
         setProgressPct(0);
         setStatusText('Automatic attempts paused. Tap Retry Scan or sign in with password/passkey.');
         return;
       }
-      cooldownUntilRef.current = Date.now() + 2200;
-      setStage('aligning');
-      setProgressPct(15);
-      setStatusText('Retrying scan — look directly at the camera…');
       await fetchChallenge();
+      submittingRef.current = false;
+      cooldownUntilRef.current = Date.now() + 900;
+      updateStage('aligning');
+      setProgressPct(20);
+      setStatusText('Retrying scan — look at camera…');
     },
-    [fetchChallenge, mode, onCapture, stopCamera]
+    [fetchChallenge, mode, stopCamera, updateStage]
   );
 
   const startCamera = useCallback(async () => {
     stopCamera();
     setCamError('');
     setCamReady(false);
-    setStage('initializing');
+    updateStage('initializing');
     setProgressPct(0);
     attemptsRef.current = 0;
     submittingRef.current = false;
     burstFramesRef.current = [];
     enrollSamplesRef.current = [];
+    enrollStepIdxRef.current = 0;
     setEnrollStepIdx(0);
     livenessStatsRef.current = { blinkDetected: false, minYaw: 0, maxYaw: 0, lastNose: null, landmarkMotion: 0 };
 
@@ -187,11 +256,15 @@ export default function FaceCamera({
       return;
     }
 
-    await fetchChallenge();
+    // Start challenge request, webcam stream, and MediaPipe WASM/model loading IN PARALLEL
+    fetchChallenge();
+    const landmarkerFuture = landmarkerRef.current
+      ? Promise.resolve(landmarkerRef.current)
+      : preloadFaceLandmarker().catch(() => null);
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 30 } },
         audio: false,
       });
       streamRef.current = stream;
@@ -200,41 +273,21 @@ export default function FaceCamera({
         await videoRef.current.play();
       }
 
-      // Initialize browser-side MediaPipe FaceLandmarker (WASM + WebGL/CPU)
-      if (!landmarkerRef.current) {
-        try {
-          const { FilesetResolver, FaceLandmarker } = await import('@mediapipe/tasks-vision');
-          const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_PATH);
-          try {
-            landmarkerRef.current = await FaceLandmarker.createFromOptions(vision, {
-              baseOptions: { modelAssetPath: MEDIAPIPE_FACE_MODEL_URL, delegate: 'GPU' },
-              outputFaceBlendshapes: true,
-              outputFacialTransformationMatrixes: true,
-              runningMode: 'VIDEO',
-              numFaces: 3,
-            });
-          } catch {
-            landmarkerRef.current = await FaceLandmarker.createFromOptions(vision, {
-              baseOptions: { modelAssetPath: MEDIAPIPE_FACE_MODEL_URL, delegate: 'CPU' },
-              outputFaceBlendshapes: true,
-              outputFacialTransformationMatrixes: true,
-              runningMode: 'VIDEO',
-              numFaces: 3,
-            });
-          }
-          setUsingFallbackDetector(false);
-        } catch {
-          setUsingFallbackDetector(true);
-        }
+      const lm = await landmarkerFuture;
+      if (lm) {
+        landmarkerRef.current = lm;
+        setUsingFallbackDetector(false);
+      } else {
+        setUsingFallbackDetector(true);
       }
 
       stepStartTsRef.current = Date.now();
       setCamReady(true);
-      setStage('aligning');
+      updateStage('aligning');
       setStatusText(
-        mode === 'enroll' && !consentChecked
+        mode === 'enroll' && !consentCheckedRef.current
           ? 'Check the consent box to begin automatic enrollment'
-          : 'Position your face inside the circle'
+          : 'Scanning face…'
       );
     } catch (err) {
       if (err?.name === 'NotAllowedError') {
@@ -245,7 +298,7 @@ export default function FaceCamera({
         setCamError(err?.message || 'Unable to access camera.');
       }
     }
-  }, [consentChecked, fetchChallenge, mode, stopCamera]);
+  }, [fetchChallenge, mode, stopCamera, updateStage]);
 
   useEffect(() => {
     startCamera();
@@ -254,20 +307,24 @@ export default function FaceCamera({
 
   useEffect(() => {
     if (successState) {
-      setStage('verified');
+      updateStage('verified');
       setProgressPct(100);
       stopCamera();
     }
-  }, [successState, stopCamera]);
+  }, [successState, stopCamera, updateStage]);
 
-  // Real-time MediaPipe 30-60 FPS loop for face mesh, head pose, blink liveness & hands-free capture
+  // Real-time MediaPipe 30-60 FPS loop using refs so UI state updates never restart RAF
   useEffect(() => {
-    if (!camReady || usingFallbackDetector || stage === 'verified' || stage === 'paused') return;
+    if (!camReady || usingFallbackDetector) return;
     let alive = true;
     let lastVideoTime = -1;
 
     const tick = () => {
       if (!alive) return;
+      if (stageRef.current === 'verified' || stageRef.current === 'paused') {
+        rafRef.current = requestAnimationFrame(tick);
+        return;
+      }
       const video = videoRef.current;
       const lm = landmarkerRef.current;
       if (video && lm && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
@@ -284,16 +341,16 @@ export default function FaceCamera({
         if (faces.length === 0) {
           setFaceTracking({ detected: false, count: 0, x: 50, y: 50, size: 0 });
           if (!submittingRef.current) {
-            setStage('aligning');
-            setStatusText('Look into the circle — detecting face…');
-            setProgressPct(8);
+            updateStage('aligning');
+            setStatusText('Look at the camera…');
+            setProgressPct(10);
             burstFramesRef.current = [];
           }
         } else if (faces.length > 1) {
           setFaceTracking({ detected: false, count: faces.length, x: 50, y: 50, size: 0 });
           burstFramesRef.current = [];
           if (!submittingRef.current) {
-            setStage('aligning');
+            updateStage('aligning');
             setStatusText('Multiple faces detected. Keep only 1 face in frame.');
             setProgressPct(0);
           }
@@ -330,60 +387,61 @@ export default function FaceCamera({
           // Mirror X coordinate to match selfie video CSS transform scaleX(-1)
           setFaceTracking({ detected: true, count: 1, x: 100 - cx, y: cy, size: widthRatio * 100 });
 
-          const centered = cx > 24 && cx < 76 && cy > 22 && cy < 78 && widthRatio >= 0.17 && widthRatio <= 0.78;
+          const centered = cx > 18 && cx < 82 && cy > 16 && cy < 84 && widthRatio >= 0.14 && widthRatio <= 0.82;
           const canCapture =
             !submittingRef.current &&
-            !busy &&
+            !busyRef.current &&
             Date.now() >= cooldownUntilRef.current &&
-            (mode === 'login' || consentChecked);
+            (mode === 'login' || consentCheckedRef.current);
 
           if (!centered) {
-            setStage('aligning');
-            setStatusText(widthRatio < 0.17 ? 'Move slightly closer to camera' : 'Center your face inside the circle');
-            setProgressPct(18);
+            updateStage('aligning');
+            setStatusText(widthRatio < 0.14 ? 'Move slightly closer to camera' : 'Center your face inside the circle');
+            setProgressPct(22);
           } else if (canCapture) {
             const tNow = Date.now();
             if (mode === 'login') {
-              const frontal = Math.abs(pose.yaw) <= 22 && Math.abs(pose.pitch) <= 22;
+              const frontal = Math.abs(pose.yaw) <= 25 && Math.abs(pose.pitch) <= 25;
               if (!frontal) {
-                setStage('aligning');
+                updateStage('aligning');
                 setStatusText('Face the camera directly');
-                setProgressPct(25);
+                setProgressPct(30);
               } else {
-                setStage('capturing');
-                if (tNow - lastCaptureTsRef.current >= 150) {
+                updateStage('capturing');
+                const needDelay = burstFramesRef.current.length === 0 ? 0 : 85;
+                if (tNow - lastCaptureTsRef.current >= needDelay) {
                   const frame = grabFrameDataUrl();
                   if (frame) {
                     lastCaptureTsRef.current = tNow;
                     burstFramesRef.current.push(frame);
                     const count = burstFramesRef.current.length;
-                    setProgressPct(Math.min(85, 25 + count * 20));
-                    setStatusText(
-                      count < 3 ? 'Scanning Face ID · Keep steady…' : 'Completing liveness & ArcFace check…'
-                    );
-                    if (count >= 3) {
+                    setProgressPct(count === 1 ? 58 : 88);
+                    setStatusText(count < 2 ? 'Face locked — scanning…' : 'Completing Face ID check…');
+                    if (count >= 2) {
                       submitCapturedBurst([...burstFramesRef.current]);
                     }
                   }
                 }
               }
             } else {
-              // Multi-angle automatic enrollment
-              const step = ENROLL_STEPS[enrollStepIdx] || ENROLL_STEPS[0];
+              // Fast 4-angle automatic enrollment
+              const idx = enrollStepIdxRef.current;
+              const step = ENROLL_STEPS[idx] || ENROLL_STEPS[0];
               const elapsed = tNow - stepStartTsRef.current;
-              const angleMatched = step.check(pose) || elapsed > 2400;
-              setStage('capturing');
-              setStatusText(`Step ${enrollStepIdx + 1}/4: ${step.label}`);
-              if (angleMatched && tNow - lastCaptureTsRef.current >= 450) {
+              const angleMatched = step.check(pose) || elapsed > 850;
+              updateStage('capturing');
+              setStatusText(`Step ${idx + 1}/4: ${step.label}`);
+              if (angleMatched && tNow - lastCaptureTsRef.current >= 180) {
                 const frame = grabFrameDataUrl();
                 if (frame) {
                   lastCaptureTsRef.current = tNow;
                   enrollSamplesRef.current.push(frame);
-                  const nextIdx = enrollStepIdx + 1;
+                  const nextIdx = idx + 1;
                   setProgressPct(Math.min(88, Math.round((nextIdx / ENROLL_STEPS.length) * 85)));
                   if (nextIdx >= ENROLL_STEPS.length) {
                     submitCapturedBurst([...enrollSamplesRef.current]);
                   } else {
+                    enrollStepIdxRef.current = nextIdx;
                     setEnrollStepIdx(nextIdx);
                     stepStartTsRef.current = tNow;
                   }
@@ -401,17 +459,7 @@ export default function FaceCamera({
       alive = false;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
     };
-  }, [
-    busy,
-    camReady,
-    consentChecked,
-    enrollStepIdx,
-    grabFrameDataUrl,
-    mode,
-    stage,
-    submitCapturedBurst,
-    usingFallbackDetector,
-  ]);
+  }, [camReady, grabFrameDataUrl, mode, submitCapturedBurst, updateStage, usingFallbackDetector]);
 
   // Fallback OpenCV polling if browser MediaPipe WASM cannot load
   useEffect(() => {
