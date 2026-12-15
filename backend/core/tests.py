@@ -220,20 +220,36 @@ class NexusPlatformTests(TestCase):
             self.assertEqual(det.status_code, 200)
             self.assertTrue(det.json()['detected'])
 
-        # 5. Logout & hands-free multi-frame login with single-use challenge
+        # 5. Logout & hands-free multi-frame login with single-use challenge + cached matrix + perf telemetry
+        from services.face_engine.face import get_cached_face_candidates, invalidate_face_template_cache
+        from apps.analytics.models import UserActivityEvent
+        invalidate_face_template_cache()
+        _, _, hit1, _ = get_cached_face_candidates('insightface')
+        self.assertFalse(hit1)
         out = c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
         csrf = out.json()['csrf']
         chal = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
         with patch('services.face_engine.face.analyze_face_frame', return_value=mock_analysis):
             face_ok = c.post(
                 '/api/auth/face/login/',
-                {'frames': frames, 'challenge': chal, 'client_liveness': {'blink_detected': True}},
+                {
+                    'frames': frames,
+                    'challenge': chal,
+                    'client_liveness': {'blink_detected': True},
+                    'perf': {'camera_init_ms': 140.0, 'face_detect_ms': 22.5, 'frame_prep_ms': 3.1},
+                },
                 format='json',
                 HTTP_X_CSRFTOKEN=csrf,
             )
             self.assertEqual(face_ok.status_code, 200)
             self.assertGreaterEqual(face_ok.json()['similarity'], 0.95)
             csrf = face_ok.json()['csrf']
+
+        ev = UserActivityEvent.objects.filter(action='auth.face_login').order_by('-id').first()
+        self.assertIsNotNone(ev)
+        perf_logged = (ev.metadata or {}).get('perf', {})
+        self.assertTrue(perf_logged.get('cache_hit'))
+        self.assertEqual(perf_logged.get('face_detect_ms'), 22.5)
 
         # 6. Challenge replay rejected
         c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)

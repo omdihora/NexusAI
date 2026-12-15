@@ -42,7 +42,7 @@ from apps.analytics.totp import (
 )
 from apps.knowledge_base.models import KnowledgeDocument
 from core.models import Conversation, ConversationAttachment, Message
-from services.face_engine.face import get_configured_engine
+from services.face_engine.face import get_configured_engine, invalidate_face_template_cache
 
 ADMIN_SESSION_TTL_SECONDS = 4 * 60 * 60
 ONLINE_WINDOW_MINUTES = 5
@@ -620,6 +620,7 @@ def admin_user_detail(r, user_id: int):
         )
         Session.objects.filter(session_key__in=UserSessionMeta.objects.filter(user=target).values_list('session_key', flat=True)).delete()
         target.delete()
+        invalidate_face_template_cache()
         return Response(status=204)
 
     if r.method == 'PATCH':
@@ -668,6 +669,8 @@ def admin_user_detail(r, user_id: int):
         with transaction.atomic():
             prof.save()
             target.save(update_fields=['is_active', 'is_staff', 'is_superuser'])
+
+        invalidate_face_template_cache()
 
         append_admin_audit(
             request=r,
@@ -869,8 +872,35 @@ def admin_security_logs(r):
         'passkeys_active': PasskeyCredential.objects.filter(is_active=True).count(),
     }
 
+    perf_events = UserActivityEvent.objects.filter(
+        action__in=['auth.face_login', 'auth.face_login_failed'],
+        created_at__gte=timezone.now() - timedelta(days=7),
+    ).order_by('-id')[:100]
+    perf_rows = [
+        (ev.metadata or {}).get('perf')
+        for ev in perf_events
+        if isinstance((ev.metadata or {}).get('perf'), dict)
+    ]
+    def _avg_metric(key):
+        vals = [float(p[key]) for p in perf_rows if p.get(key) is not None and float(p[key]) > 0]
+        return round(sum(vals) / len(vals), 1) if vals else 0.0
+
+    cache_checks = [p.get('cache_hit') for p in perf_rows if 'cache_hit' in p]
+    face_perf = {
+        'sample_count': len(perf_rows),
+        'avg_camera_init_ms': _avg_metric('camera_init_ms'),
+        'avg_face_detect_ms': _avg_metric('face_detect_ms'),
+        'avg_frame_prep_ms': _avg_metric('frame_prep_ms'),
+        'avg_preprocess_ms': _avg_metric('preprocess_ms'),
+        'avg_inference_ms': _avg_metric('inference_ms'),
+        'avg_db_query_ms': _avg_metric('db_query_ms'),
+        'avg_total_server_ms': _avg_metric('total_server_ms'),
+        'cache_hit_rate_pct': round((sum(1 for x in cache_checks if x) / len(cache_checks)) * 100.0, 1) if cache_checks else 0.0,
+    }
+
     return Response({
         'face_summary': face_summary,
+        'face_performance': face_perf,
         'suspicious_sources': suspicious_ips,
         'results': [
             {

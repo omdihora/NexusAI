@@ -764,6 +764,35 @@ export default function AdminPortal() {
                 ))}
               </div>
 
+              {securityData.face_performance && (
+                <div className="p-4 rounded-2xl nexus-card border border-[var(--border-color)] space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <h2 className="text-sm font-semibold flex items-center gap-2">
+                      <Cpu className="w-4 h-4 text-violet-400" /> Face ID Pipeline Performance Telemetry ({securityData.face_performance.sample_count} measured scan(s))
+                    </h2>
+                    <span className="text-[11px] text-cyan-300 font-mono">
+                      Template Cache Hit Rate: {securityData.face_performance.cache_hit_rate_pct}%
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
+                    {[
+                      ['Camera Init', `${securityData.face_performance.avg_camera_init_ms} ms`],
+                      ['MediaPipe Detect', `${securityData.face_performance.avg_face_detect_ms} ms`],
+                      ['ROI Crop & Prep', `${securityData.face_performance.avg_frame_prep_ms} ms`],
+                      ['OpenCV Prep', `${securityData.face_performance.avg_preprocess_ms} ms`],
+                      ['Model Inference', `${securityData.face_performance.avg_inference_ms} ms`],
+                      ['DB Lookup / Update', `${securityData.face_performance.avg_db_query_ms} ms`],
+                      ['Total Server Auth', `${securityData.face_performance.avg_total_server_ms} ms`],
+                    ].map(([k, v]) => (
+                      <div key={k} className="p-2.5 rounded-xl nexus-surface border">
+                        <div className="text-[10px] nexus-muted">{k}</div>
+                        <div className="text-sm font-bold font-mono mt-0.5">{v}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {securityData.suspicious_sources.length > 0 && (
                 <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2">
                   <h3 className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">

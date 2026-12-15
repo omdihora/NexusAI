@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -54,6 +54,8 @@ export default function AuthPage() {
   const [acceptTerms, setAcceptTerms] = useState(true);
   const [resetCode, setResetCode] = useState('');
   const [busy, setBusy] = useState(false);
+  const faceReqLockRef = useRef(false);
+  const faceAbortRef = useRef(null);
   const [bioSupported] = useState(() => supportsWebAuthn());
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -172,6 +174,12 @@ export default function AuthPage() {
   };
 
   const handleCameraLogin = async (payload) => {
+    if (faceReqLockRef.current) return false;
+    faceReqLockRef.current = true;
+    if (faceAbortRef.current) faceAbortRef.current.abort();
+    const controller = new AbortController();
+    faceAbortRef.current = controller;
+
     setBusy(true);
     setError('');
     try {
@@ -184,8 +192,9 @@ export default function AuthPage() {
               image: payload.image,
               challenge: payload.challenge,
               client_liveness: payload.client_liveness,
+              perf: payload.perf,
             };
-      const { data } = await rootHttp.post('/api/auth/face/login/', body);
+      const { data } = await rootHttp.post('/api/auth/face/login/', body, { signal: controller.signal });
       if (data?.csrf) setCsrfToken(data.csrf);
       setFaceVerified(true);
       sessionStorage.removeItem('nexus_just_logged_out');
@@ -198,9 +207,12 @@ export default function AuthPage() {
       }, 150);
       return true;
     } catch (err) {
-      setError(typeof err?.message === 'string' && err.message ? err.message : 'Face verification failed.');
+      if (err?.name !== 'CanceledError') {
+        setError(typeof err?.message === 'string' && err.message ? err.message : 'Face verification failed.');
+      }
       return false;
     } finally {
+      faceReqLockRef.current = false;
       setBusy(false);
     }
   };

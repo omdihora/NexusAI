@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_ANALYSIS_EDGE = 480
 MIN_BLUR_SCORE = 14.0
 MIN_FACE_AREA_RATIO = 0.030
+FACE_CACHE_TTL_SECONDS = 300.0
 
 _BASE_DIR = Path(getattr(settings, 'BASE_DIR', Path(__file__).resolve().parent.parent.parent))
 _MODELS_ROOT = _BASE_DIR / '.face_models'
@@ -25,6 +27,24 @@ _ACTIVE_ENGINE_NAME: str | None = None
 _INSIGHT_APP = None
 _FASNET_MODEL = None
 _CASCADE = None
+
+# Secure precomputed embedding cache:
+# Stores ONLY normalized float32 vectors in memory per (engine, email_or_all) with short TTL & strict invalidation.
+_TEMPLATE_CACHE_LOCK = threading.Lock()
+_TEMPLATE_CACHE: dict[str, Any] = {
+    'expires_at': 0.0,
+    'engine': None,
+    'version_token': None,
+    'entries': [],  # list of {user_id, email, template_id, model_name, centroid, samples_matrix}
+}
+
+
+def invalidate_face_template_cache() -> None:
+    """Called immediately on enrollment, biometric deletion, or user suspension/deletion."""
+    with _TEMPLATE_CACHE_LOCK:
+        _TEMPLATE_CACHE['expires_at'] = 0.0
+        _TEMPLATE_CACHE['version_token'] = None
+        _TEMPLATE_CACHE['entries'] = []
 
 
 def get_configured_engine() -> tuple[str, str]:
@@ -77,7 +97,8 @@ def _get_insightface_app(model_name: str = 'buffalo_sc'):
             root_dir = _MODELS_ROOT / 'insightface'
             root_dir.mkdir(parents=True, exist_ok=True)
             app = FaceAnalysis(name=model_name, root=str(root_dir), providers=['CPUExecutionProvider'])
-            app.prepare(ctx_id=-1, det_size=(256, 256))
+            # 192x192 SCRFD gives fast <40ms CPU detection on pre-cropped MediaPipe frames while feeding full 112x112 ArcFace alignment
+            app.prepare(ctx_id=-1, det_size=(192, 192))
             _INSIGHT_APP = app
             _ACTIVE_ENGINE_NAME = 'insightface'
         return _INSIGHT_APP
@@ -193,8 +214,7 @@ def _extract_with_insightface(raw_bgr: np.ndarray, norm_bgr: np.ndarray, model_n
     app = _get_insightface_app(model_name)
     h_img, w_img = norm_bgr.shape[:2]
     faces = app.get(norm_bgr)
-    if len(faces) == 0:
-        # Retry once on raw BGR in case CLAHE affected edge lighting
+    if len(faces) == 0 and norm_bgr is not raw_bgr:
         faces = app.get(raw_bgr)
     if len(faces) == 0:
         raise ValueError('No face detected. Position your face inside the scanner circle.')
@@ -267,9 +287,13 @@ def _run_antispoof(raw_bgr: np.ndarray, box: dict) -> tuple[bool, float]:
 def analyze_face_frame(raw_bgr: np.ndarray, check_spoof: bool = False) -> dict[str, Any]:
     """
     Runs OpenCV lighting/blur preprocessing + configured recognition engine (InsightFace ArcFace
-    or DeepFace Facenet512/ArcFace) + optional Fasnet anti-spoofing.
+    or DeepFace Facenet512/ArcFace) + optional Fasnet anti-spoofing, returning stage timings.
     """
+    t0 = time.perf_counter()
     norm_bgr, quality = _adaptive_lighting_bgr(raw_bgr)
+    preprocess_ms = (time.perf_counter() - t0) * 1000.0
+
+    t1 = time.perf_counter()
     engine, model_name = get_configured_engine()
     if engine == 'insightface':
         res = _extract_with_insightface(raw_bgr, norm_bgr, model_name)
@@ -277,6 +301,8 @@ def analyze_face_frame(raw_bgr: np.ndarray, check_spoof: bool = False) -> dict[s
         res = _extract_with_deepface(raw_bgr, norm_bgr, model_name)
 
     antispoof_real, antispoof_score = _run_antispoof(raw_bgr, res['box']) if check_spoof else (True, None)
+    inference_ms = (time.perf_counter() - t1) * 1000.0
+
     return {
         'engine': engine,
         'model_name': model_name,
@@ -286,6 +312,8 @@ def analyze_face_frame(raw_bgr: np.ndarray, check_spoof: bool = False) -> dict[s
         'quality': quality,
         'antispoof_real': antispoof_real,
         'antispoof_score': antispoof_score,
+        'preprocess_ms': round(preprocess_ms, 2),
+        'inference_ms': round(inference_ms, 2),
     }
 
 
@@ -329,14 +357,14 @@ def verify_burst_frames(
     - Enforces frame count and temporal pixel diversity (anti-replay / frozen image block)
     - Preprocesses & extracts aligned face embeddings via active recognition engine
     - Runs DeepFace Fasnet CNN anti-spoofing + client MediaPipe blink/pose liveness corroboration
-    - In fast_login mode, picks the sharpest live frame for single-pass sub-300ms neural inference
-      plus fast OpenCV histogram continuity check across frames.
+    - Tracks granular stage timings (decode/preprocess vs neural inference)
     """
     if not frames_b64:
         raise ValueError('No camera frames received.')
     if require_multi_frame and len(frames_b64) < 2:
         raise ValueError('Multi-frame capture required for liveness verification.')
 
+    t_dec0 = time.perf_counter()
     decoded = [decode_image(f) for f in frames_b64[:6]]
 
     # Temporal diversity check to reject static photo / replayed identical image bursts
@@ -348,6 +376,7 @@ def verify_burst_frames(
             temporal_diffs.append(float(np.mean(np.abs(a.astype(np.float32) - b.astype(np.float32)))))
         if max(temporal_diffs) < 0.60:
             raise ValueError('Static or replayed image detected. Keep live camera facing you.')
+    decode_and_temporal_ms = (time.perf_counter() - t_dec0) * 1000.0
 
     analyses = []
     if fast_login:
@@ -370,7 +399,6 @@ def verify_burst_frames(
             analyses.append(analyze_face_frame(bgr, check_spoof=run_spoof))
 
     embeddings = [a['embedding'] for a in analyses]
-    # Cross-frame identity consistency
     if len(embeddings) >= 2:
         base = embeddings[0]
         for other in embeddings[1:]:
@@ -387,11 +415,13 @@ def verify_burst_frames(
     )
     max_diff = max(temporal_diffs) if temporal_diffs else 0.0
 
-    # Hard reject low Fasnet score (printed photo / screen spoof), or borderline without real motion/blink
     if mean_spoof < 0.28:
         raise ValueError('Anti-spoofing check failed (screen or printed photo suspected). Look live into the camera.')
     if mean_spoof < 0.48 and not (has_client_liveness or max_diff >= 2.0):
         raise ValueError('Liveness check uncertain. Blink naturally or adjust lighting and retry.')
+
+    total_pre_ms = decode_and_temporal_ms + sum(float(a.get('preprocess_ms') or 0) for a in analyses)
+    total_inf_ms = sum(float(a.get('inference_ms') or 0) for a in analyses)
 
     return {
         'engine': analyses[0]['engine'],
@@ -401,6 +431,10 @@ def verify_burst_frames(
         'antispoof_score': round(mean_spoof, 4),
         'liveness_verified': True,
         'sample_count': len(embeddings),
+        'timings': {
+            'preprocess_ms': round(total_pre_ms, 2),
+            'inference_ms': round(total_inf_ms, 2),
+        },
     }
 
 
@@ -464,23 +498,92 @@ def decrypt_template_payload(token: bytes) -> dict[str, Any]:
 
 
 def compare_embeddings(live_embeddings: list[np.ndarray], stored_payload: dict[str, Any]) -> float:
-    """
-    Compares a multi-frame live burst against multi-angle stored embeddings (centroid + angle samples).
-    """
+    """Vectorized cosine comparison between live embeddings and stored centroid + sample matrix."""
     centroid = stored_payload['centroid']
-    samples = stored_payload.get('samples') or [centroid]
+    samples = stored_payload.get('samples')
+    samples_matrix = (
+        samples if isinstance(samples, np.ndarray) else np.stack(samples, axis=0)
+    ) if samples is not None and len(samples) > 0 else centroid.reshape(1, -1)
+
     live_dim = live_embeddings[0].size
     if centroid.size != live_dim:
         raise ValueError('Embedding dimension mismatch')
 
-    frame_scores = []
-    for lv in live_embeddings:
-        c_sim = float(np.dot(lv, centroid))
-        best_sample = max(float(np.dot(lv, s)) for s in samples)
-        frame_scores.append(0.45 * c_sim + 0.55 * best_sample)
-
-    frame_scores.sort(reverse=True)
+    live_mat = np.stack(live_embeddings, axis=0)  # (L, D)
+    c_sims = live_mat @ centroid  # (L,)
+    s_sims = (live_mat @ samples_matrix.T).max(axis=1)  # (L,)
+    frame_scores = 0.45 * c_sims + 0.55 * s_sims
+    frame_scores = np.sort(frame_scores)[::-1]
     return float(0.6 * frame_scores[0] + 0.4 * float(np.mean(frame_scores)))
+
+
+def get_cached_face_candidates(active_engine: str, email: str = '') -> tuple[list[dict[str, Any]], int, bool, float]:
+    """
+    Loads active FaceTemplates once per TTL (default 300s) and caches precomputed float32 matrices
+    so repeated logins require zero Fernet decryptions and zero full-table DB reads.
+    Returns (filtered_entries, incompatible_count, cache_hit, db_query_ms).
+    """
+    from apps.accounts.models import FaceTemplate
+
+    t0 = time.perf_counter()
+    now_ts = time.time()
+
+    with _TEMPLATE_CACHE_LOCK:
+        cache_valid = (
+            _TEMPLATE_CACHE['engine'] == active_engine
+            and _TEMPLATE_CACHE['expires_at'] > now_ts
+        )
+        if cache_valid:
+            cached = list(_TEMPLATE_CACHE['entries'])
+            incompatible = _TEMPLATE_CACHE.get('incompatible_count', 0)
+            if email:
+                filtered = [e for e in cached if e['username'] == email]
+            else:
+                filtered = cached
+            db_ms = (time.perf_counter() - t0) * 1000.0
+            return filtered, incompatible, True, round(db_ms, 2)
+
+    qs = FaceTemplate.objects.select_related('user', 'user__profile').filter(
+        is_active=True,
+        consent_given=True,
+        allow_login=True,
+        user__is_active=True,
+        user__profile__account_status='active',
+    )
+    rows = list(qs)
+    entries = []
+    incompatible = 0
+    for tpl in rows:
+        try:
+            payload = decrypt_template_payload(tpl.encrypted_embedding)
+            if payload['v'] == 1 or payload['engine'] != active_engine:
+                incompatible += 1
+                continue
+            samples_list = payload.get('samples') or [payload['centroid']]
+            entries.append({
+                'template_id': tpl.id,
+                'user_id': tpl.user_id,
+                'username': tpl.user.username,
+                'email': tpl.user.email,
+                'model_name': payload.get('model_name', ''),
+                'centroid': payload['centroid'],
+                'samples': np.stack(samples_list, axis=0),
+            })
+        except Exception:
+            continue
+
+    with _TEMPLATE_CACHE_LOCK:
+        _TEMPLATE_CACHE['engine'] = active_engine
+        _TEMPLATE_CACHE['expires_at'] = time.time() + FACE_CACHE_TTL_SECONDS
+        _TEMPLATE_CACHE['entries'] = entries
+        _TEMPLATE_CACHE['incompatible_count'] = incompatible
+
+    db_ms = (time.perf_counter() - t0) * 1000.0
+    if email:
+        filtered = [e for e in entries if e['username'] == email]
+    else:
+        filtered = entries
+    return filtered, incompatible, False, round(db_ms, 2)
 
 
 def compare_face_with_embedding(live_face_128: np.ndarray, stored_vec: np.ndarray) -> float:

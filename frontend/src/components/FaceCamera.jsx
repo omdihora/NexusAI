@@ -122,6 +122,8 @@ export default function FaceCamera({
     stageRef.current = next;
     setStage(next);
   }, []);
+  const perfRef = useRef({ cameraInitMs: 0, detectSumMs: 0, detectCount: 0, lastPrepMs: 0 });
+  const coldStartTimerRef = useRef(null);
   const [statusText, setStatusText] = useState('Starting Face ID…');
   const [progressPct, setProgressPct] = useState(0);
   const [enrollStepIdx, setEnrollStepIdx] = useState(0);
@@ -129,6 +131,10 @@ export default function FaceCamera({
   const [usingFallbackDetector, setUsingFallbackDetector] = useState(false);
 
   const stopCamera = useCallback(() => {
+    if (coldStartTimerRef.current) {
+      clearTimeout(coldStartTimerRef.current);
+      coldStartTimerRef.current = null;
+    }
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -159,17 +165,40 @@ export default function FaceCamera({
     return p;
   }, [mode]);
 
-  const grabFrameDataUrl = useCallback(() => {
+  const grabFrameDataUrl = useCallback((bbox = null) => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas || video.videoWidth === 0) return null;
-    const targetW = Math.min(480, video.videoWidth);
-    const scale = targetW / video.videoWidth;
-    canvas.width = targetW;
-    canvas.height = Math.round(video.videoHeight * scale);
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.8);
+    const t0 = performance.now();
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+
+    if (bbox && bbox.maxX > bbox.minX && bbox.maxY > bbox.minY) {
+      // Crop detected face with +55% context margin so liveness/anti-spoofing sees boundary & natural lighting
+      const bw = (bbox.maxX - bbox.minX) * vw;
+      const bh = (bbox.maxY - bbox.minY) * vh;
+      const cx = ((bbox.minX + bbox.maxX) / 2) * vw;
+      const cy = ((bbox.minY + bbox.maxY) / 2) * vh;
+      const side = Math.min(Math.max(bw, bh) * 1.9, Math.max(vw, vh));
+      const sx = Math.max(0, Math.round(cx - side / 2));
+      const sy = Math.max(0, Math.round(cy - side / 2));
+      const sw = Math.min(vw - sx, Math.round(side));
+      const sh = Math.min(vh - sy, Math.round(side));
+      canvas.width = 320;
+      canvas.height = Math.max(240, Math.round((sh / Math.max(1, sw)) * 320));
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    } else {
+      const targetW = Math.min(480, vw);
+      const scale = targetW / vw;
+      canvas.width = targetW;
+      canvas.height = Math.round(vh * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    }
+    const url = canvas.toDataURL('image/jpeg', 0.82);
+    perfRef.current.lastPrepMs = performance.now() - t0;
+    return url;
   }, []);
 
   const submitCapturedBurst = useCallback(
@@ -180,6 +209,13 @@ export default function FaceCamera({
       setProgressPct(92);
       setStatusText(mode === 'enroll' ? 'Saving Face ID profile…' : 'Verifying Face ID…');
 
+      if (coldStartTimerRef.current) clearTimeout(coldStartTimerRef.current);
+      coldStartTimerRef.current = setTimeout(() => {
+        if (submittingRef.current && stageRef.current === 'verifying') {
+          setStatusText('Waking backend server (Render cold start) — please hold…');
+        }
+      }, 3200);
+
       if (!challengeRef.current && challengePromiseRef.current) {
         try {
           await challengePromiseRef.current;
@@ -189,6 +225,8 @@ export default function FaceCamera({
       }
 
       const ls = livenessStatsRef.current;
+      const p = perfRef.current;
+      const avgDetectMs = p.detectCount > 0 ? p.detectSumMs / p.detectCount : 0;
       const payload = {
         frames,
         image: frames[0],
@@ -198,10 +236,19 @@ export default function FaceCamera({
           pose_delta: Math.round(Math.abs(ls.maxYaw - ls.minYaw) * 100) / 100,
           landmark_motion: Math.round(ls.landmarkMotion * 10000) / 10000,
         },
+        perf: {
+          camera_init_ms: Math.round(p.cameraInitMs * 10) / 10,
+          face_detect_ms: Math.round(avgDetectMs * 10) / 10,
+          frame_prep_ms: Math.round(p.lastPrepMs * 10) / 10,
+        },
       };
 
       try {
         const ok = await onCaptureRef.current(payload);
+        if (coldStartTimerRef.current) {
+          clearTimeout(coldStartTimerRef.current);
+          coldStartTimerRef.current = null;
+        }
         if (ok) {
           updateStage('verified');
           setProgressPct(100);
@@ -210,10 +257,12 @@ export default function FaceCamera({
           return;
         }
       } catch {
-        // parent sets externalError
+        if (coldStartTimerRef.current) {
+          clearTimeout(coldStartTimerRef.current);
+          coldStartTimerRef.current = null;
+        }
       }
 
-      // Refresh single-use challenge cleanly before retry cooldown expires
       challengeRef.current = '';
       burstFramesRef.current = [];
       enrollSamplesRef.current = [];
@@ -249,6 +298,7 @@ export default function FaceCamera({
     enrollSamplesRef.current = [];
     enrollStepIdxRef.current = 0;
     setEnrollStepIdx(0);
+    perfRef.current = { cameraInitMs: 0, detectSumMs: 0, detectCount: 0, lastPrepMs: 0 };
     livenessStatsRef.current = { blinkDetected: false, minYaw: 0, maxYaw: 0, lastNose: null, landmarkMotion: 0 };
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -256,7 +306,7 @@ export default function FaceCamera({
       return;
     }
 
-    // Start challenge request, webcam stream, and MediaPipe WASM/model loading IN PARALLEL
+    const tCam0 = performance.now();
     fetchChallenge();
     const landmarkerFuture = landmarkerRef.current
       ? Promise.resolve(landmarkerRef.current)
@@ -264,7 +314,7 @@ export default function FaceCamera({
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 30 } },
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15, max: 30 } },
         audio: false,
       });
       streamRef.current = stream;
@@ -274,6 +324,7 @@ export default function FaceCamera({
       }
 
       const lm = await landmarkerFuture;
+      perfRef.current.cameraInitMs = performance.now() - tCam0;
       if (lm) {
         landmarkerRef.current = lm;
         setUsingFallbackDetector(false);
@@ -313,11 +364,12 @@ export default function FaceCamera({
     }
   }, [successState, stopCamera, updateStage]);
 
-  // Real-time MediaPipe 30-60 FPS loop using refs so UI state updates never restart RAF
+  // Throttled ~12 FPS MediaPipe detector loop (targeting <50ms detection, zero 60FPS CPU churn)
   useEffect(() => {
     if (!camReady || usingFallbackDetector) return;
     let alive = true;
     let lastVideoTime = -1;
+    let lastDetectTs = 0;
 
     const tick = () => {
       if (!alive) return;
@@ -327,14 +379,21 @@ export default function FaceCamera({
       }
       const video = videoRef.current;
       const lm = landmarkerRef.current;
-      if (video && lm && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+      const nowMs = performance.now();
+      if (video && lm && video.readyState >= 2 && video.currentTime !== lastVideoTime && (nowMs - lastDetectTs) >= 75) {
         lastVideoTime = video.currentTime;
-        const now = performance.now();
+        lastDetectTs = nowMs;
         let res;
+        const tDet0 = performance.now();
         try {
-          res = lm.detectForVideo(video, now);
+          res = lm.detectForVideo(video, nowMs);
         } catch {
           res = null;
+        }
+        const detDur = performance.now() - tDet0;
+        if (perfRef.current.detectCount < 60) {
+          perfRef.current.detectSumMs += detDur;
+          perfRef.current.detectCount += 1;
         }
 
         const faces = res?.faceLandmarks || [];
@@ -366,6 +425,7 @@ export default function FaceCamera({
           const cx = ((minX + maxX) / 2) * 100;
           const cy = ((minY + maxY) / 2) * 100;
           const widthRatio = maxX - minX;
+          const bbox = { minX, maxX, minY, maxY };
 
           const matrix = res?.facialTransformationMatrixes?.[0]?.data;
           const pose = extractPoseFromMatrix(matrix);
@@ -410,7 +470,7 @@ export default function FaceCamera({
                 updateStage('capturing');
                 const needDelay = burstFramesRef.current.length === 0 ? 0 : 85;
                 if (tNow - lastCaptureTsRef.current >= needDelay) {
-                  const frame = grabFrameDataUrl();
+                  const frame = grabFrameDataUrl(bbox);
                   if (frame) {
                     lastCaptureTsRef.current = tNow;
                     burstFramesRef.current.push(frame);
@@ -432,7 +492,7 @@ export default function FaceCamera({
               updateStage('capturing');
               setStatusText(`Step ${idx + 1}/4: ${step.label}`);
               if (angleMatched && tNow - lastCaptureTsRef.current >= 180) {
-                const frame = grabFrameDataUrl();
+                const frame = grabFrameDataUrl(bbox);
                 if (frame) {
                   lastCaptureTsRef.current = tNow;
                   enrollSamplesRef.current.push(frame);

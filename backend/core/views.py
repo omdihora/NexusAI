@@ -69,8 +69,10 @@ from services.face_engine.face import (
     encrypt_embedding,
     encrypt_template_payload,
     extract_embedding,
+    get_cached_face_candidates,
     get_configured_engine,
     get_threshold_for_engine,
+    invalidate_face_template_cache,
     verify_burst_frames,
     warm_active_engine,
 )
@@ -1657,6 +1659,7 @@ def face_status(r):
             return error('Recent authentication required. Confirm your password first.', 403)
         if tpl:
             tpl.delete()
+            invalidate_face_template_cache()
             _audit(r, 'auth.face_delete')
         return Response(status=204)
     if not tpl:
@@ -1728,6 +1731,7 @@ def face_enroll(r):
             'is_active': True,
         },
     )
+    invalidate_face_template_cache()
     _audit(
         r,
         'auth.face_enroll',
@@ -1754,6 +1758,9 @@ def face_enroll(r):
 @permission_classes([AllowAny])
 @throttle_classes([AuthRateThrottle])
 def face_login(r):
+    import time as _t
+    t_req0 = _t.perf_counter()
+
     if not PlatformSettings.get_solo().feature_face_auth:
         return error('Facial authentication is currently disabled by an administrator.', 403)
     ok_chal, chal_err = _consume_face_challenge(r, 'login', require_when_present=True)
@@ -1761,6 +1768,18 @@ def face_login(r):
         return error(chal_err, 400)
 
     email = str(r.data.get('email', '')).strip().lower()
+    client_perf = r.data.get('perf') if isinstance(r.data.get('perf'), dict) else {}
+    def _clean_ms(val):
+        try:
+            return round(max(0.0, min(60000.0, float(val))), 1)
+        except (TypeError, ValueError):
+            return 0.0
+    perf_meta = {
+        'camera_init_ms': _clean_ms(client_perf.get('camera_init_ms')),
+        'face_detect_ms': _clean_ms(client_perf.get('face_detect_ms')),
+        'frame_prep_ms': _clean_ms(client_perf.get('frame_prep_ms')),
+    }
+
     raw_frames = r.data.get('frames')
     if isinstance(raw_frames, list) and raw_frames:
         frames_list = [str(x) for x in raw_frames]
@@ -1786,23 +1805,24 @@ def face_login(r):
             feature='face_auth',
             status='warning',
             status_code=400,
-            metadata={'reason': msg[:140], 'email_attempted': email[:150]},
+            metadata={'reason': msg[:140], 'email_attempted': email[:150], 'perf': perf_meta},
         )
         return error(msg, 400)
     except Exception:
         return error('Facial recognition engine unavailable right now.', 503)
 
-    qs = FaceTemplate.objects.select_related('user', 'user__profile').filter(
-        is_active=True,
-        consent_given=True,
-        allow_login=True,
-        user__is_active=True,
-        user__profile__account_status='active',
-    )
-    if email:
-        qs = qs.filter(user__username=email)
-    candidates = list(qs)
-    if not candidates:
+    active_eng = res['engine']
+    active_model = res['model_name']
+    threshold = get_threshold_for_engine(active_eng, active_model)
+    timings = res.get('timings', {})
+    perf_meta['preprocess_ms'] = timings.get('preprocess_ms', 0.0)
+    perf_meta['inference_ms'] = timings.get('inference_ms', 0.0)
+
+    candidates, incompatible, cache_hit, db_query_ms = get_cached_face_candidates(active_eng, email=email)
+    perf_meta['db_query_ms'] = db_query_ms
+    perf_meta['cache_hit'] = cache_hit
+
+    if not candidates and incompatible == 0:
         record_activity_event(
             request=r,
             category='auth',
@@ -1810,29 +1830,22 @@ def face_login(r):
             feature='face_auth',
             status='warning',
             status_code=401,
-            metadata={'reason': 'no_active_template', 'email_attempted': email[:150]},
+            metadata={'reason': 'no_active_template', 'email_attempted': email[:150], 'perf': perf_meta},
         )
         return error('No enrolled face template found. Create an account and enroll your face first.', 401)
 
-    active_eng = res['engine']
-    active_model = res['model_name']
-    threshold = get_threshold_for_engine(active_eng, active_model)
+    if not candidates and incompatible > 0:
+        return error('Your enrolled face template uses an older or different engine format. Sign in with password or passkey once and re-enroll in Settings -> Security.', 401)
 
+    t_cmp0 = _t.perf_counter()
     scored = []
-    incompatible = 0
-    for tpl in candidates:
+    for cand in candidates:
         try:
-            payload = decrypt_template_payload(tpl.encrypted_embedding)
-            if payload['v'] == 1 or payload['engine'] != active_eng:
-                incompatible += 1
-                continue
-            sim = compare_embeddings(res['embeddings'], payload)
-            scored.append((sim, tpl))
+            sim = compare_embeddings(res['embeddings'], cand)
+            scored.append((sim, cand))
         except Exception:
             continue
-
-    if not scored and incompatible > 0:
-        return error('Your enrolled face template uses an older or different engine format. Sign in with password or passkey once and re-enroll in Settings -> Security.', 401)
+    perf_meta['compare_ms'] = round((_t.perf_counter() - t_cmp0) * 1000.0, 2)
 
     scored.sort(key=lambda item: item[0], reverse=True)
     if not scored or scored[0][0] < threshold:
@@ -1843,19 +1856,24 @@ def face_login(r):
             feature='face_auth',
             status='warning',
             status_code=401,
-            metadata={'reason': 'threshold_mismatch', 'engine': active_eng},
+            metadata={'reason': 'threshold_mismatch', 'engine': active_eng, 'perf': perf_meta},
         )
         return error('Face verification uncertain or did not match. Look directly at the camera in clear lighting.', 401)
     if not email and len(scored) > 1 and (scored[0][0] - scored[1][0]) < 0.08:
         return error('Multiple similar faces matched; enter your email address for targeted verification.', 401)
 
-    best_score, best_tpl = scored[0]
+    best_score, best_cand = scored[0]
+    t_db_upd0 = _t.perf_counter()
+    best_tpl = FaceTemplate.objects.select_related('user', 'user__profile').get(pk=best_cand['template_id'])
     best_tpl.last_verified_at = timezone.now()
     best_tpl.save(update_fields=['last_verified_at'])
 
     login(r, best_tpl.user, backend='django.contrib.auth.backends.ModelBackend')
     _mark_recent_auth(r)
     _track_session(r, best_tpl.user)
+    perf_meta['db_query_ms'] = round(perf_meta['db_query_ms'] + (_t.perf_counter() - t_db_upd0) * 1000.0, 2)
+    perf_meta['total_server_ms'] = round((_t.perf_counter() - t_req0) * 1000.0, 2)
+
     _audit(
         r,
         'auth.face_login',
@@ -1876,11 +1894,13 @@ def face_login(r):
         feature='face_auth',
         status='success',
         status_code=200,
+        duration_ms=int(perf_meta['total_server_ms']),
         metadata={
             'similarity': round(best_score, 4),
             'engine': active_eng,
             'model_name': active_model,
             'antispoof_score': res['antispoof_score'],
+            'perf': perf_meta,
         },
     )
     return Response({
