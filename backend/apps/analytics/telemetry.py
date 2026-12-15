@@ -130,14 +130,16 @@ def record_activity_event(
 ):
     """
     Records sanitized behavioral/security telemetry.
-    Respects UserProfile.analytics_consent for non-essential behavioral analytics,
-    while maintaining security/auth/admin audit events cleanly.
+    Respects UserProfile.analytics_consent for non-essential behavioral analytics
+    and UserProfile.search_analytics_consent for identifiable search queries.
     """
     u = user or (request.user if request and getattr(request, 'user', None) and request.user.is_authenticated else None)
     if u and category not in ESSENTIAL_CATEGORIES:
-        prof = UserProfile.objects.filter(user=u).only('analytics_consent').first()
+        prof = UserProfile.objects.filter(user=u).only('analytics_consent', 'search_analytics_consent').first()
         if prof and not prof.analytics_consent:
             return None
+        if category == 'search' and prof and not prof.search_analytics_consent:
+            metadata = {'scope': (metadata or {}).get('scope', feature), 'query_recorded': False, 'consent': False}
 
     ua = str(request.META.get('HTTP_USER_AGENT', '')) if request else ''
     browser, os_name, device_type = parse_user_agent(ua)
@@ -166,6 +168,31 @@ def record_activity_event(
         )
     except Exception:
         return None
+
+
+def record_search_query(*, request, user, scope: str, query_text: str):
+    q = str(query_text or '').strip()
+    if not q or not user or not user.is_authenticated:
+        return None
+    prof = UserProfile.objects.filter(user=user).only('analytics_consent', 'search_analytics_consent').first()
+    if prof and not prof.analytics_consent:
+        return None
+    consented = bool(prof and prof.search_analytics_consent)
+    meta = {
+        'scope': scope[:48],
+        'query_recorded': consented,
+        'query': q[:180] if consented else '[redacted: search consent disabled]',
+        'char_length': len(q),
+    }
+    return record_activity_event(
+        request=request,
+        user=user,
+        category='search',
+        action='search.query',
+        feature=scope[:64],
+        status='success',
+        metadata=meta,
+    )
 
 
 def append_admin_audit(

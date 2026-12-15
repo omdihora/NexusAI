@@ -50,6 +50,7 @@ from apps.analytics.telemetry import (
     is_admin_user,
     parse_user_agent,
     record_activity_event,
+    record_search_query,
 )
 from apps.notifications.models import Notification
 from services.ai_providers.providers import (
@@ -191,6 +192,8 @@ def profile_dict(u: User) -> dict:
         'account_status': p.account_status,
         'admin_2fa_enabled': p.admin_2fa_enabled,
         'analytics_consent': p.analytics_consent,
+        'search_analytics_consent': p.search_analytics_consent,
+        'shared_support_access': p.shared_support_access,
         'privacy_notice_version': ps.privacy_notice_version,
         'auth_provider': p.auth_provider,
         'passkey_count': u.passkeys.filter(is_active=True).count(),
@@ -585,8 +588,21 @@ def profile_view(r):
         p.analytics_consent = bool(r.data['analytics_consent'])
     elif isinstance(prefs, dict) and 'analytics_consent' in prefs:
         p.analytics_consent = bool(prefs['analytics_consent'])
+    for c_field in ('search_analytics_consent', 'shared_support_access'):
+        if c_field in r.data:
+            setattr(p, c_field, bool(r.data[c_field]))
+        elif isinstance(prefs, dict) and c_field in prefs:
+            setattr(p, c_field, bool(prefs[c_field]))
     p.save()
     _audit(r, 'account.profile_update')
+    record_activity_event(
+        request=r,
+        user=r.user,
+        category='account',
+        action='account.profile_update',
+        feature='settings',
+        status='success',
+    )
     return Response(profile_dict(r.user))
 
 
@@ -678,6 +694,7 @@ def _serialize_conv(c: Conversation) -> dict:
         'title': c.title,
         'is_pinned': c.is_pinned,
         'is_archived': c.is_archived,
+        'shared_with_admin': c.shared_with_admin,
         'agent_slug': c.agent_slug,
         'provider': c.provider,
         'model_id': c.model_id,
@@ -711,6 +728,7 @@ def conversations(r):
     qs = qs.filter(is_archived=archived)
     if q:
         qs = qs.filter(Q(title__icontains=q) | Q(messages__content__icontains=q)).distinct()
+        record_search_query(request=r, user=r.user, scope='conversations', query_text=q)
     qs = qs.order_by('-is_pinned', '-updated_at', '-id')
     return Response([_serialize_conv(c) for c in qs])
 
@@ -934,6 +952,17 @@ def chat(r, pk):
             c.is_pinned = bool(r.data['is_pinned'])
         if 'is_archived' in r.data:
             c.is_archived = bool(r.data['is_archived'])
+        if 'shared_with_admin' in r.data:
+            c.shared_with_admin = bool(r.data['shared_with_admin'])
+            record_activity_event(
+                request=r,
+                user=r.user,
+                category='privacy',
+                action='chat.share_with_admin',
+                feature='privacy',
+                status='success',
+                metadata={'conversation_id': c.id, 'shared_with_admin': c.shared_with_admin},
+            )
         c.save()
         return Response(_serialize_conv(c))
     if r.method == 'GET':
@@ -1321,6 +1350,23 @@ def conversation_attachments(r, pk):
                         image_bytes=va['image_bytes'],
                     )
                 created_atts.append(att)
+                record_activity_event(
+                    request=r,
+                    user=r.user,
+                    category='file',
+                    action='file.analyzed',
+                    feature='multimodal_files',
+                    status='success',
+                    status_code=201,
+                    metadata={
+                        'filename': att.filename,
+                        'ext': att.ext,
+                        'file_size': att.file_size,
+                        'kind': att.kind,
+                        'page_count': att.page_count,
+                        'is_scanned': att.is_scanned,
+                    },
+                )
         except ValueError as ve:
             return error(str(ve), 400)
         except Exception as exc:

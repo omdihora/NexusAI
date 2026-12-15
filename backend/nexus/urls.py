@@ -93,6 +93,7 @@ urlpatterns = [
     path('api/v1/notifications/read/', nv.notifications_mark_read),
     path('api/v1/analytics/me/', anv.my_usage),
     path('api/v1/analytics/track/', anv.track_client_event),
+    path('api/v1/analytics/track/batch/', anv.track_client_events_batch),
     path('api/v1/privacy/activity/', anv.clear_my_activity),
     path('api/v1/analytics/admin/', anv.admin_stats),
     # Dedicated RBAC Admin Portal APIs (strictly server-verified)
@@ -105,6 +106,7 @@ urlpatterns = [
     path('api/v1/admin/overview/', admv.admin_overview),
     path('api/v1/admin/users/', admv.admin_users_list),
     path('api/v1/admin/users/<int:user_id>/', admv.admin_user_detail),
+    path('api/v1/admin/users/<int:user_id>/shared-chats/<int:conv_id>/', admv.admin_user_shared_conversation),
     path('api/v1/admin/activity/', admv.admin_activity_feed),
     path('api/v1/admin/security/', admv.admin_security_logs),
     path('api/v1/admin/ai-analytics/', admv.admin_ai_analytics),

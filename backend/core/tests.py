@@ -678,11 +678,63 @@ class AdminRBACAndTelemetryTests(TestCase):
         self.assertEqual(susp.status_code, 200)
         self.assertEqual(reg_client.get('/api/v1/conversations/').status_code, 403)
 
-        # CSV & Excel exports succeed
-        self.assertEqual(adm_client.get('/api/v1/admin/export/?report=users&format=csv').status_code, 200)
-        xlsx_res = adm_client.get('/api/v1/admin/export/?report=audit&format=xlsx')
+        # CSV & Excel exports succeed (global + individual user report)
+        self.assertEqual(adm_client.get('/api/v1/admin/export/?report=users&file_format=csv').status_code, 200)
+        xlsx_res = adm_client.get('/api/v1/admin/export/?report=audit&file_format=xlsx')
         self.assertEqual(xlsx_res.status_code, 200)
         self.assertIn('spreadsheetml.sheet', xlsx_res['Content-Type'])
+        u_csv = adm_client.get(f'/api/v1/admin/export/?report=user_profile&user_id={reg_user.id}&file_format=csv')
+        self.assertEqual(u_csv.status_code, 200)
+        u_xlsx = adm_client.get(f'/api/v1/admin/export/?report=user_profile&user_id={reg_user.id}&file_format=xlsx')
+        self.assertEqual(u_xlsx.status_code, 200)
+
+        # Batched tracking, search query consent redaction vs opt-in, & explicit shared-chat review
+        reg_user.profile.account_status = 'active'
+        reg_user.is_active = True
+        reg_user.save(update_fields=['is_active'])
+        reg_user.profile.save(update_fields=['account_status'])
+        c2 = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        c2_csrf = c2.get('/api/v1/auth/bootstrap/').json()['csrf']
+        c2_login = c2.post('/api/v1/auth/login/', {'email': 'regular@example.com', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=c2_csrf)
+        self.assertEqual(c2_login.status_code, 200)
+        c2_csrf = c2_login.json()['csrf']
+
+        # Batched telemetry endpoint (re-enable analytics_consent first since step 3 turned it off)
+        c2.patch('/api/v1/auth/profile/', {'analytics_consent': True}, format='json', HTTP_X_CSRFTOKEN=c2_csrf)
+        batch_res = c2.post(
+            '/api/v1/analytics/track/batch/',
+            {'events': [{'category': 'navigation', 'action': 'page.view', 'path': '/app/prompts'}]},
+            format='json',
+            HTTP_X_CSRFTOKEN=c2_csrf,
+        )
+        self.assertEqual(batch_res.json()['recorded_count'], 1)
+
+        # Search query redaction by default, visible only after search_analytics_consent=True
+        c2.get('/api/v1/prompts/?q=secret-draft-query')
+        redacted_ev = UserActivityEvent.objects.filter(user=reg_user, category='search').order_by('-id').first()
+        self.assertFalse(redacted_ev.metadata['query_recorded'])
+        self.assertNotIn('secret-draft-query', str(redacted_ev.metadata))
+
+        c2.patch('/api/v1/auth/profile/', {'search_analytics_consent': True}, format='json', HTTP_X_CSRFTOKEN=c2_csrf)
+        c2.get('/api/v1/prompts/?q=permitted-search-term')
+        ok_ev = UserActivityEvent.objects.filter(user=reg_user, category='search').order_by('-id').first()
+        self.assertTrue(ok_ev.metadata['query_recorded'])
+        self.assertEqual(ok_ev.metadata['query'], 'permitted-search-term')
+
+        # Private chat stays 403 until user enables BOTH shared_support_access AND shared_with_admin
+        conv = c2.post('/api/v1/conversations/', {'title': 'Private chat'}, format='json', HTTP_X_CSRFTOKEN=c2_csrf).json()
+        self.assertEqual(adm_client.get(f'/api/v1/admin/users/{reg_user.id}/shared-chats/{conv["id"]}/').status_code, 403)
+        c2.patch('/api/v1/auth/profile/', {'shared_support_access': True}, format='json', HTTP_X_CSRFTOKEN=c2_csrf)
+        self.assertEqual(adm_client.get(f'/api/v1/admin/users/{reg_user.id}/shared-chats/{conv["id"]}/').status_code, 403)
+        c2.patch(f'/api/v1/conversations/{conv["id"]}/', {'shared_with_admin': True}, format='json', HTTP_X_CSRFTOKEN=c2_csrf)
+        shared_res = adm_client.get(f'/api/v1/admin/users/{reg_user.id}/shared-chats/{conv["id"]}/')
+        self.assertEqual(shared_res.status_code, 200)
+        self.assertTrue(AdminAuditLog.objects.filter(action='admin.view_shared_conversation', target_user_id=reg_user.id).exists())
+
+        # Individual 9-tab user profile payload contains all sections
+        u_prof = adm_client.get(f'/api/v1/admin/users/{reg_user.id}/').json()
+        for key in ('search_history', 'ai_activity', 'navigation_history', 'login_history', 'sessions', 'security_logs', 'usage_analytics', 'uploads', 'shared_conversations'):
+            self.assertIn(key, u_prof)
 
         # Tamper-resistant audit trail verifies hash chain & rejects update
         chain = verify_admin_audit_chain()

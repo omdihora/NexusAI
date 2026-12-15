@@ -23,6 +23,8 @@ class UserProfile(models.Model):
     daily_ai_request_limit = models.PositiveIntegerField(default=0)
     daily_token_limit = models.PositiveIntegerField(default=0)
     analytics_consent = models.BooleanField(default=True)
+    search_analytics_consent = models.BooleanField(default=False)
+    shared_support_access = models.BooleanField(default=False)
     admin_2fa_enabled = models.BooleanField(default=False)
     admin_2fa_secret_encrypted = models.BinaryField(null=True, blank=True)
     admin_last_verified_at = models.DateTimeField(null=True, blank=True)

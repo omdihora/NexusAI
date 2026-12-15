@@ -48,6 +48,8 @@ class UserActivityEvent(models.Model):
         ordering = ['-created_at', '-id']
         indexes = [
             models.Index(fields=['user', '-created_at']),
+            models.Index(fields=['user', 'category', '-created_at']),
+            models.Index(fields=['user', 'action', '-created_at']),
             models.Index(fields=['category', '-created_at']),
             models.Index(fields=['status', '-created_at']),
         ]

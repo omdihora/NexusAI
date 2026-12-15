@@ -510,10 +510,11 @@ def admin_overview(r):
 # --- User Management & Individual User Timeline ---
 
 
-def _serialize_admin_user_row(u: User, online_ids: set[int], last_ev_map: dict, token_map: dict, conv_map: dict, req_map: dict, upload_map: dict, face_set: set[int]):
+def _serialize_admin_user_row(u: User, online_ids: set[int], last_ev_map: dict, token_map: dict, conv_map: dict, req_map: dict, upload_map: dict, face_set: set[int], live_session_map: dict | None = None):
     prof = getattr(u, 'profile', None)
     last_ev = last_ev_map.get(u.id)
     is_online = u.id in online_ids
+    live_sess = (live_session_map or {}).get(u.id) or {}
     return {
         'id': u.id,
         'email': u.email,
@@ -525,6 +526,8 @@ def _serialize_admin_user_row(u: User, online_ids: set[int], last_ev_map: dict, 
         'account_status': prof.account_status if prof else 'active',
         'suspended_reason': prof.suspended_reason if prof else '',
         'analytics_consent': prof.analytics_consent if prof else True,
+        'search_analytics_consent': prof.search_analytics_consent if prof else False,
+        'shared_support_access': prof.shared_support_access if prof else False,
         'daily_ai_request_limit': prof.daily_ai_request_limit if prof else 0,
         'daily_token_limit': prof.daily_token_limit if prof else 0,
         'admin_2fa_enabled': prof.admin_2fa_enabled if prof else False,
@@ -532,6 +535,9 @@ def _serialize_admin_user_row(u: User, online_ids: set[int], last_ev_map: dict, 
         'last_login': u.last_login,
         'last_activity_at': (prof.last_activity_at if prof and prof.last_activity_at else last_ev),
         'is_online': is_online,
+        'current_page': live_sess.get('last_path', ''),
+        'browser': live_sess.get('browser', ''),
+        'device_type': live_sess.get('device_type', ''),
         'conversations': conv_map.get(u.id, 0),
         'ai_requests': req_map.get(u.id, 0),
         'tokens_consumed': token_map.get(u.id, 0),
@@ -583,9 +589,17 @@ def admin_users_list(r):
     upload_map = {uid: att_map.get(uid, 0) + kb_map.get(uid, 0) for uid in uids}
     face_set = set(FaceTemplate.objects.filter(user_id__in=uids, is_active=True, consent_given=True).values_list('user_id', flat=True))
     last_ev_map = dict(UserActivityEvent.objects.filter(user_id__in=uids).values('user_id').annotate(mx=Max('created_at')).values_list('user_id', 'mx'))
+    live_session_map = {}
+    for sm in UserSessionMeta.objects.filter(user_id__in=uids, last_seen_at__gte=online_cutoff, is_revoked=False).order_by('-last_seen_at'):
+        if sm.user_id not in live_session_map:
+            live_session_map[sm.user_id] = {
+                'last_path': sm.last_path,
+                'browser': sm.browser,
+                'device_type': sm.device_type,
+            }
 
     results = [
-        _serialize_admin_user_row(u, online_ids, last_ev_map, token_map, conv_map, req_map, upload_map, face_set)
+        _serialize_admin_user_row(u, online_ids, last_ev_map, token_map, conv_map, req_map, upload_map, face_set, live_session_map)
         for u in users_page
     ]
     return Response({'results': results, 'pagination': pagination})
@@ -725,13 +739,95 @@ def admin_user_detail(r, user_id: int):
         .values('id', 'filename', 'file_type', 'file_size', 'chunk_count', 'status', 'created_at')
     )
     sessions = list(
-        UserSessionMeta.objects.filter(user=target, is_revoked=False)
-        .order_by('-last_seen_at')[:20]
-        .values('id', 'browser', 'os', 'device_type', 'approx_location', 'last_path', 'created_at', 'last_seen_at')
+        UserSessionMeta.objects.filter(user=target)
+        .order_by('-last_seen_at')[:25]
+        .values('id', 'browser', 'os', 'device_type', 'approx_location', 'last_path', 'is_revoked', 'created_at', 'last_seen_at')
     )
     for s in sessions:
         s['duration_seconds'] = max(0, int((s['last_seen_at'] - s['created_at']).total_seconds()))
-        s['is_online'] = s['last_seen_at'] >= online_cutoff
+        s['is_online'] = (not s['is_revoked']) and (s['last_seen_at'] >= online_cutoff)
+
+    def _ser_ev(ev):
+        return {
+            'id': ev.id,
+            'category': ev.category,
+            'action': ev.action,
+            'path': ev.path,
+            'feature': ev.feature,
+            'status': ev.status,
+            'status_code': ev.status_code,
+            'duration_ms': ev.duration_ms,
+            'browser': ev.browser,
+            'os': ev.os,
+            'device_type': ev.device_type,
+            'approx_location': ev.approx_location,
+            'metadata': ev.metadata,
+            'created_at': ev.created_at,
+        }
+
+    search_qs = _date_filters(r, UserActivityEvent.objects.filter(user=target, category='search').order_by('-created_at', '-id'))[:60]
+    nav_qs = _date_filters(r, UserActivityEvent.objects.filter(user=target, category__in=['navigation', 'feature', 'ui']).order_by('-created_at', '-id'))[:80]
+    login_qs = _date_filters(
+        r,
+        UserActivityEvent.objects.filter(
+            user=target,
+            action__in=[
+                'auth.login', 'auth.login_failed', 'auth.face_login', 'auth.face_login_failed',
+                'auth.passkey_login', 'auth.logout', 'auth.register', 'account.profile_update',
+                'account.password_change', 'auth.blocked_suspended',
+            ],
+        ).order_by('-created_at', '-id'),
+    )[:60]
+    sec_qs = _date_filters(
+        r,
+        UserActivityEvent.objects.filter(user=target).filter(
+            Q(category='security') | Q(status__in=['warning', 'error'])
+        ).order_by('-created_at', '-id'),
+    )[:60]
+    file_events = list(_date_filters(r, UserActivityEvent.objects.filter(user=target, category='file').order_by('-created_at', '-id'))[:50])
+
+    user_api_qs = _date_filters(r, APIUsageRecord.objects.filter(user=target).order_by('-created_at'))
+    ai_recent = list(
+        user_api_qs[:60].values('id', 'provider', 'model_id', 'endpoint', 'feature', 'status_code', 'duration_ms', 'prompt_tokens', 'completion_tokens', 'success', 'error_message', 'created_at')
+    )
+    ai_models_used = list(
+        user_api_qs.values('provider', 'model_id').annotate(
+            calls=Count('id'),
+            errors=Count('id', filter=Q(success=False)),
+            tokens=Sum('prompt_tokens') + Sum('completion_tokens'),
+            avg_ms=Avg('duration_ms'),
+        ).order_by('-calls')[:15]
+    )
+
+    since_14 = timezone.now() - timedelta(days=14)
+    u_ev_daily = {
+        row['day'].isoformat(): row['c']
+        for row in UserActivityEvent.objects.filter(user=target, created_at__gte=since_14).annotate(day=TruncDate('created_at')).values('day').annotate(c=Count('id'))
+        if row['day']
+    }
+    u_ai_daily = {
+        row['day'].isoformat(): {'calls': row['calls'], 'tokens': int(row['p'] or 0) + int(row['c'] or 0)}
+        for row in APIUsageRecord.objects.filter(user=target, created_at__gte=since_14).annotate(day=TruncDate('created_at')).values('day').annotate(calls=Count('id'), p=Sum('prompt_tokens'), c=Sum('completion_tokens'))
+        if row['day']
+    }
+    user_timeseries = []
+    for offset in range(13, -1, -1):
+        ds = (timezone.now() - timedelta(days=offset)).date().isoformat()
+        ad = u_ai_daily.get(ds, {'calls': 0, 'tokens': 0})
+        user_timeseries.append({'date': ds, 'events': u_ev_daily.get(ds, 0), 'ai_calls': ad['calls'], 'tokens': ad['tokens']})
+
+    feature_breakdown = list(
+        UserActivityEvent.objects.filter(user=target).exclude(feature='').values('feature').annotate(count=Count('id')).order_by('-count')[:10]
+    )
+
+    # Explicitly shared chats ONLY (requires BOTH profile.shared_support_access AND conversation.shared_with_admin)
+    shared_chats = []
+    if prof.shared_support_access:
+        shared_chats = list(
+            Conversation.objects.filter(user=target, shared_with_admin=True)
+            .order_by('-updated_at')[:20]
+            .values('id', 'title', 'provider', 'model_id', 'created', 'updated_at')
+        )
 
     return Response({
         'user': {
@@ -743,6 +839,8 @@ def admin_user_detail(r, user_id: int):
             'account_status': prof.account_status,
             'suspended_reason': prof.suspended_reason,
             'analytics_consent': prof.analytics_consent,
+            'search_analytics_consent': prof.search_analytics_consent,
+            'shared_support_access': prof.shared_support_access,
             'daily_ai_request_limit': prof.daily_ai_request_limit,
             'daily_token_limit': prof.daily_token_limit,
             'auth_provider': prof.auth_provider,
@@ -760,28 +858,45 @@ def admin_user_detail(r, user_id: int):
             'tokens_consumed': int(api_agg.get('p') or 0) + int(api_agg.get('c') or 0),
             'avg_ai_latency_ms': round(float(api_agg.get('avg_ms') or 0), 1),
         },
+        'shared_conversations': shared_chats,
         'sessions': sessions,
-        'uploads': {'chat_attachments': chat_files, 'knowledge_documents': kb_files},
-        'timeline': [
-            {
-                'id': e.id,
-                'category': e.category,
-                'action': e.action,
-                'path': e.path,
-                'feature': e.feature,
-                'status': e.status,
-                'status_code': e.status_code,
-                'duration_ms': e.duration_ms,
-                'browser': e.browser,
-                'os': e.os,
-                'device_type': e.device_type,
-                'approx_location': e.approx_location,
-                'metadata': e.metadata,
-                'created_at': e.created_at,
-            }
-            for e in timeline_items
-        ],
+        'uploads': {'chat_attachments': chat_files, 'knowledge_documents': kb_files, 'file_events': [_ser_ev(e) for e in file_events]},
+        'search_history': [_ser_ev(e) for e in search_qs],
+        'ai_activity': {'recent': ai_recent, 'models': ai_models_used},
+        'navigation_history': [_ser_ev(e) for e in nav_qs],
+        'login_history': [_ser_ev(e) for e in login_qs],
+        'security_logs': [_ser_ev(e) for e in sec_qs],
+        'usage_analytics': {'timeseries': user_timeseries, 'features': feature_breakdown},
+        'timeline': [_ser_ev(e) for e in timeline_items],
         'timeline_pagination': tl_pag,
+    })
+
+
+@extend_schema(operation_id='admin_user_shared_chat_detail', responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_user_shared_conversation(r, user_id: int, conv_id: int):
+    target = User.objects.select_related('profile').filter(pk=user_id).first()
+    if not target:
+        return Response({'error': 'User not found.'}, status=404)
+    prof = getattr(target, 'profile', None)
+    conv = Conversation.objects.filter(pk=conv_id, user=target).first()
+    if not conv:
+        return Response({'error': 'Conversation not found.'}, status=404)
+    if not (prof and prof.shared_support_access and conv.shared_with_admin):
+        return Response({'error': 'Private conversation: user has not authorized support sharing for this chat.'}, status=403)
+
+    append_admin_audit(
+        request=r,
+        actor=r.user,
+        action='admin.view_shared_conversation',
+        target_user_id=target.id,
+        target_label=f'{target.email} · conv #{conv.id}',
+    )
+    msgs = list(conv.messages.order_by('id').values('id', 'role', 'content', 'model', 'created'))
+    return Response({
+        'conversation': {'id': conv.id, 'title': conv.title, 'created': conv.created},
+        'messages': msgs,
     })
 
 
@@ -811,7 +926,27 @@ def admin_activity_feed(r):
     qs = _date_filters(r, qs)
 
     items, pagination = _paginate(r, qs, default_size=30, max_size=100)
+    online_cutoff = timezone.now() - timedelta(minutes=ONLINE_WINDOW_MINUTES)
+    active_sessions = [
+        {
+            'user_id': sm.user_id,
+            'user_email': sm.user.email,
+            'user_name': sm.user.first_name,
+            'last_path': sm.last_path or '/app/chat',
+            'browser': sm.browser,
+            'os': sm.os,
+            'device_type': sm.device_type,
+            'approx_location': sm.approx_location,
+            'duration_seconds': max(0, int((sm.last_seen_at - sm.created_at).total_seconds())),
+            'last_seen_at': sm.last_seen_at,
+        }
+        for sm in UserSessionMeta.objects.select_related('user').filter(
+            last_seen_at__gte=online_cutoff,
+            is_revoked=False,
+        ).order_by('-last_seen_at')[:25]
+    ]
     return Response({
+        'active_users': active_sessions,
         'results': [
             {
                 'id': e.id,
@@ -1221,8 +1356,28 @@ def admin_export_report(r):
     fmt = (r.query_params.get('file_format') or r.query_params.get('format') or 'csv').strip().lower()
     if fmt not in ('csv', 'xlsx'):
         fmt = 'csv'
+    target_uid = None
+    target_label = f'{report}.{fmt}'
 
-    if report == 'users':
+    if report == 'user_profile':
+        uid_str = r.query_params.get('user_id', '').strip()
+        if not uid_str.isdigit():
+            return Response({'error': 'user_id is required for individual user export.'}, status=400)
+        target = User.objects.filter(pk=int(uid_str)).first()
+        if not target:
+            return Response({'error': 'User not found.'}, status=404)
+        headers = ['Event ID', 'Category', 'Action', 'Path', 'Feature', 'Status', 'HTTP Status', 'Duration Ms', 'Browser', 'OS', 'Device', 'Approx Location', 'Metadata', 'Created At']
+        rows = [
+            [
+                e.id, e.category, e.action, e.path, e.feature, e.status, e.status_code,
+                e.duration_ms, e.browser, e.os, e.device_type, e.approx_location,
+                str(e.metadata), e.created_at.isoformat(),
+            ]
+            for e in _date_filters(r, UserActivityEvent.objects.filter(user=target).order_by('-created_at'))[:5000]
+        ]
+        target_label = f'user:{target.email}.{fmt}'
+        target_uid = target.id
+    elif report == 'users':
         headers = ['ID', 'Email', 'Name', 'Role', 'Status', 'Consent', 'Joined', 'Last Login', 'Last Activity']
         rows = [
             [
@@ -1305,8 +1460,9 @@ def admin_export_report(r):
     append_admin_audit(
         request=r,
         actor=r.user,
-        action='admin.export_report',
-        target_label=f'{report}.{fmt}',
+        action='admin.export_user_report' if report == 'user_profile' else 'admin.export_report',
+        target_user_id=target_uid if report == 'user_profile' else None,
+        target_label=target_label if report == 'user_profile' else f'{report}.{fmt}',
         metadata={'row_count': len(rows)},
     )
 

@@ -15,6 +15,7 @@ import {
   Plus,
   Search,
   Settings,
+  Share2,
   ShieldAlert,
   Sparkles,
   Swords,
@@ -254,6 +255,15 @@ export default function Sidebar({
                             className="p-0.5 hover:text-cyan-400"
                           >
                             <Archive className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onPatchConv(c.id, { shared_with_admin: !c.shared_with_admin })}
+                            aria-label="Share with Support"
+                            title={c.shared_with_admin ? 'Shared with admin support (click to revoke)' : 'Share conversation for admin support review'}
+                            className={`p-0.5 ${c.shared_with_admin ? 'text-emerald-400' : 'hover:text-emerald-400'}`}
+                          >
+                            <Share2 className="w-3 h-3" />
                           </button>
                           <button
                             type="button"

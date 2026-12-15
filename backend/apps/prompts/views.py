@@ -3,7 +3,7 @@ from django.db.models import Q
 from drf_spectacular.utils import OpenApiTypes, extend_schema
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
-from apps.analytics.telemetry import check_ai_quota_and_feature
+from apps.analytics.telemetry import check_ai_quota_and_feature, record_search_query
 from apps.prompts.models import FavoritePrompt, ModelComparison, PromptTemplate, SavedResponse
 from services.ai_providers.providers import reply
 from services.model_router.router import select_best_model
@@ -83,6 +83,7 @@ def prompts_list_create(r):
             qs = qs.filter(category=cat)
         if q:
             qs = qs.filter(Q(title__icontains=q) | Q(description__icontains=q) | Q(content__icontains=q))
+            record_search_query(request=r, user=r.user, scope='prompts', query_text=q)
         if fav_only:
             qs = qs.filter(id__in=fav_ids)
         qs = qs.order_by('is_system', '-created_at', 'id')
@@ -285,6 +286,7 @@ def research_run(r):
     ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_research')
     if not ok_q:
         return Response({'error': q_err}, status=q_code)
+    record_search_query(request=r, user=r.user, scope='research', query_text=topic)
 
     excerpts = []
     if use_kb:

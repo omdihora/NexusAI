@@ -2,7 +2,7 @@ from drf_spectacular.utils import OpenApiTypes, extend_schema
 from rest_framework.decorators import api_view, parser_classes
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
-from apps.analytics.telemetry import check_ai_quota_and_feature
+from apps.analytics.telemetry import check_ai_quota_and_feature, record_activity_event, record_search_query
 from apps.knowledge_base.models import KnowledgeDocument
 from services.ai_providers.providers import reply
 from services.model_router.router import select_best_model
@@ -38,6 +38,16 @@ def documents_list_upload(r):
     consent = str(r.data.get('external_ai_consent', 'false')).lower() in ('true', '1', 'yes')
     try:
         doc = index_document(r.user, uploaded.name, uploaded.read(), external_ai_consent=consent)
+        record_activity_event(
+            request=r,
+            user=r.user,
+            category='file',
+            action='knowledge.upload',
+            feature='knowledge_base',
+            status='success',
+            status_code=201,
+            metadata={'filename': doc.filename, 'file_type': doc.file_type, 'file_size': doc.file_size, 'chunk_count': doc.chunk_count},
+        )
     except ValueError as e:
         return Response({'error': str(e)}, status=400)
     except Exception:
@@ -70,6 +80,7 @@ def rag_query(r):
     query = str(r.data.get('query', '')).strip()
     if not query:
         return Response({'error': 'Enter a question to search your Knowledge Base.'}, status=400)
+    record_search_query(request=r, user=r.user, scope='knowledge_rag', query_text=query)
     doc_ids = r.data.get('document_ids') if isinstance(r.data.get('document_ids'), list) else None
     excerpts = retrieve_chunks(r.user, query, document_ids=doc_ids, top_k=5)
     generate_answer = bool(r.data.get('generate_answer', True))

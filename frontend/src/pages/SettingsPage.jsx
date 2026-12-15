@@ -32,6 +32,8 @@ export default function SettingsPage({ onConversationsRefresh }) {
   const [pwForm, setPwForm] = useState({ current_password: '', new_password: '' });
   const [deletePw, setDeletePw] = useState('');
   const [analyticsConsent, setAnalyticsConsent] = useState(user?.analytics_consent ?? true);
+  const [searchConsent, setSearchConsent] = useState(user?.search_analytics_consent ?? false);
+  const [sharedSupport, setSharedSupport] = useState(user?.shared_support_access ?? false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -51,6 +53,8 @@ export default function SettingsPage({ onConversationsRefresh }) {
       setName(user.name || '');
       setPrefs(user.preferences || {});
       setAnalyticsConsent(user.analytics_consent ?? true);
+      setSearchConsent(user.search_analytics_consent ?? false);
+      setSharedSupport(user.shared_support_access ?? false);
     }
   }, [user]);
 
@@ -217,15 +221,15 @@ export default function SettingsPage({ onConversationsRefresh }) {
     }
   };
 
-  const handleToggleAnalyticsConsent = async () => {
-    const next = !analyticsConsent;
+  const handleToggleConsentFlag = async (field, currentVal, setter, onMsg, offMsg) => {
+    const next = !currentVal;
     setError('');
     setNotice('');
     try {
-      const updated = await api('auth/profile/', 'PATCH', { analytics_consent: next });
+      const updated = await api('auth/profile/', 'PATCH', { [field]: next });
       setUser(updated);
-      setAnalyticsConsent(updated.analytics_consent ?? next);
-      setNotice(next ? 'Non-essential feature analytics enabled.' : 'Non-essential behavioral analytics disabled.');
+      setter(Boolean(updated[field] ?? next));
+      setNotice(next ? onMsg : offMsg);
     } catch (err) {
       setError(err.message);
     }
@@ -598,29 +602,59 @@ export default function SettingsPage({ onConversationsRefresh }) {
 
         {tab === 'privacy' && (
           <div className="space-y-4">
-            <div className="p-6 rounded-2xl nexus-card border space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-semibold text-base">Transparent Privacy & Analytics Consent</h2>
-                  <p className="text-xs nexus-muted mt-0.5">
-                    Policy version {user?.privacy_notice_version || '2026.12'}. Essential security, authentication, and error telemetry protects account safety. Non-essential navigation & feature analytics are optional.
-                  </p>
+            <div className="p-6 rounded-2xl nexus-card border space-y-4">
+              <div>
+                <h2 className="font-semibold text-base">Transparent Privacy &amp; Activity Consent</h2>
+                <p className="text-xs nexus-muted mt-0.5">
+                  Policy version {user?.privacy_notice_version || '2026.12'}. Essential security, login, and error logs protect account safety. Optional activity and search logs require your consent below.
+                </p>
+              </div>
+              <div className="space-y-2.5 text-xs">
+                <div className="p-3 rounded-xl nexus-surface border flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium">Navigation &amp; Feature Telemetry</div>
+                    <div className="text-[11px] nexus-muted">Pages visited, feature counts, and session duration inside Nexus AI.</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleConsentFlag('analytics_consent', analyticsConsent, setAnalyticsConsent, 'Feature analytics enabled.', 'Feature analytics disabled.')}
+                    className={`px-3 py-1.5 rounded-xl font-semibold border shrink-0 ${analyticsConsent ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'nexus-card nexus-muted'}`}
+                  >
+                    {analyticsConsent ? 'Enabled' : 'Disabled'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleToggleAnalyticsConsent}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition ${
-                    analyticsConsent
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                      : 'nexus-surface border-[var(--border-color)] nexus-muted'
-                  }`}
-                >
-                  {analyticsConsent ? 'Non-Essential Analytics: On' : 'Non-Essential Analytics: Off'}
-                </button>
+
+                <div className="p-3 rounded-xl nexus-surface border flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium">Permitted Search Query History</div>
+                    <div className="text-[11px] nexus-muted">Allows recording your in-app search queries (Prompt Library, Research, Knowledge Base). Off by default.</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleConsentFlag('search_analytics_consent', searchConsent, setSearchConsent, 'Search query analytics enabled.', 'Search query analytics disabled (queries redacted).')}
+                    className={`px-3 py-1.5 rounded-xl font-semibold border shrink-0 ${searchConsent ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'nexus-card nexus-muted'}`}
+                  >
+                    {searchConsent ? 'Enabled' : 'Disabled'}
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-xl nexus-surface border flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium">Explicit Support Chat Sharing</div>
+                    <div className="text-[11px] nexus-muted">Private chats stay hidden by default. Enable here and click Share on a specific chat if an administrator needs to inspect it for support.</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleConsentFlag('shared_support_access', sharedSupport, setSharedSupport, 'Support chat sharing permission enabled (only explicitly shared chats are visible).', 'All chats locked as private.')}
+                    className={`px-3 py-1.5 rounded-xl font-semibold border shrink-0 ${sharedSupport ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300' : 'nexus-card nexus-muted'}`}
+                  >
+                    {sharedSupport ? 'Allowed' : 'Private Only'}
+                  </button>
+                </div>
               </div>
               <div className="p-3 rounded-xl nexus-surface border text-[11px] nexus-muted space-y-1">
-                <div>• What we record: account lifecycle, session browser/OS metadata, feature counts, API error metrics, and file metadata (filename, size, type).</div>
-                <div>• What we NEVER expose or spy on: passwords, API keys, auth tokens, raw camera frames, biometric embeddings, keystrokes, private chat prompts, or document contents.</div>
+                <div>• What we record when consented: page paths, feature usage, session browser/OS, file metadata (name, type, byte size, pages), and permitted searches.</div>
+                <div>• Strictly NEVER collected or exposed: passwords, API keys, auth tokens, raw camera frames, biometric embeddings, private clipboard contents, keystrokes, or external browsing.</div>
               </div>
               <div>
                 <button
@@ -628,7 +662,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
                   onClick={handleClearActivity}
                   className="px-4 py-2 rounded-xl border border-[var(--border-color)] hover:border-violet-500 text-xs font-medium inline-flex items-center gap-2"
                 >
-                  <Trash2 className="w-4 h-4" /> Delete My Non-Essential Activity History
+                  <Trash2 className="w-4 h-4" /> Delete My Non-Essential Activity &amp; Search History
                 </button>
               </div>
             </div>

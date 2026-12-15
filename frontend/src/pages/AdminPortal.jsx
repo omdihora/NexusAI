@@ -616,12 +616,12 @@ export default function AdminPortal() {
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="text-left nexus-muted border-b border-[var(--border-color)]">
-                      <th className="py-2.5 px-2">User</th>
-                      <th className="py-2.5 px-2">Presence</th>
-                      <th className="py-2.5 px-2">Role / Status</th>
+                      <th className="py-2.5 px-2">ID / User</th>
+                      <th className="py-2.5 px-2">Status &amp; Active Feature</th>
+                      <th className="py-2.5 px-2">Role / Account</th>
                       <th className="py-2.5 px-2">AI Calls / Tokens</th>
-                      <th className="py-2.5 px-2">Uploads / Face</th>
-                      <th className="py-2.5 px-2">Last Activity</th>
+                      <th className="py-2.5 px-2">Registered</th>
+                      <th className="py-2.5 px-2">Last Active</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -632,20 +632,26 @@ export default function AdminPortal() {
                         className="border-b border-[var(--border-color)]/50 hover:bg-violet-500/10 cursor-pointer transition"
                       >
                         <td className="py-2.5 px-2">
-                          <div className="font-semibold text-white">{u.name || u.email}</div>
+                          <div className="font-semibold text-white">
+                            <span className="font-mono text-[10px] text-cyan-300 mr-1.5">#{u.id}</span>
+                            {u.name || u.email}
+                          </div>
                           <div className="text-[11px] nexus-muted">{u.email}</div>
                         </td>
                         <td className="py-2.5 px-2">
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${u.is_online ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-500/20 text-slate-400'}`}>
                             {u.is_online ? 'Online' : 'Offline'}
                           </span>
+                          {u.is_online && u.current_page && (
+                            <div className="text-[10px] font-mono text-cyan-300 mt-0.5 truncate max-w-[160px]">{u.current_page}</div>
+                          )}
                         </td>
                         <td className="py-2.5 px-2 capitalize">
                           <span className="font-medium text-violet-300">{u.role}</span> ·{' '}
                           <span className={u.account_status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>{u.account_status}</span>
                         </td>
                         <td className="py-2.5 px-2 font-mono">{u.ai_requests} / {(u.tokens_consumed || 0).toLocaleString()}</td>
-                        <td className="py-2.5 px-2">{u.uploads} files · {u.face_enrolled ? 'Face ID' : 'No Face'}</td>
+                        <td className="py-2.5 px-2 nexus-muted">{fmtDate(u.date_joined)}</td>
                         <td className="py-2.5 px-2 nexus-muted">{fmtDate(u.last_activity_at || u.last_login)}</td>
                       </tr>
                     ))}
@@ -665,6 +671,38 @@ export default function AdminPortal() {
 
           {section === 'activity' && (
             <div className="space-y-4 max-w-7xl mx-auto">
+              <div className="p-4 rounded-2xl nexus-card border border-[var(--border-color)] space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                    <Radio className="w-3.5 h-3.5 animate-pulse" /> Active Users Right Now ({(activityData.active_users || []).length})
+                  </h2>
+                  <span className="text-[11px] nexus-muted">Updated every 5s via efficient polling</span>
+                </div>
+                {(activityData.active_users || []).length === 0 ? (
+                  <div className="text-xs nexus-muted">No other users active in the last 5 minutes.</div>
+                ) : (
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {activityData.active_users.map((au, i) => (
+                      <button
+                        key={`${au.user_id}-${i}`}
+                        type="button"
+                        onClick={() => setSelectedUserId(au.user_id)}
+                        className="p-3 rounded-xl nexus-surface border hover:border-cyan-400 text-left text-xs space-y-1 transition"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-white truncate">{au.user_name || au.user_email}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">Live</span>
+                        </div>
+                        <div className="text-[11px] font-mono text-cyan-300 truncate">{au.last_path || '/app/chat'}</div>
+                        <div className="text-[10px] nexus-muted">
+                          {au.browser} · {au.os} ({au.device_type}) · {Math.round((au.duration_seconds || 0) / 60)}m
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="flex flex-wrap gap-2 items-center justify-between">
                 <div className="flex flex-wrap gap-2">
                   <input
@@ -680,7 +718,7 @@ export default function AdminPortal() {
                     className="px-2.5 py-1.5 rounded-xl nexus-card border text-xs"
                   >
                     <option value="">All Categories</option>
-                    {['auth', 'navigation', 'chat', 'agent', 'arena', 'research', 'knowledge', 'file', 'security', 'error', 'privacy'].map((c) => (
+                    {['auth', 'navigation', 'search', 'chat', 'agent', 'arena', 'research', 'knowledge', 'file', 'security', 'account', 'error', 'privacy'].map((c) => (
                       <option key={c} value={c}>{c}</option>
                     ))}
                   </select>
