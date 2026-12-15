@@ -128,6 +128,8 @@ export default function ChatWorkspace({
   const recognitionRef = useRef(null);
   const skipNextLoadRef = useRef(null);
   const dragDepthRef = useRef(0);
+  const lastFailedFilesRef = useRef(null);
+  const lastFailedPromptRef = useRef(null);
 
   const greeting = useMemo(() => getGreeting(user?.name || user?.email?.split('@')[0]), [user]);
 
@@ -263,7 +265,9 @@ export default function ChatWorkspace({
           )
         );
         setConvAttachments((prev) => [...prev.filter((a) => a.id !== serverAtt.id), serverAtt]);
+        lastFailedFilesRef.current = null;
       } catch (err) {
+        lastFailedFilesRef.current = [file];
         setStagedFiles((prev) => prev.filter((item) => item.tempId !== tempId));
         if (localPreview) URL.revokeObjectURL(localPreview);
         setError(err.message);
@@ -367,16 +371,57 @@ export default function ChatWorkspace({
         controller.signal
       );
       await onConversationsRefresh();
+      lastFailedPromptRef.current = null;
     } catch (e) {
       if (e.name === 'AbortError') {
         setNotice('Generation stopped.');
       } else {
+        lastFailedPromptRef.current = raw;
         setError(e.message);
       }
       setStreamingText('');
     } finally {
       abortRef.current = null;
       setBusy(false);
+    }
+  };
+
+  const handleRetry = async () => {
+    setError('');
+    if (lastFailedFilesRef.current?.length) {
+      const files = lastFailedFilesRef.current;
+      lastFailedFilesRef.current = null;
+      await processFilesBatch(files);
+      return;
+    }
+    if (lastFailedPromptRef.current !== null) {
+      const p = lastFailedPromptRef.current;
+      lastFailedPromptRef.current = null;
+      await sendPrompt(p);
+      return;
+    }
+    if (text.trim() || readyStaged.length > 0) {
+      await sendPrompt();
+      return;
+    }
+    if (activeConvId) {
+      try {
+        const [data, atts] = await Promise.all([
+          api(`conversations/${activeConvId}/`),
+          api(`conversations/${activeConvId}/attachments/`).catch(() => []),
+        ]);
+        setMessages(data);
+        setConvAttachments(Array.isArray(atts) ? atts : []);
+      } catch (e) {
+        setError(e.message);
+      }
+      return;
+    }
+    try {
+      await api('auth/bootstrap/');
+      await onConversationsRefresh();
+    } catch (e) {
+      setError(e.message);
     }
   };
 
@@ -801,7 +846,7 @@ export default function ChatWorkspace({
               <span>{error}</span>
               <button
                 type="button"
-                onClick={() => sendPrompt(messages[messages.length - 1]?.role === 'user' ? messages[messages.length - 1].content : null)}
+                onClick={handleRetry}
                 className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-white shrink-0"
               >
                 Retry
@@ -895,6 +940,8 @@ export default function ChatWorkspace({
             )}
 
             <textarea
+              id="chat-prompt-input"
+              name="prompt"
               ref={textareaRef}
               value={text}
               onChange={(e) => {
@@ -920,6 +967,8 @@ export default function ChatWorkspace({
             <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-color)]/60">
               <div className="flex items-center gap-1.5">
                 <input
+                  id="chat-file-upload"
+                  name="files"
                   ref={fileInputRef}
                   type="file"
                   multiple
@@ -957,6 +1006,8 @@ export default function ChatWorkspace({
                   </div>
                 )}
                 <select
+                  id="chat-response-mode"
+                  name="mode"
                   value={mode}
                   onChange={(e) => setMode(e.target.value)}
                   className="text-xs px-2 py-1 rounded-lg nexus-surface border"

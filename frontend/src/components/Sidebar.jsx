@@ -125,6 +125,8 @@ export default function Sidebar({
           <div className="relative">
             <Search className="w-3.5 h-3.5 nexus-muted absolute left-3 top-1/2 -translate-y-1/2" />
             <input
+              id="sidebar-conv-search"
+              name="search"
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}

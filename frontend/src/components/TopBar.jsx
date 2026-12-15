@@ -47,6 +47,8 @@ export default function TopBar({
       <div className="flex items-center gap-2.5">
         <div className="flex items-center gap-2">
           <select
+            id="topbar-model-select"
+            name="model"
             aria-label="Select AI model"
             value={selectedProvider === 'auto' ? 'auto::' : `${selectedProvider}::${selectedModel}`}
             onChange={(e) => {
