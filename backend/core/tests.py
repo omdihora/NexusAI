@@ -14,6 +14,38 @@ from .models import Conversation, Message
 from services.model_router.router import classify_prompt
 
 
+def _register_with_phone_otp(testcase, client, email, password, name='User', phone='+919876543210', origin=None, extra=None):
+    captured = {}
+
+    def _fake_sms(phone_number, otp, expires_minutes=5):
+        captured['phone'] = phone_number
+        captured['otp'] = otp
+        return {'delivered': True, 'channel': 'sms', 'provider': 'test'}
+
+    csrf = client.get('/api/v1/auth/bootstrap/', **({'HTTP_ORIGIN': origin} if origin else {})).json()['csrf']
+    payload = {
+        'name': name,
+        'email': email,
+        'phone_number': phone,
+        'password': password,
+        'confirm_password': password,
+        'accept_terms': True,
+        **(extra or {}),
+    }
+    headers = {'HTTP_X_CSRFTOKEN': csrf}
+    if origin:
+        headers['HTTP_ORIGIN'] = origin
+    with patch('core.views.send_sms_otp', side_effect=_fake_sms):
+        reg = client.post('/api/v1/auth/register/', payload, format='json', **headers)
+    testcase.assertEqual(reg.status_code, 201)
+    testcase.assertTrue(reg.json()['requires_otp'])
+    csrf = reg.json()['csrf']
+    headers['HTTP_X_CSRFTOKEN'] = csrf
+    ver = client.post('/api/v1/auth/verify/', {'email': email, 'otp': captured['otp']}, format='json', **headers)
+    testcase.assertEqual(ver.status_code, 200)
+    return ver
+
+
 class NexusPlatformTests(TestCase):
     def test_inactive_login_blocked(self):
         User.objects.create_user(username='a@example.com', password='long-test-password', is_active=False)
@@ -31,6 +63,163 @@ class NexusPlatformTests(TestCase):
         client = APIClient(HTTP_HOST='localhost')
         client.force_authenticate(b)
         self.assertEqual(client.get(f'/api/v1/conversations/{c.pk}/').status_code, 404)
+
+    @override_settings(DEBUG=True)
+    def test_phone_otp_and_google_account_registration(self):
+        c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
+
+        # Invalid phone rejected cleanly
+        bad_phone = c.post(
+            '/api/v1/auth/register/',
+            {
+                'name': 'Bad Phone',
+                'email': 'badphone@example.com',
+                'phone_number': 'abc',
+                'password': 'StrongPassword123!',
+                'confirm_password': 'StrongPassword123!',
+                'accept_terms': True,
+            },
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(bad_phone.status_code, 400)
+
+        sent = []
+
+        def _capture_sms(phone_number, otp, expires_minutes=5):
+            sent.append((phone_number, otp))
+            return {'delivered': True, 'channel': 'sms', 'provider': 'test'}
+
+        with patch('core.views.send_sms_otp', side_effect=_capture_sms):
+            reg = c.post(
+                '/api/v1/auth/register/',
+                {
+                    'name': 'OTP User',
+                    'email': 'otpuser@example.com',
+                    'phone_number': '9876501234',
+                    'country_code': '+91',
+                    'password': 'StrongPassword123!',
+                    'confirm_password': 'StrongPassword123!',
+                    'accept_terms': True,
+                },
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+        self.assertEqual(reg.status_code, 201)
+        self.assertEqual(sent[-1][0], '+919876501234')
+        self.assertTrue(reg.json()['requires_otp'])
+        csrf = reg.json()['csrf']
+
+        # Unverified account cannot sign in before OTP verification
+        pre_login = c.post(
+            '/api/v1/auth/login/',
+            {'email': 'otpuser@example.com', 'password': 'StrongPassword123!'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(pre_login.status_code, 403)
+        self.assertTrue(pre_login.json()['requires_otp'])
+
+        # Resend cooldown enforced immediately after registration
+        cooldown_res = c.post(
+            '/api/v1/auth/resend-otp/',
+            {'email': 'otpuser@example.com'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(cooldown_res.status_code, 429)
+
+        # Wrong OTP rejected, valid OTP activates and logs user in
+        bad_otp = c.post(
+            '/api/v1/auth/verify/',
+            {'email': 'otpuser@example.com', 'otp': '000000' if sent[-1][1] != '000000' else '111111'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(bad_otp.status_code, 400)
+
+        ok_otp = c.post(
+            '/api/v1/auth/verify/',
+            {'email': 'otpuser@example.com', 'otp': sent[-1][1]},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        self.assertEqual(ok_otp.status_code, 200)
+        self.assertTrue(ok_otp.json()['verified'])
+        self.assertTrue(ok_otp.json()['user']['phone_verified'])
+        self.assertEqual(ok_otp.json()['user']['phone_number'], '+919876501234')
+
+        # Verified phone number cannot be reused by another account
+        c_dup = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        dup_csrf = c_dup.get('/api/v1/auth/bootstrap/').json()['csrf']
+        dup_res = c_dup.post(
+            '/api/v1/auth/register/',
+            {
+                'name': 'Dup Phone',
+                'email': 'dupphone@example.com',
+                'phone_number': '+919876501234',
+                'password': 'StrongPassword123!',
+                'confirm_password': 'StrongPassword123!',
+                'accept_terms': True,
+            },
+            format='json',
+            HTTP_X_CSRFTOKEN=dup_csrf,
+        )
+        self.assertEqual(dup_res.status_code, 400)
+
+        # Google OAuth Registration + Login
+        gc = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        g_csrf = gc.get('/api/v1/auth/bootstrap/').json()['csrf']
+        with patch.dict(os.environ, {'GOOGLE_CLIENT_ID': 'test-client-id.apps.googleusercontent.com'}):
+            with patch(
+                'core.views.google_id_token.verify_oauth2_token',
+                return_value={
+                    'iss': 'https://accounts.google.com',
+                    'sub': 'google-sub-101',
+                    'email': 'guser@example.com',
+                    'email_verified': False,
+                    'name': 'Google User',
+                },
+            ):
+                unver_g = gc.post('/api/v1/auth/google/', {'credential': 'tok'}, format='json', HTTP_X_CSRFTOKEN=g_csrf)
+                self.assertEqual(unver_g.status_code, 403)
+
+            with patch(
+                'core.views.google_id_token.verify_oauth2_token',
+                return_value={
+                    'iss': 'https://accounts.google.com',
+                    'sub': 'google-sub-101',
+                    'email': 'guser@example.com',
+                    'email_verified': True,
+                    'name': 'Google User',
+                    'picture': 'https://example.com/avatar.png',
+                },
+            ):
+                reg_g = gc.post('/api/v1/auth/google/', {'credential': 'tok'}, format='json', HTTP_X_CSRFTOKEN=g_csrf)
+                self.assertEqual(reg_g.status_code, 201)
+                self.assertTrue(reg_g.json()['created'])
+                self.assertEqual(reg_g.json()['user']['auth_provider'], 'google')
+                self.assertIn('sessionid', gc.cookies)
+
+                # Returning login reuses account without recreating
+                g_csrf = reg_g.json()['csrf']
+                login_g = gc.post('/api/v1/auth/google/', {'credential': 'tok'}, format='json', HTTP_X_CSRFTOKEN=g_csrf)
+                self.assertEqual(login_g.status_code, 200)
+                self.assertFalse(login_g.json()['created'])
+
+            with patch(
+                'core.views.google_id_token.verify_oauth2_token',
+                return_value={
+                    'iss': 'https://accounts.google.com',
+                    'sub': 'different-google-sub',
+                    'email': 'guser@example.com',
+                    'email_verified': True,
+                    'name': 'Attacker',
+                },
+            ):
+                hijack_g = gc.post('/api/v1/auth/google/', {'credential': 'tok'}, format='json', HTTP_X_CSRFTOKEN=g_csrf)
+                self.assertEqual(hijack_g.status_code, 403)
 
     def test_prompt_router_classification(self):
         self.assertEqual(classify_prompt('Debug this Python function in Django'), 'coding')
@@ -147,21 +336,15 @@ class NexusPlatformTests(TestCase):
         import numpy as np
 
         c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
-        csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
-        reg = c.post(
-            '/api/v1/auth/register/',
-            {
-                'name': 'Face User',
-                'email': 'face@example.com',
-                'password': 'StrongPassword123!',
-                'confirm_password': 'StrongPassword123!',
-                'accept_terms': True,
-            },
-            format='json',
-            HTTP_X_CSRFTOKEN=csrf,
+        ver = _register_with_phone_otp(
+            self,
+            c,
+            email='face@example.com',
+            password='StrongPassword123!',
+            name='Face User',
+            phone='+919811112222',
         )
-        self.assertEqual(reg.status_code, 201)
-        csrf = reg.json()['csrf']
+        csrf = ver.json()['csrf']
 
         # Build 3 distinct JPEG frames to satisfy live temporal diversity
         frames = []
@@ -291,24 +474,20 @@ class NexusPlatformTests(TestCase):
         self.assertEqual(boot.headers.get('Access-Control-Allow-Credentials'), 'true')
         csrf = boot.json()['csrf']
 
-        # 2. Direct Registration (no OTP) + auto-login + logout + login
-        reg = c.post(
-            '/api/v1/auth/register/',
-            {
-                'name': 'Tester',
-                'email': 'tester@example.com',
-                'password': 'StrongPassword123!',
-                'confirm_password': 'StrongPassword123!',
-                'accept_terms': True,
-            },
-            format='json',
-            HTTP_X_CSRFTOKEN=csrf,
-            HTTP_ORIGIN='http://localhost:5173',
+        # 2. Phone OTP Registration -> Verification -> auto-login + logout + login
+        ver = _register_with_phone_otp(
+            self,
+            c,
+            email='tester@example.com',
+            password='StrongPassword123!',
+            name='Tester',
+            phone='+919822223333',
+            origin='http://localhost:5173',
         )
-        self.assertEqual(reg.status_code, 201)
         self.assertIn('sessionid', c.cookies)
-        self.assertEqual(reg.json()['user']['passkey_count'], 0)
-        csrf = reg.json()['csrf']
+        self.assertEqual(ver.json()['user']['passkey_count'], 0)
+        self.assertTrue(ver.json()['user']['phone_verified'])
+        csrf = ver.json()['csrf']
 
         # Immediate passkey enrollment right after registration (no password re-entry needed)
         reg_pk_opts = c.post('/api/auth/passkey/register/options/', {'device_name': 'First-Time Face'}, format='json', HTTP_X_CSRFTOKEN=csrf)
@@ -532,24 +711,17 @@ class AdminRBACAndTelemetryTests(TestCase):
         from apps.analytics.totp import _hotp
         import time
 
-        # 1. Privilege escalation impossible via register & profile PATCH
+        # 1. Privilege escalation impossible via register, verify, & profile PATCH
         reg_client = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
-        csrf = reg_client.get('/api/v1/auth/bootstrap/').json()['csrf']
-        r_reg = reg_client.post(
-            '/api/v1/auth/register/',
-            {
-                'name': 'Regular User',
-                'email': 'regular@example.com',
-                'password': 'StrongPassword123!',
-                'confirm_password': 'StrongPassword123!',
-                'is_staff': True,
-                'is_superuser': True,
-                'role': 'superadmin',
-            },
-            format='json',
-            HTTP_X_CSRFTOKEN=csrf,
+        r_reg = _register_with_phone_otp(
+            self,
+            reg_client,
+            email='regular@example.com',
+            password='StrongPassword123!',
+            name='Regular User',
+            phone='+919833334444',
+            extra={'is_staff': True, 'is_superuser': True, 'role': 'superadmin'},
         )
-        self.assertEqual(r_reg.status_code, 201)
         reg_user = User.objects.get(email='regular@example.com')
         self.assertFalse(reg_user.is_staff)
         self.assertFalse(reg_user.is_superuser)

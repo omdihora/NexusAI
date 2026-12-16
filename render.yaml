@@ -38,6 +38,18 @@ services:
         value: "true"
       - key: CONFIRM_SAMBANOVA_FREE
         value: "false"
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: SMS_PROVIDER
+        value: "auto"
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_FROM_NUMBER
+        sync: false
+      - key: FAST2SMS_API_KEY
+        sync: false
 
   - type: web
     name: nexus-ai-frontend

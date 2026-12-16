@@ -30,6 +30,8 @@ class UserProfile(models.Model):
     admin_last_verified_at = models.DateTimeField(null=True, blank=True)
     last_activity_at = models.DateTimeField(null=True, blank=True, db_index=True)
     auth_provider = models.CharField(max_length=24, default='email')
+    phone_number = models.CharField(max_length=24, blank=True, db_index=True)
+    phone_verified = models.BooleanField(default=False)
     google_sub = models.CharField(max_length=128, blank=True, db_index=True)
     webauthn_user_handle = models.BinaryField(null=True, blank=True, unique=True)
     avatar_url = models.URLField(max_length=500, blank=True)

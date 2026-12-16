@@ -6,11 +6,14 @@ import {
   Camera,
   CheckCircle2,
   KeyRound,
+  Phone,
+  RefreshCw,
   ScanFace,
   ShieldCheck,
 } from 'lucide-react';
 import { AIOrb, NexusLogo } from '../components/Brand';
 import FaceCamera, { preloadFaceLandmarker } from '../components/FaceCamera';
+import GoogleSignInButton from '../components/GoogleSignInButton';
 import { useAuth } from '../context/AuthContext';
 import { api, rootHttp, setCsrfToken } from '../services/api';
 import {
@@ -48,6 +51,12 @@ export default function AuthPage() {
   const [faceVerified, setFaceVerified] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [countryCode, setCountryCode] = useState('+91');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
+  const [otpMeta, setOtpMeta] = useState({ maskedPhone: '', channel: 'sms' });
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const otpInputsRef = useRef([]);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
@@ -60,6 +69,12 @@ export default function AuthPage() {
   const [bioSupported] = useState(() => supportsWebAuthn());
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const id = setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(id);
+  }, [resendCooldown]);
 
   useEffect(() => {
     if (showLoginCam || mode === 'enroll_face') {
@@ -103,18 +118,33 @@ export default function AuthPage() {
     try {
       if (mode === 'register') {
         if (password !== confirmPassword) throw new Error('Passwords do not match.');
+        const cleanDigits = phoneNumber.replace(/[^\d+]/g, '').trim();
+        if (!cleanDigits) throw new Error('Enter your mobile number to receive the verification OTP.');
+        const fullPhone = cleanDigits.startsWith('+') ? cleanDigits : `${countryCode}${cleanDigits}`;
         const res = await api('auth/register/', 'POST', {
           name,
           email,
+          phone_number: fullPhone,
+          country_code: countryCode,
           password,
           confirm_password: confirmPassword,
           accept_terms: acceptTerms,
           search_analytics_consent: searchConsent,
         });
         if (res.csrf) setCsrfToken(res.csrf);
+        setOtpMeta({ maskedPhone: res.masked_phone || fullPhone, channel: res.delivery_channel || 'sms' });
+        setOtpDigits(['', '', '', '', '', '']);
+        setResendCooldown(res.cooldown_seconds || 60);
+        setMode('verify_otp');
+        setNotice(res.message || `Enter the 6-digit OTP sent to ${res.masked_phone || fullPhone}.`);
+      } else if (mode === 'verify_otp') {
+        const otp = otpDigits.join('');
+        if (otp.length !== 6) throw new Error('Enter all 6 digits of your phone verification OTP.');
+        const res = await api('auth/verify/', 'POST', { email, otp });
+        if (res.csrf) setCsrfToken(res.csrf);
         setPendingUser(res.user);
         setMode('enroll_face');
-        setNotice('Account created! Now look at the camera to enroll your face.');
+        setNotice(res.message || 'Mobile verified! Now look at the camera to enroll your face.');
       } else if (mode === 'login') {
         const res = await api('auth/login/', 'POST', { email, password, remember_me: rememberMe });
         if (res.csrf) setCsrfToken(res.csrf);
@@ -136,7 +166,81 @@ export default function AuthPage() {
         setMode('login');
       }
     } catch (err) {
+      if (err?.data?.requires_otp) {
+        setOtpDigits(['', '', '', '', '', '']);
+        setMode('verify_otp');
+      }
       setError(typeof err?.message === 'string' && err.message ? err.message : 'Request failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (resendCooldown > 0 || busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api('auth/resend-otp/', 'POST', { email });
+      setResendCooldown(res.cooldown_seconds || 60);
+      setOtpDigits(['', '', '', '', '', '']);
+      setNotice(res.message || 'A new verification OTP has been sent.');
+    } catch (err) {
+      setError(typeof err?.message === 'string' && err.message ? err.message : 'Could not resend OTP.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOtpDigitChange = (idx, raw) => {
+    const cleaned = raw.replace(/\D/g, '');
+    if (cleaned.length > 1) {
+      const next = [...otpDigits];
+      cleaned.slice(0, 6).split('').forEach((ch, offset) => {
+        if (idx + offset < 6) next[idx + offset] = ch;
+      });
+      setOtpDigits(next);
+      const focusIdx = Math.min(5, idx + cleaned.length);
+      otpInputsRef.current[focusIdx]?.focus();
+      return;
+    }
+    const next = [...otpDigits];
+    next[idx] = cleaned;
+    setOtpDigits(next);
+    if (cleaned && idx < 5) {
+      otpInputsRef.current[idx + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (idx, e) => {
+    if (e.key === 'Backspace' && !otpDigits[idx] && idx > 0) {
+      otpInputsRef.current[idx - 1]?.focus();
+    }
+  };
+
+  const handleGoogleCredential = async (credential) => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api('auth/google/', 'POST', {
+        credential,
+        accept_terms: acceptTerms,
+        search_analytics_consent: searchConsent,
+      });
+      if (res.csrf) setCsrfToken(res.csrf);
+      sessionStorage.removeItem('nexus_just_logged_out');
+      if (res.created && !res.user?.face_enrolled) {
+        setPendingUser(res.user);
+        setMode('enroll_face');
+        setNotice('Google account registered! Enroll Face ID or skip directly to your workspace.');
+      } else {
+        setUser(res.user);
+        navigate('/dashboard');
+      }
+    } catch (err) {
+      setError(typeof err?.message === 'string' && err.message ? err.message : 'Google authentication failed.');
     } finally {
       setBusy(false);
     }
@@ -275,7 +379,7 @@ export default function AuthPage() {
               <div className="space-y-4">
                 <div>
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
-                    Step 2 of 2 · Camera Face Setup
+                    Step 3 of 3 · Optional Camera Face Setup
                   </span>
                   <h2 className="text-2xl font-bold mt-1">Enroll your face</h2>
                   <p className="text-xs text-slate-400 mt-1">
@@ -329,13 +433,16 @@ export default function AuthPage() {
                 <div>
                   <h2 className="text-2xl font-bold">
                     {mode === 'register' && 'Create your account'}
+                    {mode === 'verify_otp' && 'Verify your mobile number'}
                     {mode === 'login' && 'Welcome back'}
                     {mode === 'reset_req' && 'Reset your password'}
                     {mode === 'reset_confirm' && 'Enter reset code'}
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
                     {mode === 'register'
-                      ? 'Step 1 of 2: Account details, then open camera to save your face.'
+                      ? 'Register with Google or enter your details for mobile OTP verification.'
+                      : mode === 'verify_otp'
+                      ? `Step 2 of 3 · Enter the 6-digit code sent to ${otpMeta.maskedPhone || 'your number'}.`
                       : 'Your intelligent workspace awaits.'}
                   </p>
                 </div>
@@ -395,15 +502,73 @@ export default function AuthPage() {
                   </div>
                 )}
 
-                {mode === 'login' && (
-                  <div className="flex items-center gap-3 text-[11px] text-slate-500">
-                    <span className="h-px flex-1 bg-[#252833]" />
-                    <span>OR SIGN IN WITH EMAIL</span>
-                    <span className="h-px flex-1 bg-[#252833]" />
+                {(mode === 'login' || mode === 'register') && (
+                  <div className="space-y-3">
+                    <GoogleSignInButton
+                      mode={mode}
+                      disabled={busy}
+                      onCredential={handleGoogleCredential}
+                      onError={(msg) => setError(msg)}
+                    />
+                    <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                      <span className="h-px flex-1 bg-[#252833]" />
+                      <span>{mode === 'register' ? 'OR REGISTER WITH EMAIL & MOBILE' : 'OR SIGN IN WITH EMAIL'}</span>
+                      <span className="h-px flex-1 bg-[#252833]" />
+                    </div>
                   </div>
                 )}
 
                 <form onSubmit={handleSubmit} className="space-y-4">
+                  {mode === 'verify_otp' && (
+                    <div className="space-y-4">
+                      <div className="p-3 rounded-xl bg-[#171922] border border-[#252833] text-xs text-slate-300 flex items-center gap-2.5">
+                        <Phone className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <span>
+                          {otpMeta.channel === 'console'
+                            ? `Dev Console Mode: check your Django backend terminal for the 6-digit OTP for ${otpMeta.maskedPhone || 'your number'}.`
+                            : `6-digit SMS verification code sent to ${otpMeta.maskedPhone || 'your mobile number'}. Valid for 5 minutes.`}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        {otpDigits.map((digit, idx) => (
+                          <input
+                            key={idx}
+                            ref={(el) => { otpInputsRef.current[idx] = el; }}
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            value={digit}
+                            onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
+                            onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                            aria-label={`OTP digit ${idx + 1}`}
+                            className="w-11 h-12 text-center text-lg font-bold rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-cyan-400 text-white"
+                          />
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-between text-xs">
+                        <button
+                          type="button"
+                          disabled={busy || resendCooldown > 0}
+                          onClick={handleResendOtp}
+                          className="text-cyan-400 hover:underline disabled:opacity-50 inline-flex items-center gap-1"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          {resendCooldown > 0 ? `Resend OTP in ${resendCooldown}s` : 'Resend OTP'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => { setMode('register'); setError(''); setNotice(''); }}
+                          className="text-slate-400 hover:text-white"
+                        >
+                          ← Edit details
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {mode === 'register' && (
                     <label className="block space-y-1.5 text-xs font-medium">
                       <span>Full name</span>
@@ -417,19 +582,54 @@ export default function AuthPage() {
                     </label>
                   )}
 
-                  <label className="block space-y-1.5 text-xs font-medium">
-                    <span>Email address</span>
-                    <input
-                      type="email"
-                      name="email"
-                      required
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="Enter your email"
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
-                    />
-                  </label>
+                  {mode !== 'verify_otp' && (
+                    <label className="block space-y-1.5 text-xs font-medium">
+                      <span>Email address</span>
+                      <input
+                        type="email"
+                        name="email"
+                        required
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="Enter your email"
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
+                      />
+                    </label>
+                  )}
+
+                  {mode === 'register' && (
+                    <label className="block space-y-1.5 text-xs font-medium">
+                      <span>Mobile number (OTP verification)</span>
+                      <div className="flex gap-2">
+                        <select
+                          aria-label="Country code"
+                          value={countryCode}
+                          onChange={(e) => setCountryCode(e.target.value)}
+                          className="w-24 px-2 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-xs"
+                        >
+                          <option value="+91">IN +91</option>
+                          <option value="+1">US +1</option>
+                          <option value="+44">UK +44</option>
+                          <option value="+61">AU +61</option>
+                          <option value="+971">AE +971</option>
+                          <option value="+65">SG +65</option>
+                          <option value="+49">DE +49</option>
+                          <option value="+81">JP +81</option>
+                        </select>
+                        <input
+                          type="tel"
+                          name="phone"
+                          required
+                          autoComplete="tel-national"
+                          value={phoneNumber}
+                          onChange={(e) => setPhoneNumber(e.target.value)}
+                          placeholder="9876543210"
+                          className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
+                        />
+                      </div>
+                    </label>
+                  )}
 
                   {mode === 'reset_confirm' && (
                     <label className="block space-y-1.5 text-xs font-medium">
@@ -539,7 +739,9 @@ export default function AuthPage() {
                     {busy
                       ? 'Please wait…'
                       : mode === 'register'
-                      ? 'Continue to Camera Face Setup'
+                      ? 'Send Phone OTP & Continue'
+                      : mode === 'verify_otp'
+                      ? 'Verify OTP & Continue'
                       : mode === 'reset_req'
                       ? 'Send reset code'
                       : mode === 'reset_confirm'

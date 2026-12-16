@@ -43,6 +43,8 @@ urlpatterns = [
     path('api/v1/auth/resend-otp/', v.resend_otp),
     path('api/v1/auth/verify/', v.verify),
     path('api/v1/auth/login/', v.signin),
+    path('api/v1/auth/google/', v.google_auth),
+    path('api/auth/google/', v.google_auth),
     path('api/v1/auth/password-reset/request/', v.password_reset_request),
     path('api/v1/auth/password-reset/confirm/', v.password_reset_confirm),
     path('api/v1/auth/logout/', v.signout),

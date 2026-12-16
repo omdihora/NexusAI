@@ -20,6 +20,8 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.views.decorators.csrf import csrf_protect
 from drf_spectacular.utils import OpenApiTypes, extend_schema
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
 from rest_framework.decorators import api_view, parser_classes, permission_classes, throttle_classes
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -80,6 +82,14 @@ from services.face_engine.face import (
 from services.model_router.router import select_best_model, select_candidate_models
 from services.multimodal.processor import process_uploaded_file
 from services.rag_engine.rag import index_pages_as_knowledge_doc, retrieve_chunks
+from services.sms_service import (
+    SMSConfigurationError,
+    SMSDeliveryError,
+    mask_phone_number,
+    normalize_phone_number,
+    send_sms_otp,
+    sms_provider_configured,
+)
 from .models import AttachmentVisualAsset, Conversation, ConversationAttachment, Message, Verification
 
 
@@ -196,6 +206,8 @@ def profile_dict(u: User) -> dict:
         'shared_support_access': p.shared_support_access,
         'privacy_notice_version': ps.privacy_notice_version,
         'auth_provider': p.auth_provider,
+        'phone_number': p.phone_number,
+        'phone_verified': p.phone_verified,
         'passkey_count': u.passkeys.filter(is_active=True).count(),
         'face_enrolled': FaceTemplate.objects.filter(user=u, is_active=True, consent_given=True).exists(),
         'preferences': {
@@ -250,6 +262,9 @@ def bootstrap(r):
             'registration': ps.feature_registration,
             'maintenance_mode': ps.maintenance_mode,
             'privacy_notice_version': ps.privacy_notice_version,
+            'google_auth': bool(os.getenv('GOOGLE_CLIENT_ID', '').strip()),
+            'google_client_id': os.getenv('GOOGLE_CLIENT_ID', '').strip(),
+            'sms_otp': sms_provider_configured(),
         },
     })
 
@@ -285,6 +300,8 @@ def register(r):
     if not PlatformSettings.get_solo().feature_registration:
         return error('New account registrations are temporarily paused by an administrator.', 403)
     email = str(r.data.get('email', '')).strip().lower()
+    phone_raw = str(r.data.get('phone_number', '')).strip()
+    country_code = str(r.data.get('country_code', '+91')).strip() or '+91'
     password = str(r.data.get('password', ''))
     confirm_password = r.data.get('confirm_password')
     name = str(r.data.get('name', '')).strip()[:150]
@@ -296,6 +313,10 @@ def register(r):
     if not accept_terms:
         return error('You must accept the Terms of Service and Privacy Policy.')
     try:
+        phone = normalize_phone_number(phone_raw, default_country_code=country_code)
+    except ValueError as e:
+        return error(str(e))
+    try:
         validate_email(email)
         validate_password(password)
     except ValidationError as e:
@@ -304,48 +325,85 @@ def register(r):
         return error('Enter a name and email of at most 150 characters.')
 
     existing = User.objects.filter(username=email).first()
-    if existing:
+    if existing and existing.is_active:
         return error('Account already exists. Please sign in.')
+    if UserProfile.objects.filter(phone_number=phone, phone_verified=True).exclude(user=existing).exists():
+        return error('This mobile number is already registered with another account.')
 
-    with transaction.atomic():
-        u = User.objects.create_user(
-            username=email,
-            email=email,
-            password=password,
-            first_name=name,
-            is_active=True,
-        )
-        UserProfile.objects.create(
-            user=u,
-            auth_provider='email',
-            search_analytics_consent=search_analytics_consent,
-            webauthn_user_handle=secrets.token_bytes(32),
-            terms_accepted_at=timezone.now(),
-        )
-        Notification.objects.create(
-            user=u,
-            title='Welcome to Nexus AI',
-            message='Your account is active. You can register Face / Biometric Passkey login in Settings -> Security.',
-            kind='success',
-        )
-        _audit(r, 'auth.register', target=email, user=u)
+    otp = f'{secrets.randbelow(1000000):06d}'
+    now = timezone.now()
+    try:
+        with transaction.atomic():
+            if existing and not existing.is_active:
+                u = existing
+                u.first_name = name
+                u.set_password(password)
+                u.save(update_fields=['first_name', 'password'])
+                prof = _ensure_profile(u)
+                prof.phone_number = phone
+                prof.phone_verified = False
+                prof.search_analytics_consent = search_analytics_consent
+                prof.terms_accepted_at = now
+                prof.save(update_fields=['phone_number', 'phone_verified', 'search_analytics_consent', 'terms_accepted_at'])
+            else:
+                u = User.objects.create_user(
+                    username=email,
+                    email=email,
+                    password=password,
+                    first_name=name,
+                    is_active=False,
+                )
+                UserProfile.objects.create(
+                    user=u,
+                    auth_provider='email',
+                    phone_number=phone,
+                    phone_verified=False,
+                    search_analytics_consent=search_analytics_consent,
+                    webauthn_user_handle=secrets.token_bytes(32),
+                    terms_accepted_at=now,
+                )
 
-    login(r, u, backend='django.contrib.auth.backends.ModelBackend')
-    _mark_recent_auth(r)
-    _track_session(r, u)
+            Verification.objects.update_or_create(
+                user=u,
+                defaults={
+                    'phone_number': phone,
+                    'channel': 'phone',
+                    'digest': digest('nexus-phone-otp', u.pk, f'{phone}:{otp}'),
+                    'expires': now + datetime.timedelta(minutes=5),
+                    'attempts': 0,
+                    'last_sent_at': now,
+                },
+            )
+            sms_res = send_sms_otp(phone, otp, expires_minutes=5)
+            _audit(r, 'auth.register_otp_sent', target=email, user=u, metadata={'masked_phone': mask_phone_number(phone), 'channel': sms_res['channel']})
+    except (SMSConfigurationError, SMSDeliveryError) as exc:
+        return error(str(exc), 503)
+
     record_activity_event(
         request=r,
         user=u,
         category='auth',
-        action='auth.register',
+        action='auth.register_otp_sent',
         feature='registration',
-        status='success',
+        status='pending',
         status_code=201,
+        metadata={'masked_phone': mask_phone_number(phone), 'channel': sms_res['channel']},
+    )
+    masked = mask_phone_number(phone)
+    msg = (
+        f'We sent a 6-digit verification code to {masked}. Enter it below to activate your account.'
+        if sms_res['channel'] == 'sms'
+        else f'Verification OTP generated for {masked} (check the Django dev console).'
     )
     return Response(
         {
-            'message': 'Account created and signed in.',
-            'user': profile_dict(u),
+            'requires_otp': True,
+            'email': email,
+            'masked_phone': masked,
+            'delivery_channel': sms_res['channel'],
+            'expires_in_seconds': 300,
+            'cooldown_seconds': 60,
+            'message': msg,
             'csrf': get_token(r),
         },
         status=201,
@@ -356,6 +414,7 @@ def register(r):
 @csrf_protect
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
 def resend_otp(r):
     email = str(r.data.get('email', '')).strip().lower()
     if not email:
@@ -370,19 +429,42 @@ def resend_otp(r):
             remaining = int(60 - (now - v.last_sent_at).total_seconds())
             return error(f'Please wait {max(1, remaining)} seconds before requesting another code.', 429)
         otp = f'{secrets.randbelow(1000000):06d}'
+        prof = _ensure_profile(u)
+        phone = (v.phone_number if v and v.phone_number else prof.phone_number).strip()
+        if phone:
+            new_digest = digest('nexus-phone-otp', u.pk, f'{phone}:{otp}')
+            channel = 'phone'
+        else:
+            new_digest = digest('nexus-otp', u.pk, otp)
+            channel = 'email'
         if v:
-            v.digest = digest('nexus-otp', u.pk, otp)
+            v.phone_number = phone
+            v.channel = channel
+            v.digest = new_digest
             v.expires = now + datetime.timedelta(minutes=5)
             v.attempts = 0
             v.last_sent_at = now
-            v.save(update_fields=['digest', 'expires', 'attempts', 'last_sent_at'])
+            v.save(update_fields=['phone_number', 'channel', 'digest', 'expires', 'attempts', 'last_sent_at'])
         else:
             Verification.objects.create(
                 user=u,
-                digest=digest('nexus-otp', u.pk, otp),
+                phone_number=phone,
+                channel=channel,
+                digest=new_digest,
                 expires=now + datetime.timedelta(minutes=5),
                 last_sent_at=now,
             )
+        if channel == 'phone' and phone:
+            try:
+                sms_res = send_sms_otp(phone, otp, expires_minutes=5)
+            except (SMSConfigurationError, SMSDeliveryError) as exc:
+                return error(str(exc), 503)
+            msg = (
+                f'New verification code sent to {mask_phone_number(phone)}.'
+                if sms_res['channel'] == 'sms'
+                else f'New dev console OTP generated for {mask_phone_number(phone)}.'
+            )
+            return Response({'message': msg, 'cooldown_seconds': 60, 'delivery_channel': sms_res['channel']})
         try:
             send_mail(
                 'Nexus AI verification code',
@@ -403,26 +485,54 @@ def resend_otp(r):
 def verify(r):
     email = str(r.data.get('email', '')).lower().strip()
     otp = str(r.data.get('otp', '')).strip()
+    if not email or len(otp) != 6 or not otp.isdigit():
+        return error('Enter a valid 6-digit verification code.')
     with transaction.atomic():
         v = Verification.objects.select_for_update().filter(user__username=email).first()
         if not v or v.expires < timezone.now() or v.attempts >= 5:
-            return error('Invalid or expired code.')
+            return error('Invalid or expired verification code.')
         v.attempts += 1
         v.save(update_fields=['attempts'])
-        if not constant_time_compare(v.digest, digest('nexus-otp', v.user.pk, otp)):
-            return error('Invalid or expired code.')
+        if v.channel == 'phone' and v.phone_number:
+            expected = digest('nexus-phone-otp', v.user.pk, f'{v.phone_number}:{otp}')
+        else:
+            expected = digest('nexus-otp', v.user.pk, otp)
+        if not constant_time_compare(v.digest, expected):
+            return error('Invalid or expired verification code.')
         u = v.user
         u.is_active = True
         u.save(update_fields=['is_active'])
+        prof = _ensure_profile(u)
+        if v.phone_number:
+            prof.phone_number = v.phone_number
+            prof.phone_verified = True
+            prof.save(update_fields=['phone_number', 'phone_verified'])
         v.delete()
         Notification.objects.create(
             user=u,
             title='Welcome to Nexus AI',
-            message='Your email is verified. Explore Chat, Agents, Model Arena, and Knowledge Base.',
+            message='Your mobile number is verified and your account is active. You can enroll Face ID or passkeys in Settings -> Security.',
             kind='success',
         )
         _audit(r, 'auth.verify', target=email, user=u)
-    return Response({'message': 'Email verified. Please sign in.'})
+    login(r, u, backend='django.contrib.auth.backends.ModelBackend')
+    _mark_recent_auth(r)
+    _track_session(r, u)
+    record_activity_event(
+        request=r,
+        user=u,
+        category='auth',
+        action='auth.verify',
+        feature='phone_otp',
+        status='success',
+        status_code=200,
+    )
+    return Response({
+        'verified': True,
+        'message': 'Phone number verified! Continue to Face Setup or open workspace.',
+        'user': profile_dict(u),
+        'csrf': get_token(r),
+    })
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
@@ -437,6 +547,15 @@ def signin(r):
     u = authenticate(r, username=email, password=password)
     if not u:
         cand = User.objects.filter(username=email).first()
+        if cand and not cand.is_active and cand.check_password(password) and Verification.objects.filter(user=cand).exists():
+            return Response(
+                {
+                    'error': 'Please verify the 6-digit OTP sent to your registered phone number before signing in.',
+                    'requires_otp': True,
+                    'email': email,
+                },
+                status=403,
+            )
         record_activity_event(
             request=r,
             user=cand,
@@ -478,6 +597,128 @@ def signin(r):
         status_code=200,
     )
     return Response({'user': profile_dict(u), 'csrf': get_token(r)})
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@csrf_protect
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([AuthRateThrottle])
+def google_auth(r):
+    """
+    Verify Google Identity Services ID token server-side and sign in or register user.
+    Validates signature, issuer, audience (GOOGLE_CLIENT_ID), expiration, and email_verified.
+    """
+    client_id = os.getenv('GOOGLE_CLIENT_ID', '').strip()
+    if not client_id:
+        return error('Google OAuth is not configured on the server (missing GOOGLE_CLIENT_ID).', 503)
+
+    credential = str(r.data.get('credential', '')).strip()
+    if not credential:
+        return error('Google identity credential is required.')
+
+    try:
+        info = google_id_token.verify_oauth2_token(
+            credential,
+            google_requests.Request(),
+            client_id,
+        )
+    except Exception:
+        return error('Invalid or expired Google identity token.', 401)
+
+    if info.get('iss') not in ('accounts.google.com', 'https://accounts.google.com'):
+        return error('Invalid Google token issuer.', 401)
+    if info.get('email_verified') is not True:
+        return error('Your Google account email must be verified before signing in.', 403)
+
+    sub = str(info.get('sub', '')).strip()
+    email = str(info.get('email', '')).strip().lower()
+    name = str(info.get('name', '') or email.split('@')[0]).strip()[:150]
+    picture = str(info.get('picture', '')).strip()[:500]
+    if not sub or not email or len(email) > 150:
+        return error('Incomplete profile information returned by Google.', 400)
+
+    accept_terms = r.data.get('accept_terms', True)
+    search_analytics_consent = bool(r.data.get('search_analytics_consent', False))
+
+    prof = UserProfile.objects.filter(google_sub=sub).select_related('user').first()
+    u = prof.user if prof else User.objects.filter(Q(username=email) | Q(email__iexact=email)).first()
+    created = False
+
+    if u:
+        prof = _ensure_profile(u)
+        if prof.google_sub and prof.google_sub != sub:
+            return error('Google identity does not match the linked account for this email.', 403)
+        if prof.account_status != 'active':
+            return error(f'Account is {prof.account_status}. {prof.suspended_reason or "Contact an administrator."}'.strip(), 403)
+        changed_fields = []
+        if not prof.google_sub:
+            prof.google_sub = sub
+            changed_fields.append('google_sub')
+        if picture and not prof.avatar_url:
+            prof.avatar_url = picture
+            changed_fields.append('avatar_url')
+        if changed_fields:
+            prof.save(update_fields=changed_fields)
+        if not u.is_active:
+            # Verify email ownership if an earlier unverified registration matches Google email
+            u.is_active = True
+            u.save(update_fields=['is_active'])
+            Verification.objects.filter(user=u).delete()
+        _audit(r, 'auth.google_login', target=email, user=u)
+    else:
+        if not PlatformSettings.get_solo().feature_registration:
+            return error('New account registrations are temporarily paused by an administrator.', 403)
+        if not accept_terms:
+            return error('You must accept the Terms of Service and Privacy Policy.')
+        created = True
+        with transaction.atomic():
+            u = User(
+                username=email,
+                email=email,
+                first_name=name,
+                is_active=True,
+            )
+            u.set_unusable_password()
+            u.save()
+            UserProfile.objects.create(
+                user=u,
+                auth_provider='google',
+                google_sub=sub,
+                avatar_url=picture,
+                search_analytics_consent=search_analytics_consent,
+                webauthn_user_handle=secrets.token_bytes(32),
+                terms_accepted_at=timezone.now(),
+            )
+            Notification.objects.create(
+                user=u,
+                title='Welcome to Nexus AI',
+                message='Registered with Google. You can optionally add Face ID or Passkeys in Settings -> Security.',
+                kind='success',
+            )
+            _audit(r, 'auth.google_register', target=email, user=u)
+
+    login(r, u, backend='django.contrib.auth.backends.ModelBackend')
+    _mark_recent_auth(r)
+    _track_session(r, u)
+    record_activity_event(
+        request=r,
+        user=u,
+        category='auth',
+        action='auth.google_register' if created else 'auth.google_login',
+        feature='google_oauth',
+        status='success',
+        status_code=201 if created else 200,
+    )
+    return Response(
+        {
+            'user': profile_dict(u),
+            'created': created,
+            'message': 'Google account registered and signed in.' if created else 'Signed in with Google.',
+            'csrf': get_token(r),
+        },
+        status=201 if created else 200,
+    )
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
