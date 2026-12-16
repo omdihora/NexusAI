@@ -26,7 +26,7 @@ function loadGoogleGsiScript() {
   return gsiScriptPromise;
 }
 
-export default function GoogleSignInButton({ mode = 'login', disabled = false, onCredential, onError }) {
+export default function GoogleSignInButton({ mode = 'login', disabled = false, enableOneTap = false, onCredential, onError }) {
   const { platformFeatures } = useAuth();
   const btnRef = useRef(null);
   const onCredRef = useRef(onCredential);
@@ -50,6 +50,21 @@ export default function GoogleSignInButton({ mode = 'login', disabled = false, o
     let cancelled = false;
     setStatus('loading');
 
+    const renderBtn = () => {
+      if (cancelled || !btnRef.current || !window.google?.accounts?.id) return;
+      btnRef.current.innerHTML = '';
+      const containerWidth = Math.min(384, Math.max(260, btnRef.current.offsetWidth || 320));
+      window.google.accounts.id.renderButton(btnRef.current, {
+        type: 'standard',
+        theme: 'filled_black',
+        size: 'large',
+        shape: 'pill',
+        text: mode === 'register' ? 'signup_with' : 'continue_with',
+        width: containerWidth,
+        logo_alignment: 'left',
+      });
+    };
+
     loadGoogleGsiScript()
       .then(() => {
         if (cancelled || !btnRef.current || !window.google?.accounts?.id) return;
@@ -64,19 +79,22 @@ export default function GoogleSignInButton({ mode = 'login', disabled = false, o
           },
           auto_select: false,
           cancel_on_tap_outside: true,
+          use_fedcm_for_prompt: true,
         });
-        btnRef.current.innerHTML = '';
-        const containerWidth = Math.min(384, Math.max(260, btnRef.current.offsetWidth || 320));
-        window.google.accounts.id.renderButton(btnRef.current, {
-          type: 'standard',
-          theme: 'filled_black',
-          size: 'large',
-          shape: 'pill',
-          text: mode === 'register' ? 'signup_with' : 'continue_with',
-          width: containerWidth,
-          logo_alignment: 'left',
-        });
+        renderBtn();
         setStatus('ready');
+
+        if (
+          enableOneTap &&
+          typeof sessionStorage !== 'undefined' &&
+          sessionStorage.getItem('nexus_just_logged_out') !== '1'
+        ) {
+          try {
+            window.google.accounts.id.prompt();
+          } catch {
+            // One Tap silently falls back to standard button if browser suppresses prompt
+          }
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -85,10 +103,26 @@ export default function GoogleSignInButton({ mode = 'login', disabled = false, o
         }
       });
 
+    let ro;
+    if (typeof ResizeObserver !== 'undefined' && btnRef.current) {
+      ro = new ResizeObserver(() => {
+        if (window.google?.accounts?.id) renderBtn();
+      });
+      ro.observe(btnRef.current);
+    }
+
     return () => {
       cancelled = true;
+      ro?.disconnect();
+      if (window.google?.accounts?.id) {
+        try {
+          window.google.accounts.id.cancel();
+        } catch {
+          // ignore
+        }
+      }
     };
-  }, [clientId, mode]);
+  }, [clientId, mode, enableOneTap]);
 
   if (!clientId) {
     return (
@@ -100,9 +134,9 @@ export default function GoogleSignInButton({ mode = 'login', disabled = false, o
 
   return (
     <div className={`w-full flex flex-col items-center ${disabled ? 'opacity-50 pointer-events-none' : ''}`}>
-      <div ref={btnRef} className="w-full flex justify-center min-h-[42px]" />
+      <div ref={btnRef} className="w-full flex justify-center min-h-[44px]" />
       {status === 'loading' && (
-        <div className="text-[11px] text-slate-500 mt-1">Loading Google Sign-In…</div>
+        <div className="text-[11px] text-slate-500 mt-1">Connecting Google Sign-In…</div>
       )}
     </div>
   );

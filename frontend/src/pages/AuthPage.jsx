@@ -330,11 +330,23 @@ export default function AuthPage() {
       });
       if (res.csrf) setCsrfToken(res.csrf);
       sessionStorage.removeItem('nexus_just_logged_out');
-      if (res.created && !res.user?.face_enrolled) {
+      if (res.requires_otp) {
+        setEmail(res.email || '');
+        setOtpMeta({
+          maskedEmail: res.masked_email || res.email || '',
+          provider: res.provider || 'resend',
+          deliveryMode: res.delivery_mode || 'testing',
+          purpose: res.purpose || 'register',
+        });
+        setOtpDigits(['', '', '', '', '', '']);
+        setResendCooldown(res.cooldown_seconds || 60);
+        setMode('verify_otp');
+        setNotice(res.message || 'Google account verified! Enter the 6-digit OTP sent to your email.');
+      } else if (!res.user?.face_enrolled) {
         setPendingUser(res.user);
         setFaceVerified(false);
         setMode('enroll_face');
-        setNotice('Google account verified! Complete the compulsory camera Face ID scan to finish registration.');
+        setNotice('Complete the compulsory camera Face ID scan to finish setup.');
       } else {
         setUser(res.user);
         navigate('/dashboard');
@@ -595,6 +607,7 @@ export default function AuthPage() {
                     <GoogleSignInButton
                       mode={mode}
                       disabled={busy}
+                      enableOneTap={mode === 'login'}
                       onCredential={handleGoogleCredential}
                       onError={(msg) => setError(msg)}
                     />

@@ -963,8 +963,11 @@ def google_auth(r):
     prof = UserProfile.objects.filter(google_sub=sub).select_related('user').first()
     u = prof.user if prof else User.objects.filter(Q(username=email) | Q(email__iexact=email)).first()
     created = False
+    now = timezone.now()
+    cooldown = otp_resend_seconds()
 
-    if u:
+    # Existing active account -> instant real-time Google sign-in
+    if u and u.is_active:
         prof = _ensure_profile(u)
         if prof.google_sub and prof.google_sub != sub:
             return error('Google identity does not match the linked account for this email.', 403)
@@ -982,62 +985,132 @@ def google_auth(r):
             changed_fields.append('email_verified')
         if changed_fields:
             prof.save(update_fields=changed_fields)
-        if not u.is_active:
-            # Verify email ownership if an earlier unverified registration matches Google email
-            u.is_active = True
-            u.save(update_fields=['is_active'])
-            Verification.objects.filter(user=u).delete()
         _audit(r, 'auth.google_login', target=email, user=u)
-    else:
+        login(r, u, backend='django.contrib.auth.backends.ModelBackend')
+        _mark_recent_auth(r)
+        _track_session(r, u)
+        record_activity_event(
+            request=r,
+            user=u,
+            category='auth',
+            action='auth.google_login',
+            feature='google_oauth',
+            status='success',
+            status_code=200,
+        )
+        return Response(
+            {
+                'user': profile_dict(u),
+                'created': False,
+                'requires_otp': False,
+                'message': 'Signed in with Google.',
+                'csrf': get_token(r),
+            },
+            status=200,
+        )
+
+    # New Google account (or previously unverified account) -> require Email OTP verification
+    if not u:
         if not PlatformSettings.get_solo().feature_registration:
             return error('New account registrations are temporarily paused by an administrator.', 403)
         if not accept_terms:
             return error('You must accept the Terms of Service and Privacy Policy.')
         created = True
-        with transaction.atomic():
-            u = User(
-                username=email,
-                email=email,
-                first_name=name,
-                is_active=True,
-            )
-            u.set_unusable_password()
-            u.save()
-            UserProfile.objects.create(
-                user=u,
-                auth_provider='google',
-                email_verified=True,
-                google_sub=sub,
-                avatar_url=picture,
-                search_analytics_consent=search_analytics_consent,
-                webauthn_user_handle=secrets.token_bytes(32),
-                terms_accepted_at=timezone.now(),
-            )
-            Notification.objects.create(
-                user=u,
-                title='Welcome to Nexus AI',
-                message='Registered with Google. You can optionally add Face ID or Passkeys in Settings -> Security.',
-                kind='success',
-            )
-            _audit(r, 'auth.google_register', target=email, user=u)
+    else:
+        prof = _ensure_profile(u)
+        if prof.google_sub and prof.google_sub != sub:
+            return error('Google identity does not match the linked account for this email.', 403)
+        if prof.account_status != 'active':
+            return error(f'Account is {prof.account_status}. {prof.suspended_reason or "Contact an administrator."}'.strip(), 403)
+        existing_v = Verification.objects.filter(user=u).first()
+        if existing_v and existing_v.locked_until and existing_v.locked_until > now:
+            mins = max(1, int((existing_v.locked_until - now).total_seconds() // 60) + 1)
+            return error(f'Verification is temporarily locked due to repeated failed attempts. Try again in {mins} minute(s).', 429)
+        if existing_v and (now - existing_v.last_sent_at).total_seconds() < cooldown:
+            rem = max(1, int(cooldown - (now - existing_v.last_sent_at).total_seconds()))
+            return error(f'An OTP email was already sent recently. Wait {rem}s before requesting another.', 429)
 
-    login(r, u, backend='django.contrib.auth.backends.ModelBackend')
-    _mark_recent_auth(r)
-    _track_session(r, u)
+    try:
+        with transaction.atomic():
+            if not u:
+                u = User(
+                    username=email,
+                    email=email,
+                    first_name=name,
+                    is_active=False,
+                )
+                u.set_unusable_password()
+                u.save()
+                UserProfile.objects.create(
+                    user=u,
+                    auth_provider='google',
+                    email_verified=False,
+                    google_sub=sub,
+                    avatar_url=picture,
+                    search_analytics_consent=search_analytics_consent,
+                    webauthn_user_handle=secrets.token_bytes(32),
+                    terms_accepted_at=now,
+                )
+            else:
+                prof = _ensure_profile(u)
+                upd = []
+                if not prof.google_sub:
+                    prof.google_sub = sub
+                    upd.append('google_sub')
+                if picture and not prof.avatar_url:
+                    prof.avatar_url = picture
+                    upd.append('avatar_url')
+                if not u.first_name and name:
+                    u.first_name = name
+                    u.save(update_fields=['first_name'])
+                if upd:
+                    prof.save(update_fields=upd)
+
+            mail_res = _issue_email_otp(r, u, email, 'register')
+            _audit(r, 'auth.google_otp_sent', target=email, user=u, metadata={'provider': mail_res['provider'], 'mode': mail_res['mode']})
+    except EmailQuotaExceededError as exc:
+        _record_email_log(r, recipient_email=email, category='registration_otp', provider='resend', delivery_status='quota_blocked', error_detail=str(exc))
+        return error(str(exc), 429)
+    except (EmailConfigurationError, EmailDeliveryError) as exc:
+        _record_email_log(r, recipient_email=email, category='registration_otp', provider='resend' if resend_configured() else 'console', delivery_status='error', error_detail=str(exc))
+        return error(str(exc), 503)
+
+    _record_email_log(
+        r,
+        user=u,
+        recipient_email=email,
+        category='registration_otp',
+        resend_email_id=mail_res.get('resend_email_id', ''),
+        provider=mail_res['provider'],
+        mode=mail_res['mode'],
+        delivery_status='sent',
+        verification_outcome='pending',
+        credits_used=mail_res.get('credits_used', 0),
+    )
     record_activity_event(
         request=r,
         user=u,
         category='auth',
-        action='auth.google_register' if created else 'auth.google_login',
+        action='auth.google_otp_sent',
         feature='google_oauth',
-        status='success',
+        status='pending',
         status_code=201 if created else 200,
+        metadata={'provider': mail_res['provider'], 'mode': mail_res['mode']},
     )
+    masked = mask_email(email)
     return Response(
         {
-            'user': profile_dict(u),
+            'requires_otp': True,
+            'purpose': 'register',
             'created': created,
-            'message': 'Google account registered and signed in.' if created else 'Signed in with Google.',
+            'email': email,
+            'masked_email': masked,
+            'provider': mail_res['provider'],
+            'delivery_mode': mail_res['mode'],
+            'expires_in_seconds': mail_res['expires_in_seconds'],
+            'cooldown_seconds': cooldown,
+            'max_attempts': otp_max_attempts(),
+            'message': f'Google account confirmed! Enter the 6-digit OTP sent to {masked} to complete registration.',
             'csrf': get_token(r),
         },
         status=201 if created else 200,

@@ -294,10 +294,24 @@ class NexusPlatformTests(TestCase):
         self.assertEqual(brv_res.json()['provider'], 'brevo_fallback')
         self.assertEqual(brv_res.json()['delivery_mode'], 'production')
 
-        # Google OAuth Registration + Login
-        gc = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        # Google OAuth Registration (requires OTP for new account) + Returning Real-Time Login
+        gc = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost', REMOTE_ADDR='10.0.0.93')
         g_csrf = gc.get('/api/v1/auth/bootstrap/').json()['csrf']
-        with patch.dict(os.environ, {'GOOGLE_CLIENT_ID': 'test-client-id.apps.googleusercontent.com'}):
+        g_emails = []
+
+        def _cap_g_mail(params):
+            g_emails.append(params)
+            return {'id': f're_g_{len(g_emails)}'}
+
+        with patch.dict(
+            os.environ,
+            {
+                'GOOGLE_CLIENT_ID': 'test-client-id.apps.googleusercontent.com',
+                'RESEND_API_KEY': 're_secret_test_12345',
+                'RESEND_FROM_EMAIL': 'otp@nexusai.test',
+                'RESEND_FREE_DAILY_LIMIT': '100',
+            },
+        ):
             with patch(
                 'core.views.google_id_token.verify_oauth2_token',
                 return_value={
@@ -322,17 +336,30 @@ class NexusPlatformTests(TestCase):
                     'picture': 'https://example.com/avatar.png',
                 },
             ):
-                reg_g = gc.post('/api/v1/auth/google/', {'credential': 'tok'}, format='json', HTTP_X_CSRFTOKEN=g_csrf)
-                self.assertEqual(reg_g.status_code, 201)
-                self.assertTrue(reg_g.json()['created'])
-                self.assertEqual(reg_g.json()['user']['auth_provider'], 'google')
-                self.assertIn('sessionid', gc.cookies)
+                with patch('services.email_service.resend.Emails.send', side_effect=_cap_g_mail):
+                    reg_g = gc.post('/api/v1/auth/google/', {'credential': 'tok'}, format='json', HTTP_X_CSRFTOKEN=g_csrf)
+                    self.assertEqual(reg_g.status_code, 201)
+                    self.assertTrue(reg_g.json()['created'])
+                    self.assertTrue(reg_g.json()['requires_otp'])
+                    self.assertNotIn('sessionid', gc.cookies)
 
-                # Returning login reuses account without recreating
-                g_csrf = reg_g.json()['csrf']
-                login_g = gc.post('/api/v1/auth/google/', {'credential': 'tok'}, format='json', HTTP_X_CSRFTOKEN=g_csrf)
-                self.assertEqual(login_g.status_code, 200)
-                self.assertFalse(login_g.json()['created'])
+                    g_otp = re.search(r'(\d{6})', g_emails[-1]['text']).group(1)
+                    g_csrf = reg_g.json()['csrf']
+                    ver_g = gc.post('/api/v1/auth/verify/', {'email': 'guser@example.com', 'otp': g_otp}, format='json', HTTP_X_CSRFTOKEN=g_csrf)
+                    self.assertEqual(ver_g.status_code, 200)
+                    self.assertTrue(ver_g.json()['verified'])
+                    self.assertEqual(ver_g.json()['user']['auth_provider'], 'google')
+                    self.assertIn('sessionid', gc.cookies)
+
+                    # Returning active Google account signs in immediately in real time without OTP
+                    g_csrf = ver_g.json()['csrf']
+                    gc.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=g_csrf)
+                    g_csrf = gc.get('/api/v1/auth/bootstrap/').json()['csrf']
+                    login_g = gc.post('/api/v1/auth/google/', {'credential': 'tok'}, format='json', HTTP_X_CSRFTOKEN=g_csrf)
+                    self.assertEqual(login_g.status_code, 200)
+                    self.assertFalse(login_g.json()['created'])
+                    self.assertFalse(login_g.json()['requires_otp'])
+                    self.assertIn('sessionid', gc.cookies)
 
             with patch(
                 'core.views.google_id_token.verify_oauth2_token',

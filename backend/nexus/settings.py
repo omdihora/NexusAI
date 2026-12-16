@@ -160,6 +160,7 @@ if RENDER_EXTERNAL_HOSTNAME:
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     USE_X_FORWARDED_HOST = True
+SECURE_CROSS_ORIGIN_OPENER_POLICY = 'same-origin-allow-popups'
 
 CROSS_SITE_COOKIES = os.getenv('CROSS_SITE_COOKIES', 'false' if DEBUG else 'true').lower() == 'true'
 SESSION_COOKIE_HTTPONLY = True
