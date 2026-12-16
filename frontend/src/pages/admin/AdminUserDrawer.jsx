@@ -31,6 +31,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import ProtectedImage from '../../components/ProtectedImage';
 import { api, rootHttp } from '../../services/api';
 
 const USER_TABS = [
@@ -205,26 +206,49 @@ export default function AdminUserDrawer({ userId, actorRole, onClose, onUserMuta
     <div className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-sm">
       <div className="w-full max-w-5xl h-full nexus-surface border-l border-[var(--border-color)] flex flex-col shadow-2xl">
         <div className="px-6 py-4 border-b border-[var(--border-color)] flex items-center justify-between gap-3 flex-wrap">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="px-2 py-0.5 rounded bg-white/10 font-mono text-[11px]">ID #{u?.id || userId}</span>
-              <h2 className="text-lg font-bold truncate">{u?.name || u?.email || 'User Activity Profile'}</h2>
-              {u && (
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                    u.is_online ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-500/20 text-slate-300'
-                  }`}
-                >
-                  {u.is_online ? 'Online' : 'Offline'}
-                </span>
-              )}
-              {u && (
-                <span className="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 text-[10px] font-semibold uppercase">
-                  {u.role}
-                </span>
-              )}
+          <div className="flex items-center gap-3.5 min-w-0">
+            {u?.has_face_photo && u?.face_photo_url ? (
+              <ProtectedImage
+                src={u.face_photo_url}
+                alt={u?.name || u?.email || 'User face photo'}
+                className="w-12 h-12 rounded-2xl object-cover border border-cyan-500/40 shrink-0 shadow-md"
+                fallback={
+                  <div className="w-12 h-12 rounded-2xl bg-violet-600/25 border border-violet-500/30 flex items-center justify-center text-sm font-bold text-violet-200 shrink-0">
+                    {(u?.name || u?.email || '?')[0].toUpperCase()}
+                  </div>
+                }
+              />
+            ) : (
+              <div className="w-12 h-12 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center text-sm font-bold text-slate-300 shrink-0">
+                {(u?.name || u?.email || '?')[0].toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="px-2 py-0.5 rounded bg-white/10 font-mono text-[11px]">ID #{u?.id || userId}</span>
+                <h2 className="text-lg font-bold truncate">{u?.name || u?.email || 'User Activity Profile'}</h2>
+                {u && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                      u.is_online ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-500/20 text-slate-300'
+                    }`}
+                  >
+                    {u.is_online ? 'Online' : 'Offline'}
+                  </span>
+                )}
+                {u && (
+                  <span className="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 text-[10px] font-semibold uppercase">
+                    {u.role}
+                  </span>
+                )}
+                {u?.has_face_photo && (
+                  <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 text-[10px] font-semibold">
+                    Face Photo Saved
+                  </span>
+                )}
+              </div>
+              <p className="text-xs nexus-muted truncate">{u?.email}</p>
             </div>
-            <p className="text-xs nexus-muted truncate">{u?.email}</p>
           </div>
 
           <div className="flex items-center gap-2">

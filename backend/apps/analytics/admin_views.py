@@ -45,7 +45,7 @@ from apps.analytics.totp import (
 from apps.knowledge_base.models import KnowledgeDocument
 from apps.prompts.models import ModelComparison
 from core.models import Conversation, ConversationAttachment, Message
-from services.face_engine.face import get_configured_engine, invalidate_face_template_cache
+from services.face_engine.face import decrypt_face_photo, get_configured_engine, invalidate_face_template_cache
 
 ADMIN_SESSION_TTL_SECONDS = 4 * 60 * 60
 ONLINE_WINDOW_MINUTES = 5
@@ -513,11 +513,23 @@ def admin_overview(r):
 # --- User Management & Individual User Timeline ---
 
 
-def _serialize_admin_user_row(u: User, online_ids: set[int], last_ev_map: dict, token_map: dict, conv_map: dict, req_map: dict, upload_map: dict, face_set: set[int], live_session_map: dict | None = None):
+def _serialize_admin_user_row(
+    u: User,
+    online_ids: set[int],
+    last_ev_map: dict,
+    token_map: dict,
+    conv_map: dict,
+    req_map: dict,
+    upload_map: dict,
+    face_set: set[int],
+    live_session_map: dict | None = None,
+    face_photo_set: set[int] | None = None,
+):
     prof = getattr(u, 'profile', None)
     last_ev = last_ev_map.get(u.id)
     is_online = u.id in online_ids
     live_sess = (live_session_map or {}).get(u.id) or {}
+    has_photo = u.id in (face_photo_set or set())
     return {
         'id': u.id,
         'email': u.email,
@@ -546,6 +558,8 @@ def _serialize_admin_user_row(u: User, online_ids: set[int], last_ev_map: dict, 
         'tokens_consumed': token_map.get(u.id, 0),
         'uploads': upload_map.get(u.id, 0),
         'face_enrolled': u.id in face_set,
+        'has_face_photo': has_photo,
+        'face_photo_url': f'/api/v1/admin/users/{u.id}/face-photo/' if has_photo else None,
     }
 
 
@@ -590,7 +604,9 @@ def admin_users_list(r):
     att_map = dict(ConversationAttachment.objects.filter(user_id__in=uids).values('user_id').annotate(c=Count('id')).values_list('user_id', 'c'))
     kb_map = dict(KnowledgeDocument.objects.filter(user_id__in=uids).values('user_id').annotate(c=Count('id')).values_list('user_id', 'c'))
     upload_map = {uid: att_map.get(uid, 0) + kb_map.get(uid, 0) for uid in uids}
-    face_set = set(FaceTemplate.objects.filter(user_id__in=uids, is_active=True, consent_given=True).values_list('user_id', flat=True))
+    face_qs = FaceTemplate.objects.filter(user_id__in=uids, is_active=True, consent_given=True)
+    face_set = set(face_qs.values_list('user_id', flat=True))
+    face_photo_set = set(face_qs.filter(encrypted_photo__isnull=False).values_list('user_id', flat=True))
     last_ev_map = dict(UserActivityEvent.objects.filter(user_id__in=uids).values('user_id').annotate(mx=Max('created_at')).values_list('user_id', 'mx'))
     live_session_map = {}
     for sm in UserSessionMeta.objects.filter(user_id__in=uids, last_seen_at__gte=online_cutoff, is_revoked=False).order_by('-last_seen_at'):
@@ -602,7 +618,7 @@ def admin_users_list(r):
             }
 
     results = [
-        _serialize_admin_user_row(u, online_ids, last_ev_map, token_map, conv_map, req_map, upload_map, face_set, live_session_map)
+        _serialize_admin_user_row(u, online_ids, last_ev_map, token_map, conv_map, req_map, upload_map, face_set, live_session_map, face_photo_set)
         for u in users_page
     ]
     return Response({'results': results, 'pagination': pagination})
@@ -926,6 +942,12 @@ def admin_user_detail(r, user_id: int):
             'is_online': target.id in online_ids,
             'passkey_count': PasskeyCredential.objects.filter(user=target, is_active=True).count(),
             'face_enrolled': FaceTemplate.objects.filter(user=target, is_active=True, consent_given=True).exists(),
+            'has_face_photo': FaceTemplate.objects.filter(user=target, is_active=True, consent_given=True, encrypted_photo__isnull=False).exists(),
+            'face_photo_url': (
+                f'/api/v1/admin/users/{target.id}/face-photo/'
+                if FaceTemplate.objects.filter(user=target, is_active=True, consent_given=True, encrypted_photo__isnull=False).exists()
+                else None
+            ),
             'conversations_count': Conversation.objects.filter(user=target).count(),
             'messages_count': Message.objects.filter(conversation__user=target).count(),
             'agent_runs_count': AgentExecution.objects.filter(user=target).count(),
@@ -947,6 +969,34 @@ def admin_user_detail(r, user_id: int):
         'timeline': [_ser_ev(e) for e in timeline_items],
         'timeline_pagination': tl_pag,
     })
+
+
+@extend_schema(operation_id='admin_user_face_photo', responses=OpenApiTypes.BINARY)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_user_face_photo(r, user_id: int):
+    target = User.objects.filter(pk=user_id).first()
+    if not target:
+        return Response({'error': 'User not found.'}, status=404)
+    tpl = FaceTemplate.objects.filter(user=target, is_active=True, consent_given=True).first()
+    if not tpl or not tpl.encrypted_photo:
+        return Response({'error': 'No enrolled face photo stored for this user.'}, status=404)
+    try:
+        raw = decrypt_face_photo(bytes(tpl.encrypted_photo))
+    except Exception:
+        return Response({'error': 'Failed to decrypt enrolled face photo.'}, status=500)
+    append_admin_audit(
+        request=r,
+        actor=r.user,
+        action='admin.view_face_photo',
+        target_user_id=target.id,
+        target_label=target.email,
+        metadata={'template_id': tpl.id},
+    )
+    resp = HttpResponse(raw, content_type=tpl.photo_mime_type or 'image/jpeg')
+    resp['Cache-Control'] = 'no-store'
+    resp['X-Content-Type-Options'] = 'nosniff'
+    return resp
 
 
 @extend_schema(operation_id='admin_user_shared_chat_detail', responses=OpenApiTypes.OBJECT)

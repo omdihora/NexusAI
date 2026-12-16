@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Camera, Check, Download, Edit3, KeyRound, Laptop, Palette, ScanFace, Settings, Shield, Sliders, Trash2, User } from 'lucide-react';
 import FaceCamera from '../components/FaceCamera';
 import LanguageSelector from '../components/LanguageSelector';
+import ProtectedImage from '../components/ProtectedImage';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { getUiLanguageMode, setUiLanguagePreference } from '../i18n';
@@ -27,6 +28,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
   const [uiLang, setUiLang] = useState(() => getUiLanguageMode());
   const [passkeys, setPasskeys] = useState([]);
   const [faceStatus, setFaceStatus] = useState({ enrolled: false, allow_login: false });
+  const [facePhotoVer, setFacePhotoVer] = useState(0);
   const [showFaceCam, setShowFaceCam] = useState(false);
   const [faceConsent, setFaceConsent] = useState(true);
   const [sessions, setSessions] = useState([]);
@@ -143,6 +145,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
       const { data } = await rootHttp.post('/api/auth/face/enroll/', body);
       setTimeout(() => setShowFaceCam(false), 600);
       setNotice(data.message);
+      setFacePhotoVer((v) => v + 1);
       await loadSecurity();
       return true;
     } catch (err) {
@@ -437,8 +440,39 @@ export default function SettingsPage({ onConversationsRefresh }) {
                 </span>
               </div>
               <p className="text-xs nexus-muted">
-                Automatically captures multi-angle samples with MediaPipe + InsightFace ArcFace/DeepFace and stores Fernet-encrypted embeddings only (raw camera images are discarded).
+                Automatically captures multi-angle samples with MediaPipe + InsightFace ArcFace/DeepFace and stores Fernet-encrypted facial embeddings plus your encrypted reference face photo in the database.
               </p>
+              {faceStatus.enrolled && (
+                <div className="flex items-center gap-4 p-3 rounded-xl nexus-surface border">
+                  {faceStatus.has_photo && faceStatus.photo_url ? (
+                    <ProtectedImage
+                      src={faceStatus.photo_url}
+                      alt="Your enrolled face photo"
+                      refreshKey={facePhotoVer}
+                      className="w-16 h-16 rounded-xl object-cover border border-cyan-500/40 shrink-0"
+                      fallback={
+                        <div className="w-16 h-16 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center shrink-0">
+                          <ScanFace className="w-6 h-6 text-cyan-400" />
+                        </div>
+                      }
+                    />
+                  ) : (
+                    <div className="w-16 h-16 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center shrink-0">
+                      <ScanFace className="w-6 h-6 text-cyan-400" />
+                    </div>
+                  )}
+                  <div className="min-w-0 text-xs space-y-1">
+                    <div className="font-semibold">
+                      {faceStatus.has_photo ? 'Encrypted Reference Photo Saved' : 'Face Template Enrolled (No Photo Saved Yet)'}
+                    </div>
+                    <p className="nexus-muted text-[11px]">
+                      {faceStatus.has_photo
+                        ? 'Your enrolled reference photo is Fernet-encrypted in the database and visible only to you and verified administrators. Delete your Face Template below to erase both embedding and photo.'
+                        : 'Click "Re-enroll Face with Camera" below to save an encrypted reference photo alongside your facial template.'}
+                    </p>
+                  </div>
+                </div>
+              )}
               <label className="flex items-start gap-2 text-xs nexus-muted cursor-pointer">
                 <input
                   type="checkbox"
@@ -446,7 +480,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
                   onChange={(e) => setFaceConsent(e.target.checked)}
                   className="mt-0.5 accent-violet-500"
                 />
-                <span>I consent to storing an encrypted facial template for experimental camera sign-in.</span>
+                <span>I consent to storing an encrypted facial template and enrolled reference photo for Face ID login and account verification.</span>
               </label>
 
               {showFaceCam ? (

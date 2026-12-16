@@ -42,6 +42,7 @@ import {
   YAxis,
 } from 'recharts';
 import LanguageSelector from '../components/LanguageSelector';
+import ProtectedImage from '../components/ProtectedImage';
 import { useAuth } from '../context/AuthContext';
 import { getUiLanguageMode, setUiLanguagePreference } from '../i18n';
 import { api, rootHttp } from '../services/api';
@@ -656,11 +657,31 @@ export default function AdminPortal() {
                         className="border-b border-[var(--border-color)]/50 hover:bg-violet-500/10 cursor-pointer transition"
                       >
                         <td className="py-2.5 px-2">
-                          <div className="font-semibold text-white">
-                            <span className="font-mono text-[10px] text-cyan-300 mr-1.5">#{u.id}</span>
-                            {u.name || u.email}
+                          <div className="flex items-center gap-2.5">
+                            {u.has_face_photo && u.face_photo_url ? (
+                              <ProtectedImage
+                                src={u.face_photo_url}
+                                alt={u.name || u.email}
+                                className="w-9 h-9 rounded-full object-cover border border-cyan-500/40 shrink-0"
+                                fallback={
+                                  <div className="w-9 h-9 rounded-full bg-violet-600/25 border border-violet-500/30 flex items-center justify-center text-xs font-bold text-violet-200 shrink-0">
+                                    {(u.name || u.email || '?')[0].toUpperCase()}
+                                  </div>
+                                }
+                              />
+                            ) : (
+                              <div className="w-9 h-9 rounded-full bg-white/5 border border-white/10 flex items-center justify-center text-xs font-semibold text-slate-300 shrink-0">
+                                {(u.name || u.email || '?')[0].toUpperCase()}
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="font-semibold text-white truncate">
+                                <span className="font-mono text-[10px] text-cyan-300 mr-1.5">#{u.id}</span>
+                                {u.name || u.email}
+                              </div>
+                              <div className="text-[11px] nexus-muted truncate">{u.email}</div>
+                            </div>
                           </div>
-                          <div className="text-[11px] nexus-muted">{u.email}</div>
                         </td>
                         <td className="py-2.5 px-2">
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${u.is_online ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-500/20 text-slate-400'}`}>

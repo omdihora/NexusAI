@@ -472,7 +472,7 @@ export default function AuthPage() {
         </div>
         <div className="flex items-center gap-2 text-xs text-slate-500">
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          OpenCV encrypted facial templates (no raw images saved), CSRF protection, and HTTP-only sessions.
+          OpenCV encrypted facial profiles &amp; photos, CSRF protection, and HTTP-only sessions.
         </div>
       </div>
 
@@ -525,7 +525,7 @@ export default function AuthPage() {
                     className="mt-0.5 accent-violet-500"
                   />
                   <span>
-                    I consent to saving an encrypted facial template for login. Raw camera images are discarded immediately. (Experimental 2D camera detection; keep a strong password.)
+                    I consent to saving an encrypted facial embedding and reference face photo in Nexus AI for Face ID login and account verification. You can view or delete your photo anytime in Settings.
                   </span>
                 </label>
 

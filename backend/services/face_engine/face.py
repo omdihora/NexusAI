@@ -351,6 +351,7 @@ def verify_burst_frames(
     client_liveness: dict | None = None,
     require_multi_frame: bool = True,
     fast_login: bool = False,
+    include_photo: bool = False,
 ) -> dict[str, Any]:
     """
     Processes a multi-frame burst:
@@ -423,6 +424,14 @@ def verify_burst_frames(
     total_pre_ms = decode_and_temporal_ms + sum(float(a.get('preprocess_ms') or 0) for a in analyses)
     total_inf_ms = sum(float(a.get('inference_ms') or 0) for a in analyses)
 
+    photo_bytes = None
+    if include_photo and decoded:
+        best_frame = max(
+            decoded,
+            key=lambda im: float(cv2.Laplacian(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), cv2.CV_32F).var()),
+        )
+        photo_bytes = encode_face_photo_jpeg(best_frame)
+
     return {
         'engine': analyses[0]['engine'],
         'model_name': analyses[0]['model_name'],
@@ -431,6 +440,7 @@ def verify_burst_frames(
         'antispoof_score': round(mean_spoof, 4),
         'liveness_verified': True,
         'sample_count': len(embeddings),
+        'photo_bytes': photo_bytes,
         'timings': {
             'preprocess_ms': round(total_pre_ms, 2),
             'inference_ms': round(total_inf_ms, 2),
@@ -461,6 +471,26 @@ def encrypt_embedding(vec: np.ndarray) -> bytes:
 def decrypt_embedding(token: bytes) -> np.ndarray:
     raw = _fernet().decrypt(bytes(token))
     return np.frombuffer(raw, dtype=np.float32)
+
+
+def encode_face_photo_jpeg(bgr: np.ndarray, max_width: int = 320, quality: int = 82) -> bytes:
+    """Resizes a BGR face frame cleanly and encodes it as compact JPEG bytes."""
+    h, w = bgr.shape[:2]
+    if w > max_width and w > 0:
+        new_h = max(1, int(round(h * (max_width / float(w)))))
+        bgr = cv2.resize(bgr, (max_width, new_h), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode('.jpg', bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    if not ok:
+        raise ValueError('Failed to encode face reference photo.')
+    return bytes(buf)
+
+
+def encrypt_face_photo(raw_jpeg: bytes) -> bytes:
+    return _fernet().encrypt(bytes(raw_jpeg))
+
+
+def decrypt_face_photo(token: bytes) -> bytes:
+    return _fernet().decrypt(bytes(token))
 
 
 def encrypt_template_payload(engine: str, model_name: str, embeddings: list[np.ndarray]) -> bytes:

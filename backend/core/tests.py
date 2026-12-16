@@ -1413,3 +1413,141 @@ class UniversalMultilingualTests(TestCase):
 
                 diff_cnt, tot_cnt = count_diff(en_data, parsed)
                 self.assertGreaterEqual(diff_cnt / tot_cnt, 0.60, f'{code} low translation coverage: {diff_cnt}/{tot_cnt}')
+
+    def test_enrolled_face_photo_storage_rbac_and_deletion(self):
+        import numpy as np
+        from apps.accounts.models import FaceTemplate, UserProfile
+        from apps.analytics.models import AdminAuditLog
+        from services.face_engine.face import decrypt_face_photo, encode_face_photo_jpeg
+
+        owner = User.objects.create_user(
+            username='photo_owner@example.com',
+            email='photo_owner@example.com',
+            first_name='Photo Owner',
+            password='StrongPassword123!',
+            is_active=True,
+        )
+        UserProfile.objects.update_or_create(user=owner, defaults={'email_verified': True, 'role': 'user'})
+
+        intruder = User.objects.create_user(
+            username='photo_intruder@example.com',
+            email='photo_intruder@example.com',
+            first_name='Intruder',
+            password='StrongPassword123!',
+            is_active=True,
+        )
+        UserProfile.objects.update_or_create(user=intruder, defaults={'email_verified': True, 'role': 'user'})
+
+        admin_u = User.objects.create_user(
+            username='photo_admin@example.com',
+            email='photo_admin@example.com',
+            first_name='Admin Viewer',
+            password='StrongAdminPassword123!',
+            is_active=True,
+            is_staff=True,
+        )
+        UserProfile.objects.update_or_create(user=admin_u, defaults={'email_verified': True, 'role': 'admin'})
+
+        c_owner = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf_o = c_owner.get('/api/v1/auth/bootstrap/').json()['csrf']
+        lin_o = c_owner.post(
+            '/api/v1/auth/login/',
+            {'email': 'photo_owner@example.com', 'password': 'StrongPassword123!'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf_o,
+        )
+        self.assertEqual(lin_o.status_code, 200)
+        csrf_o = lin_o.json()['csrf']
+
+        sample_bgr = np.full((120, 160, 3), 120, dtype=np.uint8)
+        sample_jpeg = encode_face_photo_jpeg(sample_bgr)
+        fake_emb = np.ones(512, dtype=np.float32) / np.sqrt(512.0)
+
+        with patch(
+            'core.views.verify_burst_frames',
+            return_value={
+                'engine': 'insightface',
+                'model_name': 'buffalo_sc',
+                'embeddings': [fake_emb, fake_emb],
+                'box': {'x': 10, 'y': 10, 'w': 60, 'h': 60, 'img_w': 160, 'img_h': 120},
+                'antispoof_score': 0.92,
+                'liveness_verified': True,
+                'sample_count': 2,
+                'photo_bytes': sample_jpeg,
+                'timings': {'preprocess_ms': 4.0, 'inference_ms': 12.0},
+            },
+        ):
+            enr = c_owner.post(
+                '/api/auth/face/enroll/',
+                {'frames': ['data:image/jpeg;base64,a', 'data:image/jpeg;base64,b'], 'consent': True, 'allow_login': True},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf_o,
+            )
+        self.assertEqual(enr.status_code, 200, enr.content)
+        self.assertTrue(enr.json()['has_photo'])
+        self.assertEqual(enr.json()['photo_url'], '/api/auth/face/photo/')
+
+        tpl = FaceTemplate.objects.get(user=owner, is_active=True)
+        self.assertIsNotNone(tpl.encrypted_photo)
+        self.assertNotEqual(bytes(tpl.encrypted_photo), sample_jpeg)
+        self.assertEqual(decrypt_face_photo(bytes(tpl.encrypted_photo)), sample_jpeg)
+
+        status_res = c_owner.get('/api/auth/face/status/')
+        self.assertEqual(status_res.status_code, 200)
+        self.assertTrue(status_res.json()['has_photo'])
+        self.assertEqual(status_res.json()['photo_url'], '/api/auth/face/photo/')
+
+        self_photo = c_owner.get('/api/auth/face/photo/')
+        self.assertEqual(self_photo.status_code, 200)
+        self.assertEqual(self_photo['Content-Type'], 'image/jpeg')
+        self.assertEqual(self_photo['Cache-Control'], 'no-store')
+        self.assertEqual(self_photo.content, sample_jpeg)
+
+        # Unauthenticated and regular user blocked from admin photo endpoint
+        anon = APIClient(HTTP_HOST='localhost')
+        self.assertIn(anon.get(f'/api/v1/admin/users/{owner.id}/face-photo/').status_code, (401, 403))
+
+        c_intr = APIClient(HTTP_HOST='localhost')
+        c_intr.force_authenticate(intruder)
+        self.assertEqual(c_intr.get(f'/api/v1/admin/users/{owner.id}/face-photo/').status_code, 403)
+        self.assertEqual(c_intr.get('/api/auth/face/photo/').status_code, 404)
+
+        # Verified admin login and authorized photo inspection + audit logging
+        c_adm = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf_a = c_adm.get('/api/v1/auth/bootstrap/').json()['csrf']
+        adm_lin = c_adm.post(
+            '/api/v1/admin/auth/login/',
+            {'email': 'photo_admin@example.com', 'password': 'StrongAdminPassword123!'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf_a,
+        )
+        self.assertEqual(adm_lin.status_code, 200, adm_lin.content)
+
+        list_res = c_adm.get('/api/v1/admin/users/?q=photo_owner@example.com')
+        self.assertEqual(list_res.status_code, 200)
+        row = list_res.json()['results'][0]
+        self.assertTrue(row['has_face_photo'])
+        self.assertEqual(row['face_photo_url'], f'/api/v1/admin/users/{owner.id}/face-photo/')
+
+        detail_res = c_adm.get(f'/api/v1/admin/users/{owner.id}/')
+        self.assertEqual(detail_res.status_code, 200)
+        self.assertTrue(detail_res.json()['user']['has_face_photo'])
+        self.assertEqual(detail_res.json()['user']['face_photo_url'], f'/api/v1/admin/users/{owner.id}/face-photo/')
+
+        adm_photo = c_adm.get(f'/api/v1/admin/users/{owner.id}/face-photo/')
+        self.assertEqual(adm_photo.status_code, 200)
+        self.assertEqual(adm_photo['Content-Type'], 'image/jpeg')
+        self.assertEqual(adm_photo.content, sample_jpeg)
+        self.assertTrue(
+            AdminAuditLog.objects.filter(
+                actor=admin_u,
+                action='admin.view_face_photo',
+                target_user_id=owner.id,
+            ).exists()
+        )
+
+        # Deleting template wipes photo cleanly
+        del_res = c_owner.delete('/api/auth/face/status/', {}, format='json', HTTP_X_CSRFTOKEN=csrf_o)
+        self.assertEqual(del_res.status_code, 204)
+        self.assertEqual(c_owner.get('/api/auth/face/photo/').status_code, 404)
+        self.assertEqual(c_adm.get(f'/api/v1/admin/users/{owner.id}/face-photo/').status_code, 404)

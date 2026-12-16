@@ -68,9 +68,11 @@ from services.face_engine.face import (
     compare_face_with_embedding,
     decode_image,
     decrypt_embedding,
+    decrypt_face_photo,
     decrypt_template_payload,
     detect_single_face,
     encrypt_embedding,
+    encrypt_face_photo,
     encrypt_template_payload,
     extract_embedding,
     get_cached_face_candidates,
@@ -2652,6 +2654,8 @@ def face_status(r):
     return Response({
         'enrolled': True,
         'allow_login': tpl.allow_login,
+        'has_photo': bool(tpl.encrypted_photo),
+        'photo_url': '/api/auth/face/photo/' if tpl.encrypted_photo else None,
         'engine': tpl.engine,
         'model_name': tpl.model_name,
         'embedding_dim': tpl.embedding_dim,
@@ -2661,6 +2665,22 @@ def face_status(r):
         'created_at': tpl.created_at,
         'last_verified_at': tpl.last_verified_at,
     })
+
+
+@extend_schema(responses=OpenApiTypes.BINARY)
+@api_view(['GET'])
+def face_photo_self(r):
+    tpl = FaceTemplate.objects.filter(user=r.user, is_active=True, consent_given=True).first()
+    if not tpl or not tpl.encrypted_photo:
+        return error('No enrolled face photo stored.', 404)
+    try:
+        raw = decrypt_face_photo(bytes(tpl.encrypted_photo))
+    except Exception:
+        return error('Unable to decrypt enrolled face photo.', 500)
+    resp = HttpResponse(raw, content_type=tpl.photo_mime_type or 'image/jpeg')
+    resp['Cache-Control'] = 'no-store'
+    resp['X-Content-Type-Options'] = 'nosniff'
+    return resp
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
@@ -2689,8 +2709,10 @@ def face_enroll(r):
             client_liveness=r.data.get('client_liveness') if isinstance(r.data.get('client_liveness'), dict) else None,
             require_multi_frame=multi,
             fast_login=False,
+            include_photo=True,
         )
         enc = encrypt_template_payload(res['engine'], res['model_name'], res['embeddings'])
+        enc_photo = encrypt_face_photo(res['photo_bytes']) if res.get('photo_bytes') else None
         dim = int(res['embeddings'][0].size)
         box = res['box']
     except ValueError as e:
@@ -2702,6 +2724,8 @@ def face_enroll(r):
         user=r.user,
         defaults={
             'encrypted_embedding': enc,
+            'encrypted_photo': enc_photo,
+            'photo_mime_type': 'image/jpeg',
             'engine': res['engine'],
             'model_name': res['model_name'],
             'embedding_dim': dim,
@@ -2720,6 +2744,7 @@ def face_enroll(r):
             'engine': res['engine'],
             'model_name': res['model_name'],
             'sample_count': res['sample_count'],
+            'photo_saved': bool(enc_photo),
         },
     )
     return Response({
@@ -2728,7 +2753,9 @@ def face_enroll(r):
         'engine': res['engine'],
         'model_name': res['model_name'],
         'sample_count': res['sample_count'],
-        'message': f"Encrypted {res['engine'].title()} facial profile ({res['sample_count']} angle sample(s)) saved; raw camera frames discarded.",
+        'has_photo': bool(enc_photo),
+        'photo_url': '/api/auth/face/photo/' if enc_photo else None,
+        'message': f"Encrypted {res['engine'].title()} facial profile ({res['sample_count']} angle sample(s)) & enrolled photo saved.",
     })
 
 

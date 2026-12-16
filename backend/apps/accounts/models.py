@@ -113,6 +113,8 @@ class FaceTemplate(models.Model):
         related_name='face_template',
     )
     encrypted_embedding = models.BinaryField()
+    encrypted_photo = models.BinaryField(null=True, blank=True)
+    photo_mime_type = models.CharField(max_length=32, default='image/jpeg')
     engine = models.CharField(max_length=32, default='insightface')
     model_name = models.CharField(max_length=64, default='buffalo_sc')
     embedding_dim = models.PositiveIntegerField(default=512)
