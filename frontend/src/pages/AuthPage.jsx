@@ -126,9 +126,16 @@ export default function AuthPage() {
       const res = await api(endpoint, 'POST', { email, otp: code });
       if (res.csrf) setCsrfToken(res.csrf);
       sessionStorage.removeItem('nexus_just_logged_out');
-      setNotice(res.message || 'Verified! Opening your Nexus AI dashboard…');
-      setUser(res.user);
-      navigate('/dashboard', { replace: true });
+      if (otpMeta.purpose === 'register' || !res.user?.face_enrolled) {
+        setPendingUser(res.user);
+        setFaceVerified(false);
+        setMode('enroll_face');
+        setNotice('Email verified! Complete the compulsory camera Face ID scan to activate your workspace.');
+      } else {
+        setNotice(res.message || 'Signed in! Opening your Nexus AI dashboard…');
+        setUser(res.user);
+        navigate('/dashboard', { replace: true });
+      }
     } catch (err) {
       setError(typeof err?.message === 'string' && err.message ? err.message : 'OTP verification failed.');
     } finally {
@@ -325,8 +332,9 @@ export default function AuthPage() {
       sessionStorage.removeItem('nexus_just_logged_out');
       if (res.created && !res.user?.face_enrolled) {
         setPendingUser(res.user);
+        setFaceVerified(false);
         setMode('enroll_face');
-        setNotice('Google account registered! Enroll Face ID or skip directly to your workspace.');
+        setNotice('Google account verified! Complete the compulsory camera Face ID scan to finish registration.');
       } else {
         setUser(res.user);
         navigate('/dashboard');
@@ -471,11 +479,11 @@ export default function AuthPage() {
               <div className="space-y-4">
                 <div>
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
-                    Step 3 of 3 · Optional Camera Face Setup
+                    Step 3 of 3 · Compulsory Camera Face Setup
                   </span>
-                  <h2 className="text-2xl font-bold mt-1">Enroll your face</h2>
+                  <h2 className="text-2xl font-bold mt-1">Enroll your face (Required)</h2>
                   <p className="text-xs text-slate-400 mt-1">
-                    Position your face in front of the camera so you can sign in with your face later.
+                    Camera face scan is compulsory to finish registration and secure your Nexus AI account for instant Face ID login.
                   </p>
                 </div>
 
@@ -507,18 +515,6 @@ export default function AuthPage() {
                   externalError={error}
                   successState={faceVerified}
                 />
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setUser(pendingUser);
-                    navigate('/dashboard');
-                  }}
-                  className="w-full py-2 text-xs text-slate-400 hover:text-white transition"
-                >
-                  Skip for now & open workspace →
-                </button>
               </div>
             ) : (
               <>
