@@ -10,7 +10,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from apps.accounts.models import FaceTemplate, PasskeyCredential, UserProfile
-from .models import Conversation
+from .models import Conversation, Message
 from services.model_router.router import classify_prompt
 
 
@@ -723,6 +723,7 @@ class AdminRBACAndTelemetryTests(TestCase):
 
         # Private chat stays 403 until user enables BOTH shared_support_access AND shared_with_admin
         conv = c2.post('/api/v1/conversations/', {'title': 'Private chat'}, format='json', HTTP_X_CSRFTOKEN=c2_csrf).json()
+        Message.objects.create(conversation_id=conv['id'], role='user', content='Explain quantum annealing history')
         self.assertEqual(adm_client.get(f'/api/v1/admin/users/{reg_user.id}/shared-chats/{conv["id"]}/').status_code, 403)
         c2.patch('/api/v1/auth/profile/', {'shared_support_access': True}, format='json', HTTP_X_CSRFTOKEN=c2_csrf)
         self.assertEqual(adm_client.get(f'/api/v1/admin/users/{reg_user.id}/shared-chats/{conv["id"]}/').status_code, 403)
@@ -731,10 +732,12 @@ class AdminRBACAndTelemetryTests(TestCase):
         self.assertEqual(shared_res.status_code, 200)
         self.assertTrue(AdminAuditLog.objects.filter(action='admin.view_shared_conversation', target_user_id=reg_user.id).exists())
 
-        # Individual 9-tab user profile payload contains all sections
+        # Individual 9-tab user profile payload contains all sections including conversation_history & consented prompt history
         u_prof = adm_client.get(f'/api/v1/admin/users/{reg_user.id}/').json()
-        for key in ('search_history', 'ai_activity', 'navigation_history', 'login_history', 'sessions', 'security_logs', 'usage_analytics', 'uploads', 'shared_conversations'):
+        for key in ('search_history', 'conversation_history', 'ai_activity', 'navigation_history', 'login_history', 'sessions', 'security_logs', 'usage_analytics', 'uploads', 'shared_conversations'):
             self.assertIn(key, u_prof)
+        self.assertTrue(any(c['title'] == 'Private chat' and c['message_count'] == 1 for c in u_prof['conversation_history']))
+        self.assertTrue(any(s.get('metadata', {}).get('query') == 'Explain quantum annealing history' for s in u_prof['search_history']))
 
         # Tamper-resistant audit trail verifies hash chain & rejects update
         chain = verify_admin_audit_chain()

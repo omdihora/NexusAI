@@ -41,6 +41,7 @@ from apps.analytics.totp import (
     verify_totp_code,
 )
 from apps.knowledge_base.models import KnowledgeDocument
+from apps.prompts.models import ModelComparison
 from core.models import Conversation, ConversationAttachment, Message
 from services.face_engine.face import get_configured_engine, invalidate_face_template_cache
 
@@ -829,6 +830,79 @@ def admin_user_detail(r, user_id: int):
             .values('id', 'title', 'provider', 'model_id', 'created', 'updated_at')
         )
 
+    # Conversation metadata history (titles, model, message count — NO message contents unless explicitly shared)
+    conversation_history = list(
+        Conversation.objects.filter(user=target)
+        .annotate(message_count=Count('messages'))
+        .order_by('-updated_at', '-id')[:40]
+        .values('id', 'title', 'provider', 'model_id', 'shared_with_admin', 'message_count', 'created', 'updated_at')
+    )
+
+    search_items = [_ser_ev(e) for e in search_qs]
+    if prof.search_analytics_consent:
+        seen_sigs = {(s.get('metadata') or {}).get('query', '') for s in search_items if s.get('metadata')}
+        hist_qs = _date_filters(r, Message.objects.filter(conversation__user=target, role='user').order_by('-created'), 'created')[:40]
+        for msg in hist_qs:
+            q_prev = (msg.content or '').strip()[:180]
+            if not q_prev or q_prev in seen_sigs:
+                continue
+            seen_sigs.add(q_prev)
+            search_items.append({
+                'id': f'msg-{msg.id}',
+                'category': 'search',
+                'action': 'chat.prompt_history',
+                'path': '/app/chat',
+                'feature': 'chat',
+                'status': 'success',
+                'status_code': 200,
+                'duration_ms': 0,
+                'browser': 'Nexus History',
+                'os': '',
+                'device_type': '',
+                'approx_location': '',
+                'metadata': {'scope': 'chat', 'query': q_prev, 'query_recorded': True},
+                'created_at': msg.created,
+            })
+        for ag in _date_filters(r, AgentExecution.objects.filter(user=target).order_by('-created_at'))[:20]:
+            q_prev = (ag.objective or '').strip()[:180]
+            if q_prev and q_prev not in seen_sigs:
+                search_items.append({
+                    'id': f'ag-{ag.id}',
+                    'category': 'search',
+                    'action': 'agent.objective_history',
+                    'path': '/app/agents',
+                    'feature': 'agents',
+                    'status': 'success',
+                    'status_code': 200,
+                    'duration_ms': ag.duration_ms,
+                    'browser': 'Nexus History',
+                    'os': '',
+                    'device_type': '',
+                    'approx_location': '',
+                    'metadata': {'scope': 'agents', 'query': q_prev, 'query_recorded': True},
+                    'created_at': ag.created_at,
+                })
+        for mc in _date_filters(r, ModelComparison.objects.filter(user=target).order_by('-created_at'))[:20]:
+            q_prev = (mc.prompt or '').strip()[:180]
+            if q_prev and q_prev not in seen_sigs:
+                search_items.append({
+                    'id': f'mc-{mc.id}',
+                    'category': 'search',
+                    'action': 'arena.prompt_history',
+                    'path': '/app/arena',
+                    'feature': 'arena',
+                    'status': 'success',
+                    'status_code': 200,
+                    'duration_ms': 0,
+                    'browser': 'Nexus History',
+                    'os': '',
+                    'device_type': '',
+                    'approx_location': '',
+                    'metadata': {'scope': 'arena', 'query': q_prev, 'query_recorded': True},
+                    'created_at': mc.created_at,
+                })
+        search_items.sort(key=lambda x: str(x['created_at']), reverse=True)
+
     return Response({
         'user': {
             'id': target.id,
@@ -859,9 +933,10 @@ def admin_user_detail(r, user_id: int):
             'avg_ai_latency_ms': round(float(api_agg.get('avg_ms') or 0), 1),
         },
         'shared_conversations': shared_chats,
+        'conversation_history': conversation_history,
         'sessions': sessions,
         'uploads': {'chat_attachments': chat_files, 'knowledge_documents': kb_files, 'file_events': [_ser_ev(e) for e in file_events]},
-        'search_history': [_ser_ev(e) for e in search_qs],
+        'search_history': search_items,
         'ai_activity': {'recent': ai_recent, 'models': ai_models_used},
         'navigation_history': [_ser_ev(e) for e in nav_qs],
         'login_history': [_ser_ev(e) for e in login_qs],

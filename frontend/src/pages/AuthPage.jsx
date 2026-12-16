@@ -52,6 +52,7 @@ export default function AuthPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
   const [acceptTerms, setAcceptTerms] = useState(true);
+  const [searchConsent, setSearchConsent] = useState(true);
   const [resetCode, setResetCode] = useState('');
   const [busy, setBusy] = useState(false);
   const faceReqLockRef = useRef(false);
@@ -108,6 +109,7 @@ export default function AuthPage() {
           password,
           confirm_password: confirmPassword,
           accept_terms: acceptTerms,
+          search_analytics_consent: searchConsent,
         });
         if (res.csrf) setCsrfToken(res.csrf);
         setPendingUser(res.user);
@@ -491,6 +493,15 @@ export default function AuthPage() {
                           className="mt-0.5 accent-violet-500"
                         />
                         <span>I accept the Nexus AI Terms of Service and Privacy Policy.</span>
+                      </label>
+                      <label className="flex items-start gap-2 text-xs text-slate-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={searchConsent}
+                          onChange={(e) => setSearchConsent(e.target.checked)}
+                          className="mt-0.5 accent-violet-500"
+                        />
+                        <span>Allow administrator activity &amp; search/prompt history visibility (disclosed in Privacy Policy; can be changed anytime in Settings → Data &amp; Privacy).</span>
                       </label>
                     </>
                   )}

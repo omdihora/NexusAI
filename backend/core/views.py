@@ -289,6 +289,7 @@ def register(r):
     confirm_password = r.data.get('confirm_password')
     name = str(r.data.get('name', '')).strip()[:150]
     accept_terms = r.data.get('accept_terms', True)
+    search_analytics_consent = bool(r.data.get('search_analytics_consent', False))
 
     if confirm_password is not None and password != str(confirm_password):
         return error('Passwords do not match.')
@@ -317,6 +318,7 @@ def register(r):
         UserProfile.objects.create(
             user=u,
             auth_provider='email',
+            search_analytics_consent=search_analytics_consent,
             webauthn_user_handle=secrets.token_bytes(32),
             terms_accepted_at=timezone.now(),
         )
@@ -984,6 +986,8 @@ def chat(r, pk):
         return error('Enter a message up to 12,000 characters.')
 
     effective_text = text or AUTO_ANALYZE_PROMPT
+    if text:
+        record_search_query(request=r, user=r.user, scope='chat', query_text=text)
     visual_parts, doc_context, extra_sys, citations = _prepare_multimodal_turn_context(r.user, c, effective_text, attachment_ids)
 
     try:
@@ -1075,6 +1079,8 @@ def chat_stream(r, pk):
         return error('Enter a message up to 12,000 characters.')
 
     effective_text = text or AUTO_ANALYZE_PROMPT
+    if text:
+        record_search_query(request=r, user=r.user, scope='chat', query_text=text)
     visual_parts, doc_context, extra_sys, citations = _prepare_multimodal_turn_context(r.user, c, effective_text, attachment_ids)
 
     try:

@@ -247,7 +247,7 @@ export default function AdminUserDrawer({ userId, actorRole, onClose, onUserMuta
 
         {/* 9-Tab Bar + Date Range Filter */}
         <div className="px-6 py-2.5 border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2 nexus-card">
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
+          <div className="flex flex-wrap gap-1.5">
             {USER_TABS.map((t) => {
               const Icon = t.icon;
               const active = subTab === t.id;
@@ -331,6 +331,42 @@ export default function AdminUserDrawer({ userId, actorRole, onClose, onUserMuta
                     )}
                   </div>
 
+                  {/* Conversation History Metadata */}
+                  <div className="p-4 rounded-2xl nexus-card border space-y-2.5">
+                    <h3 className="text-xs font-semibold flex items-center gap-1.5 text-violet-300">
+                      <MessageSquare className="w-3.5 h-3.5" /> Conversation History Metadata ({data.conversation_history?.length || 0})
+                    </h3>
+                    {(data.conversation_history || []).length === 0 ? (
+                      <p className="text-[11px] nexus-muted">No conversations created by this user yet.</p>
+                    ) : (
+                      <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                        {data.conversation_history.map((c) => (
+                          <div key={c.id} className="flex items-center justify-between gap-2 p-2.5 rounded-xl nexus-surface border text-xs">
+                            <div className="min-w-0">
+                              <div className="font-semibold truncate">{c.title}</div>
+                              <div className="text-[11px] nexus-muted">
+                                {c.provider} · {c.model_id} · {c.message_count} messages · Updated {fmtDate(c.updated_at)}
+                              </div>
+                            </div>
+                            <div className="shrink-0">
+                              {c.shared_with_admin ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleViewSharedChat(c.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-cyan-500/15 text-cyan-300 text-[11px] hover:bg-cyan-500/25"
+                                >
+                                  Shared · View
+                                </button>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-white/5 text-[10px] nexus-muted">Private body</span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
                   {canWrite && (
                     <div className="p-4 rounded-2xl nexus-card border space-y-4">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-violet-300 flex items-center gap-1.5">
@@ -409,10 +445,57 @@ export default function AdminUserDrawer({ userId, actorRole, onClose, onUserMuta
 
               {subTab === 'search' && (
                 <div className="space-y-3">
-                  <div className="p-3 rounded-xl nexus-card border text-[11px] nexus-muted">
-                    Search consent status: <strong className="text-white">{u.search_analytics_consent ? 'Opted In (Permitted queries shown)' : 'Disabled by default (Identifiable query text redacted)'}</strong>.
+                  <div className="p-3 rounded-xl nexus-card border text-[11px] nexus-muted space-y-1">
+                    <div>
+                      Search consent status: <strong className="text-white">{u.search_analytics_consent ? 'Opted In (Permitted queries & chat prompts shown)' : 'Disabled by default (Identifiable query text redacted)'}</strong>.
+                    </div>
+                    {!u.search_analytics_consent && (
+                      <div className="text-amber-300/90">
+                        The user can enable Permitted Search Query History under Settings → Data &amp; Privacy. Metadata-only conversation titles remain visible in Overview.
+                      </div>
+                    )}
                   </div>
-                  {renderEventList(data.search_history, 'No search queries recorded for this user.')}
+                  {(data.search_history || []).length === 0 ? (
+                    <div className="text-xs nexus-muted py-6 text-center">No search queries or prompts recorded for this user.</div>
+                  ) : (
+                    <div className="space-y-2">
+                      {data.search_history.map((ev) => {
+                        const meta = ev.metadata || {};
+                        return (
+                          <div key={ev.id} className="p-3 rounded-xl nexus-card border text-xs flex items-start justify-between gap-3">
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[10px] font-semibold uppercase">
+                                  {meta.scope || ev.category || 'search'}
+                                </span>
+                                <span className="font-semibold">{ev.action}</span>
+                                {meta.query_recorded ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">Permitted</span>
+                                ) : (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px]">Redacted</span>
+                                )}
+                              </div>
+                              {meta.query && (
+                                <div className="text-xs text-cyan-200 break-words bg-black/25 px-2.5 py-1.5 rounded-lg border border-white/5">
+                                  {meta.query}
+                                </div>
+                              )}
+                              {meta.conversation_title && (
+                                <div className="text-[11px] nexus-muted">Conversation: {meta.conversation_title}</div>
+                              )}
+                              {(ev.browser || ev.path) && (
+                                <div className="text-[11px] nexus-muted flex flex-wrap gap-3">
+                                  {ev.path && <span className="font-mono">{ev.path}</span>}
+                                  {ev.browser && <span>{ev.browser} · {ev.os} ({ev.device_type})</span>}
+                                </div>
+                              )}
+                            </div>
+                            <div className="text-[11px] nexus-muted shrink-0">{fmtDate(ev.created_at)}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 

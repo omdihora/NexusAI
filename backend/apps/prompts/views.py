@@ -217,6 +217,7 @@ def arena_list_run(r):
     ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_arena')
     if not ok_q:
         return Response({'error': q_err}, status=q_code)
+    record_search_query(request=r, user=r.user, scope='arena', query_text=prompt)
 
     def _run_target(t):
         prov = str(t.get('provider', '')).strip()
