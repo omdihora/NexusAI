@@ -127,3 +127,34 @@ class PlatformSettings(models.Model):
     def get_solo(cls):
         obj, _ = cls.objects.get_or_create(singleton_key=1)
         return obj
+
+
+class EmailDeliveryLog(models.Model):
+    """
+    Sanitized Resend email delivery, OTP verification outcome, and quota telemetry
+    exclusively for protected Admin Panel visibility. Never stores raw OTP codes or email bodies.
+    """
+    user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='email_logs')
+    recipient_email = models.CharField(max_length=150, blank=True, db_index=True)
+    category = models.CharField(max_length=32, db_index=True)
+    resend_email_id = models.CharField(max_length=120, blank=True, db_index=True)
+    provider = models.CharField(max_length=24, default='resend', db_index=True)
+    mode = models.CharField(max_length=16, default='testing', db_index=True)
+    delivery_status = models.CharField(max_length=24, default='sent', db_index=True)
+    verification_outcome = models.CharField(max_length=24, blank=True, db_index=True)
+    attempts_count = models.PositiveSmallIntegerField(default=0)
+    credits_used = models.PositiveSmallIntegerField(default=0)
+    webhook_event = models.CharField(max_length=64, blank=True)
+    ip_hash = models.CharField(max_length=64, blank=True, db_index=True)
+    error_detail = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    verified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(fields=['provider', 'created_at']),
+            models.Index(fields=['category', 'created_at']),
+            models.Index(fields=['delivery_status', 'created_at']),
+        ]

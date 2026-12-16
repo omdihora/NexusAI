@@ -14,19 +14,23 @@ from .models import Conversation, Message
 from services.model_router.router import classify_prompt
 
 
-def _register_with_phone_otp(testcase, client, email, password, name='User', phone='+919876543210', origin=None, extra=None):
-    captured = {}
+def _extract_otp_from_resend_args(call_args) -> str:
+    payload = call_args[0][0]
+    m = re.search(r'(\d{6})', payload.get('text', '') + ' ' + payload.get('subject', ''))
+    return m.group(1) if m else ''
 
-    def _fake_sms(phone_number, otp, expires_minutes=5):
-        captured['phone'] = phone_number
-        captured['otp'] = otp
-        return {'delivered': True, 'channel': 'sms', 'provider': 'test'}
+
+def _register_with_email_otp(testcase, client, email, password, name='User', origin=None, extra=None):
+    sent_payloads = []
+
+    def _fake_resend_send(params):
+        sent_payloads.append(params)
+        return {'id': f're_test_{len(sent_payloads)}'}
 
     csrf = client.get('/api/v1/auth/bootstrap/', **({'HTTP_ORIGIN': origin} if origin else {})).json()['csrf']
     payload = {
         'name': name,
         'email': email,
-        'phone_number': phone,
         'password': password,
         'confirm_password': password,
         'accept_terms': True,
@@ -35,14 +39,16 @@ def _register_with_phone_otp(testcase, client, email, password, name='User', pho
     headers = {'HTTP_X_CSRFTOKEN': csrf}
     if origin:
         headers['HTTP_ORIGIN'] = origin
-    with patch('core.views.send_sms_otp', side_effect=_fake_sms):
-        reg = client.post('/api/v1/auth/register/', payload, format='json', **headers)
-    testcase.assertEqual(reg.status_code, 201)
-    testcase.assertTrue(reg.json()['requires_otp'])
-    csrf = reg.json()['csrf']
-    headers['HTTP_X_CSRFTOKEN'] = csrf
-    ver = client.post('/api/v1/auth/verify/', {'email': email, 'otp': captured['otp']}, format='json', **headers)
+    with patch.dict(os.environ, {'RESEND_API_KEY': 're_test_key_never_exposed', 'RESEND_FROM_EMAIL': 'onboarding@resend.dev'}):
+        with patch('services.email_service.resend.Emails.send', side_effect=_fake_resend_send):
+            reg = client.post('/api/v1/auth/register/', payload, format='json', **headers)
+            testcase.assertEqual(reg.status_code, 201)
+            testcase.assertTrue(reg.json()['requires_otp'])
+            otp = re.search(r'(\d{6})', sent_payloads[-1]['text']).group(1)
+            headers['HTTP_X_CSRFTOKEN'] = reg.json()['csrf']
+            ver = client.post('/api/v1/auth/verify/', {'email': email, 'otp': otp}, format='json', **headers)
     testcase.assertEqual(ver.status_code, 200)
+    testcase.assertTrue(ver.json()['verified'])
     return ver
 
 
@@ -65,108 +71,155 @@ class NexusPlatformTests(TestCase):
         self.assertEqual(client.get(f'/api/v1/conversations/{c.pk}/').status_code, 404)
 
     @override_settings(DEBUG=True)
-    def test_phone_otp_and_google_account_registration(self):
+    def test_resend_email_otp_webhooks_and_google_auth(self):
+        import base64
+        import hashlib
+        import hmac
+        import json as _json
+        import time
+        from apps.analytics.models import EmailDeliveryLog
+
         c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
-        csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
+        sent_emails = []
 
-        # Invalid phone rejected cleanly
-        bad_phone = c.post(
-            '/api/v1/auth/register/',
-            {
-                'name': 'Bad Phone',
-                'email': 'badphone@example.com',
-                'phone_number': 'abc',
-                'password': 'StrongPassword123!',
-                'confirm_password': 'StrongPassword123!',
-                'accept_terms': True,
-            },
-            format='json',
-            HTTP_X_CSRFTOKEN=csrf,
-        )
-        self.assertEqual(bad_phone.status_code, 400)
+        def _capture_resend(params):
+            sent_emails.append(params)
+            return {'id': f're_msg_{len(sent_emails)}'}
 
-        sent = []
+        # 1. Registration sends HTML OTP via Resend SDK and never exposes API key or OTP
+        with patch.dict(os.environ, {'RESEND_API_KEY': 're_secret_test_12345', 'RESEND_FROM_EMAIL': 'onboarding@resend.dev'}):
+            csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
+            boot_str = str(c.get('/api/v1/auth/bootstrap/').json())
+            self.assertNotIn('re_secret_test_12345', boot_str)
 
-        def _capture_sms(phone_number, otp, expires_minutes=5):
-            sent.append((phone_number, otp))
-            return {'delivered': True, 'channel': 'sms', 'provider': 'test'}
-
-        with patch('core.views.send_sms_otp', side_effect=_capture_sms):
-            reg = c.post(
-                '/api/v1/auth/register/',
-                {
-                    'name': 'OTP User',
-                    'email': 'otpuser@example.com',
-                    'phone_number': '9876501234',
-                    'country_code': '+91',
-                    'password': 'StrongPassword123!',
-                    'confirm_password': 'StrongPassword123!',
-                    'accept_terms': True,
-                },
-                format='json',
-                HTTP_X_CSRFTOKEN=csrf,
-            )
+            with patch('services.email_service.resend.Emails.send', side_effect=_capture_resend):
+                reg = c.post(
+                    '/api/v1/auth/register/',
+                    {
+                        'name': 'Resend User',
+                        'email': 'resenduser@example.com',
+                        'password': 'StrongPassword123!',
+                        'confirm_password': 'StrongPassword123!',
+                        'accept_terms': True,
+                    },
+                    format='json',
+                    HTTP_X_CSRFTOKEN=csrf,
+                )
         self.assertEqual(reg.status_code, 201)
-        self.assertEqual(sent[-1][0], '+919876501234')
         self.assertTrue(reg.json()['requires_otp'])
+        self.assertEqual(reg.json()['delivery_mode'], 'testing')
+        reg_otp = re.search(r'(\d{6})', sent_emails[-1]['text']).group(1)
+        self.assertNotIn(reg_otp, str(reg.json()))
+        self.assertIn(reg_otp, sent_emails[-1]['html'])
         csrf = reg.json()['csrf']
 
-        # Unverified account cannot sign in before OTP verification
+        # Database never stores plaintext OTP in Verification or EmailDeliveryLog
+        log_row = EmailDeliveryLog.objects.get(resend_email_id='re_msg_1')
+        self.assertEqual(log_row.category, 'registration_otp')
+        self.assertNotIn(reg_otp, f'{log_row.error_detail} {log_row.category} {log_row.delivery_status}')
+
+        # Unverified account cannot sign in with password before Email OTP verification
         pre_login = c.post(
             '/api/v1/auth/login/',
-            {'email': 'otpuser@example.com', 'password': 'StrongPassword123!'},
+            {'email': 'resenduser@example.com', 'password': 'StrongPassword123!'},
             format='json',
             HTTP_X_CSRFTOKEN=csrf,
         )
         self.assertEqual(pre_login.status_code, 403)
         self.assertTrue(pre_login.json()['requires_otp'])
 
-        # Resend cooldown enforced immediately after registration
-        cooldown_res = c.post(
-            '/api/v1/auth/resend-otp/',
-            {'email': 'otpuser@example.com'},
-            format='json',
-            HTTP_X_CSRFTOKEN=csrf,
-        )
+        # Resend cooldown (60s) enforced
+        cooldown_res = c.post('/api/v1/auth/resend-otp/', {'email': 'resenduser@example.com'}, format='json', HTTP_X_CSRFTOKEN=csrf)
         self.assertEqual(cooldown_res.status_code, 429)
 
-        # Wrong OTP rejected, valid OTP activates and logs user in
-        bad_otp = c.post(
-            '/api/v1/auth/verify/',
-            {'email': 'otpuser@example.com', 'otp': '000000' if sent[-1][1] != '000000' else '111111'},
-            format='json',
-            HTTP_X_CSRFTOKEN=csrf,
+        # Wrong OTP rejected, valid OTP activates account + sends Welcome HTML email + rejects replay
+        wrong_otp = '000000' if reg_otp != '000000' else '111111'
+        self.assertEqual(
+            c.post('/api/v1/auth/verify/', {'email': 'resenduser@example.com', 'otp': wrong_otp}, format='json', HTTP_X_CSRFTOKEN=csrf).status_code,
+            400,
         )
-        self.assertEqual(bad_otp.status_code, 400)
-
-        ok_otp = c.post(
-            '/api/v1/auth/verify/',
-            {'email': 'otpuser@example.com', 'otp': sent[-1][1]},
-            format='json',
-            HTTP_X_CSRFTOKEN=csrf,
-        )
+        with patch.dict(os.environ, {'RESEND_API_KEY': 're_secret_test_12345', 'RESEND_FROM_EMAIL': 'otp@nexusai.test'}):
+            with patch('services.email_service.resend.Emails.send', side_effect=_capture_resend):
+                ok_otp = c.post('/api/v1/auth/verify/', {'email': 'resenduser@example.com', 'otp': reg_otp}, format='json', HTTP_X_CSRFTOKEN=csrf)
         self.assertEqual(ok_otp.status_code, 200)
         self.assertTrue(ok_otp.json()['verified'])
-        self.assertTrue(ok_otp.json()['user']['phone_verified'])
-        self.assertEqual(ok_otp.json()['user']['phone_number'], '+919876501234')
-
-        # Verified phone number cannot be reused by another account
-        c_dup = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
-        dup_csrf = c_dup.get('/api/v1/auth/bootstrap/').json()['csrf']
-        dup_res = c_dup.post(
-            '/api/v1/auth/register/',
-            {
-                'name': 'Dup Phone',
-                'email': 'dupphone@example.com',
-                'phone_number': '+919876501234',
-                'password': 'StrongPassword123!',
-                'confirm_password': 'StrongPassword123!',
-                'accept_terms': True,
-            },
-            format='json',
-            HTTP_X_CSRFTOKEN=dup_csrf,
+        self.assertTrue(ok_otp.json()['user']['email_verified'])
+        self.assertIn('welcome', sent_emails[-1]['subject'].lower())
+        # Single-use: replaying same OTP fails cleanly
+        self.assertEqual(
+            c.post('/api/v1/auth/verify/', {'email': 'resenduser@example.com', 'otp': reg_otp}, format='json', HTTP_X_CSRFTOKEN=ok_otp.json()['csrf']).status_code,
+            400,
         )
-        self.assertEqual(dup_res.status_code, 400)
+
+        # 2. Passwordless Email OTP Login flow + Brute-Force 5-Attempt Lock + Security Alert
+        c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=ok_otp.json()['csrf'])
+        c_otp = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost', REMOTE_ADDR='10.0.0.88')
+        csrf2 = c_otp.get('/api/v1/auth/bootstrap/').json()['csrf']
+        with patch.dict(os.environ, {'RESEND_API_KEY': 're_secret_test_12345', 'RESEND_FROM_EMAIL': 'otp@nexusai.test'}):
+            with patch('services.email_service.resend.Emails.send', side_effect=_capture_resend):
+                req_login = c_otp.post('/api/v1/auth/login-otp/request/', {'email': 'resenduser@example.com'}, format='json', HTTP_X_CSRFTOKEN=csrf2)
+        self.assertEqual(req_login.status_code, 200)
+        self.assertEqual(req_login.json()['delivery_mode'], 'production')
+        csrf2 = req_login.json()['csrf']
+
+        # 5 wrong attempts trigger 15-min brute-force lockout + security alert email
+        with patch.dict(os.environ, {'RESEND_API_KEY': 're_secret_test_12345', 'RESEND_FROM_EMAIL': 'otp@nexusai.test'}):
+            with patch('services.email_service.resend.Emails.send', side_effect=_capture_resend):
+                for idx in range(4):
+                    self.assertEqual(
+                        c_otp.post('/api/v1/auth/login-otp/verify/', {'email': 'resenduser@example.com', 'otp': f'88888{idx}'}, format='json', HTTP_X_CSRFTOKEN=csrf2).status_code,
+                        400,
+                    )
+                locked = c_otp.post('/api/v1/auth/login-otp/verify/', {'email': 'resenduser@example.com', 'otp': '888885'}, format='json', HTTP_X_CSRFTOKEN=csrf2)
+        self.assertEqual(locked.status_code, 429)
+        self.assertTrue(EmailDeliveryLog.objects.filter(recipient_email='resenduser@example.com', verification_outcome='locked').exists())
+        self.assertTrue(EmailDeliveryLog.objects.filter(recipient_email='resenduser@example.com', category='security_alert').exists())
+
+        # 3. Password Reset HTML Email OTP + Confirmation
+        c_rst = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost', REMOTE_ADDR='10.0.0.89')
+        csrf3 = c_rst.get('/api/v1/auth/bootstrap/').json()['csrf']
+        with patch.dict(os.environ, {'RESEND_API_KEY': 're_secret_test_12345', 'RESEND_FROM_EMAIL': 'otp@nexusai.test'}):
+            with patch('services.email_service.resend.Emails.send', side_effect=_capture_resend):
+                rst_req = c_rst.post('/api/v1/auth/password-reset/request/', {'email': 'resenduser@example.com'}, format='json', HTTP_X_CSRFTOKEN=csrf3)
+        self.assertEqual(rst_req.status_code, 200)
+        rst_code = re.search(r'(\d{6})', sent_emails[-1]['text']).group(1)
+        rst_conf = c_rst.post(
+            '/api/v1/auth/password-reset/confirm/',
+            {'email': 'resenduser@example.com', 'code': rst_code, 'new_password': 'UpdatedStrongPassword99!'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf3,
+        )
+        self.assertEqual(rst_conf.status_code, 200)
+
+        # 4. Verified Resend Svix Webhook updates EmailDeliveryLog delivery_status
+        raw_sec = b'super-secret-webhook-bytes-32bit'
+        wh_secret = 'whsec_' + base64.b64encode(raw_sec).decode('ascii')
+        wh_body = _json.dumps({'type': 'email.delivered', 'data': {'email_id': 're_msg_1'}}).encode('utf-8')
+        svix_id = 'msg_test_svix_1'
+        svix_ts = str(int(time.time()))
+        signed = f'{svix_id}.{svix_ts}.{wh_body.decode("utf-8")}'.encode('utf-8')
+        sig_b64 = base64.b64encode(hmac.new(raw_sec, signed, hashlib.sha256).digest()).decode('ascii')
+
+        with patch.dict(os.environ, {'RESEND_WEBHOOK_SECRET': wh_secret}):
+            bad_wh = c_rst.post('/api/v1/webhooks/resend/', data=wh_body, content_type='application/json', HTTP_SVIX_ID=svix_id, HTTP_SVIX_TIMESTAMP=svix_ts, HTTP_SVIX_SIGNATURE='v1,invalid')
+            self.assertEqual(bad_wh.status_code, 401)
+            ok_wh = c_rst.post('/api/v1/webhooks/resend/', data=wh_body, content_type='application/json', HTTP_SVIX_ID=svix_id, HTTP_SVIX_TIMESTAMP=svix_ts, HTTP_SVIX_SIGNATURE=f'v1,{sig_b64}')
+            self.assertEqual(ok_wh.status_code, 200)
+            self.assertEqual(ok_wh.json()['delivery_status'], 'delivered')
+        log_row.refresh_from_db()
+        self.assertEqual(log_row.delivery_status, 'delivered')
+
+        # 5. Free-tier daily limit enforcement blocks sending (429) without upgrading to paid
+        c_lim = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost', REMOTE_ADDR='10.0.0.90')
+        lim_csrf = c_lim.get('/api/v1/auth/bootstrap/').json()['csrf']
+        with patch.dict(os.environ, {'RESEND_API_KEY': 're_secret_test_12345', 'RESEND_FREE_DAILY_LIMIT': '1'}):
+            quota_hit = c_lim.post(
+                '/api/v1/auth/register/',
+                {'name': 'Quota Check', 'email': 'quota@example.com', 'password': 'StrongPassword123!', 'confirm_password': 'StrongPassword123!', 'accept_terms': True},
+                format='json',
+                HTTP_X_CSRFTOKEN=lim_csrf,
+            )
+        self.assertEqual(quota_hit.status_code, 429)
 
         # Google OAuth Registration + Login
         gc = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
@@ -336,13 +389,12 @@ class NexusPlatformTests(TestCase):
         import numpy as np
 
         c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
-        ver = _register_with_phone_otp(
+        ver = _register_with_email_otp(
             self,
             c,
             email='face@example.com',
             password='StrongPassword123!',
             name='Face User',
-            phone='+919811112222',
         )
         csrf = ver.json()['csrf']
 
@@ -474,19 +526,18 @@ class NexusPlatformTests(TestCase):
         self.assertEqual(boot.headers.get('Access-Control-Allow-Credentials'), 'true')
         csrf = boot.json()['csrf']
 
-        # 2. Phone OTP Registration -> Verification -> auto-login + logout + login
-        ver = _register_with_phone_otp(
+        # 2. Email OTP Registration -> Verification -> auto-login + logout + login
+        ver = _register_with_email_otp(
             self,
             c,
             email='tester@example.com',
             password='StrongPassword123!',
             name='Tester',
-            phone='+919822223333',
             origin='http://localhost:5173',
         )
         self.assertIn('sessionid', c.cookies)
         self.assertEqual(ver.json()['user']['passkey_count'], 0)
-        self.assertTrue(ver.json()['user']['phone_verified'])
+        self.assertTrue(ver.json()['user']['email_verified'])
         csrf = ver.json()['csrf']
 
         # Immediate passkey enrollment right after registration (no password re-entry needed)
@@ -597,9 +648,12 @@ class NexusPlatformTests(TestCase):
         self.assertEqual(c.get('/api/schema/').status_code, 200)
         self.assertEqual(c.post('/api/v1/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf).status_code, 200)
 
-        # 10. Password Reset Request & Confirm
-        c.post('/api/v1/auth/password-reset/request/', {'email': 'tester@example.com'}, format='json', HTTP_X_CSRFTOKEN=csrf)
-        reset_code = re.search(r'(\d{6})', mail.outbox[-1].body).group(1)
+        # 10. Password Reset Request & Confirm via Resend
+        rst_emails = []
+        with patch.dict(os.environ, {'RESEND_API_KEY': 're_test_key_never_exposed'}):
+            with patch('services.email_service.resend.Emails.send', side_effect=lambda p: (rst_emails.append(p), {'id': 're_rst_1'})[1]):
+                c.post('/api/v1/auth/password-reset/request/', {'email': 'tester@example.com'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        reset_code = re.search(r'(\d{6})', rst_emails[-1]['text']).group(1)
         reset_ok = c.post(
             '/api/v1/auth/password-reset/confirm/',
             {'email': 'tester@example.com', 'code': reset_code, 'new_password': 'NewStrongPassword123!'},
@@ -713,13 +767,12 @@ class AdminRBACAndTelemetryTests(TestCase):
 
         # 1. Privilege escalation impossible via register, verify, & profile PATCH
         reg_client = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
-        r_reg = _register_with_phone_otp(
+        r_reg = _register_with_email_otp(
             self,
             reg_client,
             email='regular@example.com',
             password='StrongPassword123!',
             name='Regular User',
-            phone='+919833334444',
             extra={'is_staff': True, 'is_superuser': True, 'role': 'superadmin'},
         )
         reg_user = User.objects.get(email='regular@example.com')
@@ -910,6 +963,15 @@ class AdminRBACAndTelemetryTests(TestCase):
             self.assertIn(key, u_prof)
         self.assertTrue(any(c['title'] == 'Private chat' and c['message_count'] == 1 for c in u_prof['conversation_history']))
         self.assertTrue(any(s.get('metadata', {}).get('query') == 'Explain quantum annealing history' for s in u_prof['search_history']))
+
+        # Protected Admin Security endpoint includes sanitized Resend email delivery & quota metrics
+        sec_res = adm_client.get('/api/v1/admin/security/')
+        self.assertEqual(sec_res.status_code, 200)
+        sec_json = sec_res.json()
+        self.assertIn('email_summary', sec_json)
+        self.assertIn('email_logs', sec_json)
+        self.assertGreaterEqual(sec_json['email_summary']['verified_count'], 1)
+        self.assertEqual(c2.get('/api/v1/admin/security/').status_code, 403)
 
         # Tamper-resistant audit trail verifies hash chain & rejects update
         chain = verify_admin_audit_chain()

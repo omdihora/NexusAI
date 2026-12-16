@@ -40,16 +40,24 @@ services:
         value: "false"
       - key: GOOGLE_CLIENT_ID
         sync: false
-      - key: SMS_PROVIDER
-        value: "auto"
-      - key: TWILIO_ACCOUNT_SID
+      - key: RESEND_API_KEY
         sync: false
-      - key: TWILIO_AUTH_TOKEN
+      - key: RESEND_FROM_EMAIL
+        value: "onboarding@resend.dev"
+      - key: RESEND_FROM_NAME
+        value: "NexusAI"
+      - key: RESEND_WEBHOOK_SECRET
         sync: false
-      - key: TWILIO_FROM_NUMBER
-        sync: false
-      - key: FAST2SMS_API_KEY
-        sync: false
+      - key: OTP_EXPIRY_MINUTES
+        value: "5"
+      - key: OTP_RESEND_SECONDS
+        value: "60"
+      - key: OTP_MAX_ATTEMPTS
+        value: "5"
+      - key: RESEND_FREE_DAILY_LIMIT
+        value: "100"
+      - key: RESEND_FREE_MONTHLY_LIMIT
+        value: "3000"
 
   - type: web
     name: nexus-ai-frontend

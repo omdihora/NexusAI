@@ -23,7 +23,8 @@ from rest_framework.throttling import SimpleRateThrottle
 
 from apps.accounts.models import FaceTemplate, PasskeyCredential, UserProfile, UserSessionMeta
 from apps.agents.models import AgentExecution
-from apps.analytics.models import APIUsageRecord, AdminAuditLog, PlatformSettings, UserActivityEvent
+from apps.analytics.models import APIUsageRecord, AdminAuditLog, EmailDeliveryLog, PlatformSettings, UserActivityEvent
+from services.email_service import email_delivery_mode, get_free_quota_usage, resend_configured, resend_from_email
 from apps.analytics.telemetry import (
     append_admin_audit,
     extract_approx_location,
@@ -1108,9 +1109,50 @@ def admin_security_logs(r):
         'cache_hit_rate_pct': round((sum(1 for x in cache_checks if x) / len(cache_checks)) * 100.0, 1) if cache_checks else 0.0,
     }
 
+    em_qs = _date_filters(r, EmailDeliveryLog.objects.all())
+    quota = get_free_quota_usage()
+    email_summary = {
+        'total_sent': em_qs.filter(provider='resend', credits_used__gt=0).count(),
+        'delivered_count': em_qs.filter(delivery_status='delivered').count(),
+        'bounced_failed_count': em_qs.filter(delivery_status__in=('bounced', 'failed', 'error', 'quota_blocked')).count(),
+        'verified_count': em_qs.filter(verification_outcome='verified').count(),
+        'failed_attempts': em_qs.filter(verification_outcome='failed_attempt').count(),
+        'brute_force_locks': em_qs.filter(verification_outcome='locked').count(),
+        'expired_count': em_qs.filter(verification_outcome='expired').count(),
+        'daily_used': quota['daily_used'],
+        'daily_limit': quota['daily_limit'],
+        'monthly_used': quota['monthly_used'],
+        'monthly_limit': quota['monthly_limit'],
+        'runtime_mode': email_delivery_mode(),
+        'from_email': resend_from_email(),
+        'resend_configured': resend_configured(),
+        'webhook_configured': bool(os.getenv('RESEND_WEBHOOK_SECRET', '').strip()),
+    }
+    email_logs = [
+        {
+            'id': rec.id,
+            'recipient_email': rec.recipient_email,
+            'category': rec.category,
+            'provider': rec.provider,
+            'mode': rec.mode,
+            'delivery_status': rec.delivery_status,
+            'verification_outcome': rec.verification_outcome,
+            'attempts_count': rec.attempts_count,
+            'credits_used': rec.credits_used,
+            'webhook_event': rec.webhook_event,
+            'error_detail': rec.error_detail,
+            'created_at': rec.created_at,
+            'delivered_at': rec.delivered_at,
+            'verified_at': rec.verified_at,
+        }
+        for rec in em_qs.order_by('-created_at', '-id')[:30]
+    ]
+
     return Response({
         'face_summary': face_summary,
         'face_performance': face_perf,
+        'email_summary': email_summary,
+        'email_logs': email_logs,
         'suspicious_sources': suspicious_ips,
         'results': [
             {

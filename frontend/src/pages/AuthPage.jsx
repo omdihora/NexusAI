@@ -6,7 +6,7 @@ import {
   Camera,
   CheckCircle2,
   KeyRound,
-  Phone,
+  Mail,
   RefreshCw,
   ScanFace,
   ShieldCheck,
@@ -51,12 +51,11 @@ export default function AuthPage() {
   const [faceVerified, setFaceVerified] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [countryCode, setCountryCode] = useState('+91');
-  const [phoneNumber, setPhoneNumber] = useState('');
   const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
-  const [otpMeta, setOtpMeta] = useState({ maskedPhone: '', channel: 'sms' });
+  const [otpMeta, setOtpMeta] = useState({ maskedEmail: '', provider: 'resend', deliveryMode: 'testing', purpose: 'register' });
   const [resendCooldown, setResendCooldown] = useState(0);
   const otpInputsRef = useRef([]);
+  const autoVerifyLockRef = useRef('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
@@ -75,6 +74,13 @@ export default function AuthPage() {
     const id = setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
     return () => clearTimeout(id);
   }, [resendCooldown]);
+
+  useEffect(() => {
+    if (mode === 'verify_otp') {
+      autoVerifyLockRef.current = '';
+      setTimeout(() => otpInputsRef.current[0]?.focus(), 60);
+    }
+  }, [mode]);
 
   useEffect(() => {
     if (showLoginCam || mode === 'enroll_face') {
@@ -110,41 +116,71 @@ export default function AuthPage() {
 
   const strength = useMemo(() => passwordStrength(password), [password]);
 
+  const verifyOtpCode = async (code) => {
+    if (!code || code.length !== 6 || busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const endpoint = otpMeta.purpose === 'login' ? 'auth/login-otp/verify/' : 'auth/verify/';
+      const res = await api(endpoint, 'POST', { email, otp: code });
+      if (res.csrf) setCsrfToken(res.csrf);
+      sessionStorage.removeItem('nexus_just_logged_out');
+      setNotice(res.message || 'Verified! Opening your Nexus AI dashboard…');
+      setUser(res.user);
+      navigate('/dashboard', { replace: true });
+    } catch (err) {
+      setError(typeof err?.message === 'string' && err.message ? err.message : 'OTP verification failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (mode !== 'verify_otp') return;
+    const joined = otpDigits.join('');
+    if (joined.length === 6 && /^\d{6}$/.test(joined) && !busy && autoVerifyLockRef.current !== joined) {
+      autoVerifyLockRef.current = joined;
+      verifyOtpCode(joined);
+    }
+  }, [otpDigits, mode, busy]);
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (mode === 'verify_otp') {
+      const joined = otpDigits.join('');
+      if (joined.length !== 6) {
+        setError('Enter all 6 digits of your verification code.');
+        return;
+      }
+      await verifyOtpCode(joined);
+      return;
+    }
     setBusy(true);
     setError('');
     setNotice('');
     try {
       if (mode === 'register') {
         if (password !== confirmPassword) throw new Error('Passwords do not match.');
-        const cleanDigits = phoneNumber.replace(/[^\d+]/g, '').trim();
-        if (!cleanDigits) throw new Error('Enter your mobile number to receive the verification OTP.');
-        const fullPhone = cleanDigits.startsWith('+') ? cleanDigits : `${countryCode}${cleanDigits}`;
         const res = await api('auth/register/', 'POST', {
           name,
           email,
-          phone_number: fullPhone,
-          country_code: countryCode,
           password,
           confirm_password: confirmPassword,
           accept_terms: acceptTerms,
           search_analytics_consent: searchConsent,
         });
         if (res.csrf) setCsrfToken(res.csrf);
-        setOtpMeta({ maskedPhone: res.masked_phone || fullPhone, channel: res.delivery_channel || 'sms' });
+        setOtpMeta({
+          maskedEmail: res.masked_email || email,
+          provider: res.provider || 'resend',
+          deliveryMode: res.delivery_mode || 'testing',
+          purpose: 'register',
+        });
         setOtpDigits(['', '', '', '', '', '']);
         setResendCooldown(res.cooldown_seconds || 60);
         setMode('verify_otp');
-        setNotice(res.message || `Enter the 6-digit OTP sent to ${res.masked_phone || fullPhone}.`);
-      } else if (mode === 'verify_otp') {
-        const otp = otpDigits.join('');
-        if (otp.length !== 6) throw new Error('Enter all 6 digits of your phone verification OTP.');
-        const res = await api('auth/verify/', 'POST', { email, otp });
-        if (res.csrf) setCsrfToken(res.csrf);
-        setPendingUser(res.user);
-        setMode('enroll_face');
-        setNotice(res.message || 'Mobile verified! Now look at the camera to enroll your face.');
+        setNotice(res.message || `Enter the 6-digit verification code sent to ${res.masked_email || email}.`);
       } else if (mode === 'login') {
         const res = await api('auth/login/', 'POST', { email, password, remember_me: rememberMe });
         if (res.csrf) setCsrfToken(res.csrf);
@@ -167,10 +203,39 @@ export default function AuthPage() {
       }
     } catch (err) {
       if (err?.data?.requires_otp) {
+        setOtpMeta((prev) => ({ ...prev, maskedEmail: email, purpose: err.data.purpose || 'register' }));
         setOtpDigits(['', '', '', '', '', '']);
         setMode('verify_otp');
       }
       setError(typeof err?.message === 'string' && err.message ? err.message : 'Request failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRequestLoginOtp = async () => {
+    if (!email.trim()) {
+      setError('Enter your email address first to receive a 6-digit sign-in OTP.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api('auth/login-otp/request/', 'POST', { email: email.trim() });
+      if (res.csrf) setCsrfToken(res.csrf);
+      setOtpMeta({
+        maskedEmail: res.masked_email || email,
+        provider: res.provider || 'resend',
+        deliveryMode: res.delivery_mode || 'testing',
+        purpose: 'login',
+      });
+      setOtpDigits(['', '', '', '', '', '']);
+      setResendCooldown(res.cooldown_seconds || 60);
+      setMode('verify_otp');
+      setNotice(res.message || 'Sign-in OTP sent to your email.');
+    } catch (err) {
+      setError(typeof err?.message === 'string' && err.message ? err.message : 'Could not send Email OTP.');
     } finally {
       setBusy(false);
     }
@@ -182,10 +247,19 @@ export default function AuthPage() {
     setError('');
     setNotice('');
     try {
-      const res = await api('auth/resend-otp/', 'POST', { email });
+      const res = await api('auth/resend-otp/', 'POST', { email, purpose: otpMeta.purpose });
       setResendCooldown(res.cooldown_seconds || 60);
+      autoVerifyLockRef.current = '';
       setOtpDigits(['', '', '', '', '', '']);
+      if (res.delivery_mode) {
+        setOtpMeta((prev) => ({
+          ...prev,
+          provider: res.provider || prev.provider,
+          deliveryMode: res.delivery_mode,
+        }));
+      }
       setNotice(res.message || 'A new verification OTP has been sent.');
+      setTimeout(() => otpInputsRef.current[0]?.focus(), 50);
     } catch (err) {
       setError(typeof err?.message === 'string' && err.message ? err.message : 'Could not resend OTP.');
     } finally {
@@ -195,6 +269,12 @@ export default function AuthPage() {
 
   const handleOtpDigitChange = (idx, raw) => {
     const cleaned = raw.replace(/\D/g, '');
+    if (!cleaned) {
+      const next = [...otpDigits];
+      next[idx] = '';
+      setOtpDigits(next);
+      return;
+    }
     if (cleaned.length > 1) {
       const next = [...otpDigits];
       cleaned.slice(0, 6).split('').forEach((ch, offset) => {
@@ -208,9 +288,21 @@ export default function AuthPage() {
     const next = [...otpDigits];
     next[idx] = cleaned;
     setOtpDigits(next);
-    if (cleaned && idx < 5) {
+    if (idx < 5) {
       otpInputsRef.current[idx + 1]?.focus();
     }
+  };
+
+  const handleOtpPaste = (e) => {
+    const pasted = (e.clipboardData?.getData('text') || '').replace(/\D/g, '').slice(0, 6);
+    if (!pasted) return;
+    e.preventDefault();
+    const next = ['', '', '', '', '', ''];
+    pasted.split('').forEach((ch, i) => {
+      next[i] = ch;
+    });
+    setOtpDigits(next);
+    otpInputsRef.current[Math.min(5, pasted.length - 1)]?.focus();
   };
 
   const handleOtpKeyDown = (idx, e) => {
@@ -433,16 +525,16 @@ export default function AuthPage() {
                 <div>
                   <h2 className="text-2xl font-bold">
                     {mode === 'register' && 'Create your account'}
-                    {mode === 'verify_otp' && 'Verify your mobile number'}
+                    {mode === 'verify_otp' && (otpMeta.purpose === 'login' ? 'Enter sign-in OTP' : 'Verify your email')}
                     {mode === 'login' && 'Welcome back'}
                     {mode === 'reset_req' && 'Reset your password'}
                     {mode === 'reset_confirm' && 'Enter reset code'}
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
                     {mode === 'register'
-                      ? 'Register with Google or enter your details for mobile OTP verification.'
+                      ? 'Register with Google or verify your email via Resend 6-digit OTP.'
                       : mode === 'verify_otp'
-                      ? `Step 2 of 3 · Enter the 6-digit code sent to ${otpMeta.maskedPhone || 'your number'}.`
+                      ? `Enter the 6-digit code sent to ${otpMeta.maskedEmail || email}.`
                       : 'Your intelligent workspace awaits.'}
                   </p>
                 </div>
@@ -512,7 +604,7 @@ export default function AuthPage() {
                     />
                     <div className="flex items-center gap-3 text-[11px] text-slate-500">
                       <span className="h-px flex-1 bg-[#252833]" />
-                      <span>{mode === 'register' ? 'OR REGISTER WITH EMAIL & MOBILE' : 'OR SIGN IN WITH EMAIL'}</span>
+                      <span>{mode === 'register' ? 'OR REGISTER WITH EMAIL OTP' : 'OR SIGN IN WITH EMAIL'}</span>
                       <span className="h-px flex-1 bg-[#252833]" />
                     </div>
                   </div>
@@ -521,22 +613,39 @@ export default function AuthPage() {
                 <form onSubmit={handleSubmit} className="space-y-4">
                   {mode === 'verify_otp' && (
                     <div className="space-y-4">
-                      <div className="p-3 rounded-xl bg-[#171922] border border-[#252833] text-xs text-slate-300 flex items-center gap-2.5">
-                        <Phone className="w-4 h-4 text-cyan-400 shrink-0" />
-                        <span>
-                          {otpMeta.channel === 'console'
-                            ? `Dev Console Mode: check your Django backend terminal for the 6-digit OTP for ${otpMeta.maskedPhone || 'your number'}.`
-                            : `6-digit SMS verification code sent to ${otpMeta.maskedPhone || 'your mobile number'}. Valid for 5 minutes.`}
-                        </span>
+                      <div className="p-3 rounded-xl bg-[#171922] border border-[#252833] text-xs text-slate-300 space-y-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-white">
+                            <Mail className="w-3.5 h-3.5 text-cyan-400" />
+                            {otpMeta.provider === 'console'
+                              ? 'Local Dev Console Email'
+                              : otpMeta.deliveryMode === 'production'
+                              ? 'Production Verified Domain'
+                              : 'Resend Restricted Testing Mode'}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                            otpMeta.deliveryMode === 'production'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-amber-500/15 text-amber-300'
+                          }`}>
+                            {otpMeta.deliveryMode === 'production' ? 'Production' : 'Testing Mode'}
+                          </span>
+                        </div>
+                        <p className="text-slate-400">
+                          {otpMeta.provider === 'console'
+                            ? `Dev console mode active: check your Django backend terminal for the 6-digit OTP for ${otpMeta.maskedEmail || email}.`
+                            : `We emailed a 6-digit code to ${otpMeta.maskedEmail || email}. Paste or type all 6 digits to verify automatically (expires in 5 minutes).`}
+                        </p>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center justify-between gap-2" onPaste={handleOtpPaste}>
                         {otpDigits.map((digit, idx) => (
                           <input
                             key={idx}
                             ref={(el) => { otpInputsRef.current[idx] = el; }}
                             type="text"
                             inputMode="numeric"
+                            autoComplete={idx === 0 ? 'one-time-code' : 'off'}
                             maxLength={6}
                             value={digit}
                             onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
@@ -560,10 +669,14 @@ export default function AuthPage() {
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => { setMode('register'); setError(''); setNotice(''); }}
+                          onClick={() => {
+                            setMode(otpMeta.purpose === 'login' ? 'login' : 'register');
+                            setError('');
+                            setNotice('');
+                          }}
                           className="text-slate-400 hover:text-white"
                         >
-                          ← Edit details
+                          ← Back
                         </button>
                       </div>
                     </div>
@@ -595,39 +708,6 @@ export default function AuthPage() {
                         placeholder="Enter your email"
                         className="w-full px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
                       />
-                    </label>
-                  )}
-
-                  {mode === 'register' && (
-                    <label className="block space-y-1.5 text-xs font-medium">
-                      <span>Mobile number (OTP verification)</span>
-                      <div className="flex gap-2">
-                        <select
-                          aria-label="Country code"
-                          value={countryCode}
-                          onChange={(e) => setCountryCode(e.target.value)}
-                          className="w-24 px-2 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-xs"
-                        >
-                          <option value="+91">IN +91</option>
-                          <option value="+1">US +1</option>
-                          <option value="+44">UK +44</option>
-                          <option value="+61">AU +61</option>
-                          <option value="+971">AE +971</option>
-                          <option value="+65">SG +65</option>
-                          <option value="+49">DE +49</option>
-                          <option value="+81">JP +81</option>
-                        </select>
-                        <input
-                          type="tel"
-                          name="phone"
-                          required
-                          autoComplete="tel-national"
-                          value={phoneNumber}
-                          onChange={(e) => setPhoneNumber(e.target.value)}
-                          placeholder="9876543210"
-                          className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
-                        />
-                      </div>
                     </label>
                   )}
 
@@ -739,9 +819,9 @@ export default function AuthPage() {
                     {busy
                       ? 'Please wait…'
                       : mode === 'register'
-                      ? 'Send Phone OTP & Continue'
+                      ? 'Send Email OTP & Continue'
                       : mode === 'verify_otp'
-                      ? 'Verify OTP & Continue'
+                      ? 'Verify 6-Digit Code'
                       : mode === 'reset_req'
                       ? 'Send reset code'
                       : mode === 'reset_confirm'
@@ -749,6 +829,17 @@ export default function AuthPage() {
                       : 'Sign in'}
                   </button>
                 </form>
+
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleRequestLoginOtp}
+                    className="w-full py-2 px-3 rounded-xl bg-[#171922] border border-[#252833] hover:border-cyan-500/50 text-xs text-cyan-300 flex items-center justify-center gap-2 transition"
+                  >
+                    <Mail className="w-3.5 h-3.5" /> Sign in with Email OTP (Passwordless)
+                  </button>
+                )}
 
                 {mode === 'login' && bioSupported && (
                   <button

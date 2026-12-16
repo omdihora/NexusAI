@@ -104,6 +104,7 @@ REST_FRAMEWORK = {
         'user': '240/min',
         'anon': '120/min',
         'auth': '30/min',
+        'otp': '12/min',
         'upload': '30/min',
     },
 }

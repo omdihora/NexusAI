@@ -8,8 +8,8 @@ from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
 from django.contrib.sessions.models import Session
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
-from django.core.mail import send_mail
 from django.core.serializers.json import DjangoJSONEncoder
 from django.core.validators import validate_email
 from django.db import transaction
@@ -18,7 +18,7 @@ from django.http import HttpResponse, StreamingHttpResponse
 from django.middleware.csrf import get_token
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
-from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.csrf import csrf_exempt, csrf_protect
 from drf_spectacular.utils import OpenApiTypes, extend_schema
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
@@ -44,11 +44,12 @@ from webauthn.helpers.structs import (
 )
 
 from apps.accounts.models import AuditLog, FaceTemplate, PasskeyCredential, PasswordResetToken, UserProfile, UserSessionMeta
-from apps.analytics.models import PlatformSettings
+from apps.analytics.models import EmailDeliveryLog, PlatformSettings
 from apps.analytics.telemetry import (
     check_ai_quota_and_feature,
     extract_approx_location,
     get_user_role,
+    hash_ip,
     is_admin_user,
     parse_user_agent,
     record_activity_event,
@@ -82,13 +83,21 @@ from services.face_engine.face import (
 from services.model_router.router import select_best_model, select_candidate_models
 from services.multimodal.processor import process_uploaded_file
 from services.rag_engine.rag import index_pages_as_knowledge_doc, retrieve_chunks
-from services.sms_service import (
-    SMSConfigurationError,
-    SMSDeliveryError,
-    mask_phone_number,
-    normalize_phone_number,
-    send_sms_otp,
-    sms_provider_configured,
+from services.email_service import (
+    EmailConfigurationError,
+    EmailDeliveryError,
+    EmailQuotaExceededError,
+    email_delivery_mode,
+    mask_email,
+    otp_expiry_minutes,
+    otp_max_attempts,
+    otp_resend_seconds,
+    render_otp_email,
+    render_security_alert_email,
+    render_welcome_email,
+    resend_configured,
+    send_nexus_email,
+    verify_resend_webhook_signature,
 )
 from .models import AttachmentVisualAsset, Conversation, ConversationAttachment, Message, Verification
 
@@ -99,6 +108,13 @@ class UploadRateThrottle(SimpleRateThrottle):
     def get_cache_key(self, request, view):
         ident = request.user.pk if (request.user and request.user.is_authenticated) else self.get_ident(request)
         return self.cache_format % {'scope': self.scope, 'ident': ident}
+
+
+class OTPRateThrottle(SimpleRateThrottle):
+    scope = 'otp'
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {'scope': self.scope, 'ident': self.get_ident(request)}
 
 
 class AuthRateThrottle(SimpleRateThrottle):
@@ -206,8 +222,7 @@ def profile_dict(u: User) -> dict:
         'shared_support_access': p.shared_support_access,
         'privacy_notice_version': ps.privacy_notice_version,
         'auth_provider': p.auth_provider,
-        'phone_number': p.phone_number,
-        'phone_verified': p.phone_verified,
+        'email_verified': p.email_verified or u.is_active,
         'passkey_count': u.passkeys.filter(is_active=True).count(),
         'face_enrolled': FaceTemplate.objects.filter(user=u, is_active=True, consent_given=True).exists(),
         'preferences': {
@@ -229,6 +244,138 @@ def profile_dict(u: User) -> dict:
 
 def digest(purpose: str, uid: int, code: str) -> str:
     return salted_hmac(purpose, f'{uid}:{code}').hexdigest()
+
+
+def _record_email_log(
+    r,
+    *,
+    user=None,
+    recipient_email: str = '',
+    category: str = 'registration_otp',
+    resend_email_id: str = '',
+    provider: str = 'resend',
+    mode: str = '',
+    delivery_status: str = 'sent',
+    verification_outcome: str = '',
+    attempts_count: int = 0,
+    credits_used: int = 0,
+    error_detail: str = '',
+    verified_at=None,
+):
+    try:
+        EmailDeliveryLog.objects.create(
+            user=user,
+            recipient_email=(recipient_email or '')[:150],
+            category=(category or 'registration_otp')[:32],
+            resend_email_id=(resend_email_id or '')[:120],
+            provider=(provider or 'resend')[:24],
+            mode=(mode or email_delivery_mode())[:16],
+            delivery_status=(delivery_status or 'sent')[:24],
+            verification_outcome=(verification_outcome or '')[:24],
+            attempts_count=max(0, int(attempts_count or 0)),
+            credits_used=max(0, int(credits_used or 0)),
+            ip_hash=hash_ip(_client_ip(r)),
+            error_detail=(error_detail or '')[:255],
+            verified_at=verified_at,
+        )
+    except Exception:
+        pass
+
+
+def _update_latest_otp_log(user: User, category: str, *, outcome: str, attempts_count: int = 0, verified_at=None):
+    try:
+        log = EmailDeliveryLog.objects.filter(user=user, category=category).order_by('-id').first()
+        if log:
+            log.verification_outcome = outcome
+            log.attempts_count = attempts_count
+            if verified_at is not None:
+                log.verified_at = verified_at
+            log.save(update_fields=['verification_outcome', 'attempts_count', 'verified_at'])
+    except Exception:
+        pass
+
+
+def _issue_email_otp(r, u: User, email: str, purpose: str) -> dict:
+    """
+    Generate a single-use cryptographically secure 6-digit OTP, store its keyed HMAC
+    digest with 5-minute TTL, and deliver it via Resend HTML email.
+    """
+    now = timezone.now()
+    expiry_mins = otp_expiry_minutes()
+    otp = f'{secrets.randbelow(1000000):06d}'
+    category = 'login_otp' if purpose == 'login' else 'registration_otp'
+    subject, html_body, text_body = render_otp_email(purpose, u.first_name or email.split('@')[0], otp, expiry_mins)
+
+    Verification.objects.update_or_create(
+        user=u,
+        defaults={
+            'purpose': purpose,
+            'digest': digest(f'nexus-email-otp:{purpose}', u.pk, f'{email}:{otp}'),
+            'expires': now + datetime.timedelta(minutes=expiry_mins),
+            'attempts': 0,
+            'locked_until': None,
+            'last_sent_at': now,
+        },
+    )
+    res = send_nexus_email(
+        to_email=email,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+        category=category,
+        redact_console_secret=True,
+    )
+    return {**res, 'category': category, 'expires_in_seconds': expiry_mins * 60}
+
+
+def _send_security_alert_throttled(r, u: User, alert_title: str, summary: str):
+    """Send at most one suspicious-login security alert email every 15 minutes per user."""
+    if not u or not u.email:
+        return
+    import hashlib as _hashlib
+    slug = _hashlib.sha256(alert_title.encode('utf-8')).hexdigest()[:12]
+    cache_key = f'nexus_sec_alert_{u.pk}_{slug}'
+    if cache.get(cache_key):
+        return
+    cache.set(cache_key, 1, timeout=900)
+    ua = r.META.get('HTTP_USER_AGENT', '')
+    browser, os_name, device_type = parse_user_agent(ua)
+    rows = [
+        ('Account', u.email),
+        ('Device / Client', f'{browser} · {os_name} ({device_type})'),
+        ('Approx. Location', extract_approx_location(r) or 'Unknown'),
+        ('Time (UTC)', timezone.now().strftime('%Y-%m-%d %H:%M UTC')),
+    ]
+    subject, html_body, text_body = render_security_alert_email(u.first_name or 'there', alert_title, summary, rows)
+    try:
+        res = send_nexus_email(
+            to_email=u.email,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
+            category='security_alert',
+        )
+        _record_email_log(
+            r,
+            user=u,
+            recipient_email=u.email,
+            category='security_alert',
+            resend_email_id=res.get('resend_email_id', ''),
+            provider=res['provider'],
+            mode=res['mode'],
+            delivery_status='sent',
+            credits_used=res.get('credits_used', 0),
+        )
+    except Exception as exc:
+        _record_email_log(
+            r,
+            user=u,
+            recipient_email=u.email,
+            category='security_alert',
+            provider='resend' if resend_configured() else 'console',
+            delivery_status='error',
+            error_detail=str(exc),
+        )
 
 
 def rp_id() -> str:
@@ -264,7 +411,12 @@ def bootstrap(r):
             'privacy_notice_version': ps.privacy_notice_version,
             'google_auth': bool(os.getenv('GOOGLE_CLIENT_ID', '').strip()),
             'google_client_id': os.getenv('GOOGLE_CLIENT_ID', '').strip(),
-            'sms_otp': sms_provider_configured(),
+            'email_otp': True,
+            'email_mode': email_delivery_mode(),
+            'resend_configured': resend_configured(),
+            'otp_expiry_minutes': otp_expiry_minutes(),
+            'otp_resend_seconds': otp_resend_seconds(),
+            'otp_max_attempts': otp_max_attempts(),
         },
     })
 
@@ -300,8 +452,6 @@ def register(r):
     if not PlatformSettings.get_solo().feature_registration:
         return error('New account registrations are temporarily paused by an administrator.', 403)
     email = str(r.data.get('email', '')).strip().lower()
-    phone_raw = str(r.data.get('phone_number', '')).strip()
-    country_code = str(r.data.get('country_code', '+91')).strip() or '+91'
     password = str(r.data.get('password', ''))
     confirm_password = r.data.get('confirm_password')
     name = str(r.data.get('name', '')).strip()[:150]
@@ -313,10 +463,6 @@ def register(r):
     if not accept_terms:
         return error('You must accept the Terms of Service and Privacy Policy.')
     try:
-        phone = normalize_phone_number(phone_raw, default_country_code=country_code)
-    except ValueError as e:
-        return error(str(e))
-    try:
         validate_email(email)
         validate_password(password)
     except ValidationError as e:
@@ -327,11 +473,18 @@ def register(r):
     existing = User.objects.filter(username=email).first()
     if existing and existing.is_active:
         return error('Account already exists. Please sign in.')
-    if UserProfile.objects.filter(phone_number=phone, phone_verified=True).exclude(user=existing).exists():
-        return error('This mobile number is already registered with another account.')
 
-    otp = f'{secrets.randbelow(1000000):06d}'
     now = timezone.now()
+    cooldown = otp_resend_seconds()
+    if existing and not existing.is_active:
+        existing_v = Verification.objects.filter(user=existing).first()
+        if existing_v and existing_v.locked_until and existing_v.locked_until > now:
+            mins = max(1, int((existing_v.locked_until - now).total_seconds() // 60) + 1)
+            return error(f'Verification is temporarily locked due to repeated failed attempts. Try again in {mins} minute(s).', 429)
+        if existing_v and (now - existing_v.last_sent_at).total_seconds() < cooldown:
+            rem = max(1, int(cooldown - (now - existing_v.last_sent_at).total_seconds()))
+            return error(f'A verification email was just sent. Wait {rem}s before requesting another.', 429)
+
     try:
         with transaction.atomic():
             if existing and not existing.is_active:
@@ -340,11 +493,10 @@ def register(r):
                 u.set_password(password)
                 u.save(update_fields=['first_name', 'password'])
                 prof = _ensure_profile(u)
-                prof.phone_number = phone
-                prof.phone_verified = False
+                prof.email_verified = False
                 prof.search_analytics_consent = search_analytics_consent
                 prof.terms_accepted_at = now
-                prof.save(update_fields=['phone_number', 'phone_verified', 'search_analytics_consent', 'terms_accepted_at'])
+                prof.save(update_fields=['email_verified', 'search_analytics_consent', 'terms_accepted_at'])
             else:
                 u = User.objects.create_user(
                     username=email,
@@ -356,53 +508,60 @@ def register(r):
                 UserProfile.objects.create(
                     user=u,
                     auth_provider='email',
-                    phone_number=phone,
-                    phone_verified=False,
+                    email_verified=False,
                     search_analytics_consent=search_analytics_consent,
                     webauthn_user_handle=secrets.token_bytes(32),
                     terms_accepted_at=now,
                 )
 
-            Verification.objects.update_or_create(
-                user=u,
-                defaults={
-                    'phone_number': phone,
-                    'channel': 'phone',
-                    'digest': digest('nexus-phone-otp', u.pk, f'{phone}:{otp}'),
-                    'expires': now + datetime.timedelta(minutes=5),
-                    'attempts': 0,
-                    'last_sent_at': now,
-                },
-            )
-            sms_res = send_sms_otp(phone, otp, expires_minutes=5)
-            _audit(r, 'auth.register_otp_sent', target=email, user=u, metadata={'masked_phone': mask_phone_number(phone), 'channel': sms_res['channel']})
-    except (SMSConfigurationError, SMSDeliveryError) as exc:
+            mail_res = _issue_email_otp(r, u, email, 'register')
+            _audit(r, 'auth.register_otp_sent', target=email, user=u, metadata={'provider': mail_res['provider'], 'mode': mail_res['mode']})
+    except EmailQuotaExceededError as exc:
+        _record_email_log(r, recipient_email=email, category='registration_otp', provider='resend', delivery_status='quota_blocked', error_detail=str(exc))
+        return error(str(exc), 429)
+    except (EmailConfigurationError, EmailDeliveryError) as exc:
+        _record_email_log(r, recipient_email=email, category='registration_otp', provider='resend' if resend_configured() else 'console', delivery_status='error', error_detail=str(exc))
         return error(str(exc), 503)
 
+    _record_email_log(
+        r,
+        user=u,
+        recipient_email=email,
+        category='registration_otp',
+        resend_email_id=mail_res.get('resend_email_id', ''),
+        provider=mail_res['provider'],
+        mode=mail_res['mode'],
+        delivery_status='sent',
+        verification_outcome='pending',
+        credits_used=mail_res.get('credits_used', 0),
+    )
     record_activity_event(
         request=r,
         user=u,
         category='auth',
         action='auth.register_otp_sent',
-        feature='registration',
+        feature='email_otp',
         status='pending',
         status_code=201,
-        metadata={'masked_phone': mask_phone_number(phone), 'channel': sms_res['channel']},
+        metadata={'provider': mail_res['provider'], 'mode': mail_res['mode']},
     )
-    masked = mask_phone_number(phone)
+    masked = mask_email(email)
     msg = (
-        f'We sent a 6-digit verification code to {masked}. Enter it below to activate your account.'
-        if sms_res['channel'] == 'sms'
-        else f'Verification OTP generated for {masked} (check the Django dev console).'
+        f'We sent a 6-digit verification code to {masked}. Valid for {otp_expiry_minutes()} minutes.'
+        if mail_res['provider'] == 'resend'
+        else f'Testing console mode: verification email logged locally for {masked}.'
     )
     return Response(
         {
             'requires_otp': True,
+            'purpose': 'register',
             'email': email,
-            'masked_phone': masked,
-            'delivery_channel': sms_res['channel'],
-            'expires_in_seconds': 300,
-            'cooldown_seconds': 60,
+            'masked_email': masked,
+            'provider': mail_res['provider'],
+            'delivery_mode': mail_res['mode'],
+            'expires_in_seconds': mail_res['expires_in_seconds'],
+            'cooldown_seconds': cooldown,
+            'max_attempts': otp_max_attempts(),
             'message': msg,
             'csrf': get_token(r),
         },
@@ -414,107 +573,253 @@ def register(r):
 @csrf_protect
 @api_view(['POST'])
 @permission_classes([AllowAny])
-@throttle_classes([AuthRateThrottle])
-def resend_otp(r):
+@throttle_classes([OTPRateThrottle])
+def login_otp_request(r):
     email = str(r.data.get('email', '')).strip().lower()
     if not email:
-        return error('Enter your email address.')
-    with transaction.atomic():
-        u = User.objects.filter(username=email, is_active=False).first()
-        if not u:
-            return Response({'message': 'If an unverified account exists, a new code has been sent.', 'cooldown_seconds': 60})
-        v = Verification.objects.select_for_update().filter(user=u).first()
-        now = timezone.now()
-        if v and (now - v.last_sent_at).total_seconds() < 60:
-            remaining = int(60 - (now - v.last_sent_at).total_seconds())
-            return error(f'Please wait {max(1, remaining)} seconds before requesting another code.', 429)
-        otp = f'{secrets.randbelow(1000000):06d}'
-        prof = _ensure_profile(u)
-        phone = (v.phone_number if v and v.phone_number else prof.phone_number).strip()
-        if phone:
-            new_digest = digest('nexus-phone-otp', u.pk, f'{phone}:{otp}')
-            channel = 'phone'
-        else:
-            new_digest = digest('nexus-otp', u.pk, otp)
-            channel = 'email'
-        if v:
-            v.phone_number = phone
-            v.channel = channel
-            v.digest = new_digest
-            v.expires = now + datetime.timedelta(minutes=5)
-            v.attempts = 0
-            v.last_sent_at = now
-            v.save(update_fields=['phone_number', 'channel', 'digest', 'expires', 'attempts', 'last_sent_at'])
-        else:
-            Verification.objects.create(
-                user=u,
-                phone_number=phone,
-                channel=channel,
-                digest=new_digest,
-                expires=now + datetime.timedelta(minutes=5),
-                last_sent_at=now,
-            )
-        if channel == 'phone' and phone:
-            try:
-                sms_res = send_sms_otp(phone, otp, expires_minutes=5)
-            except (SMSConfigurationError, SMSDeliveryError) as exc:
-                return error(str(exc), 503)
-            msg = (
-                f'New verification code sent to {mask_phone_number(phone)}.'
-                if sms_res['channel'] == 'sms'
-                else f'New dev console OTP generated for {mask_phone_number(phone)}.'
-            )
-            return Response({'message': msg, 'cooldown_seconds': 60, 'delivery_channel': sms_res['channel']})
-        try:
-            send_mail(
-                'Nexus AI verification code',
-                f'Your new Nexus AI verification code is {otp}. It expires in 5 minutes.',
-                None,
-                [email],
-            )
-        except Exception:
-            return error('Email delivery failed. Check SMTP configuration.', 503)
-    return Response({'message': 'New verification code sent.', 'cooldown_seconds': 60})
+        return error('Enter your account email address.')
+    u = User.objects.filter(username=email).first()
+    if not u:
+        return error('No account found for this email address. Please register first.', 404)
+    if not u.is_active:
+        return error('Your account is pending registration verification. Finish verifying your registration OTP.', 403)
+    prof = _ensure_profile(u)
+    if prof.account_status != 'active':
+        return error(f'Account is {prof.account_status}. {prof.suspended_reason or "Contact an administrator."}'.strip(), 403)
+
+    now = timezone.now()
+    cooldown = otp_resend_seconds()
+    v = Verification.objects.filter(user=u).first()
+    if v and v.locked_until and v.locked_until > now:
+        mins = max(1, int((v.locked_until - now).total_seconds() // 60) + 1)
+        return error(f'Sign-in OTP is locked due to repeated failed attempts. Try again in {mins} minute(s).', 429)
+    if v and (now - v.last_sent_at).total_seconds() < cooldown:
+        rem = max(1, int(cooldown - (now - v.last_sent_at).total_seconds()))
+        return error(f'Please wait {rem} second(s) before requesting another sign-in code.', 429)
+
+    try:
+        with transaction.atomic():
+            mail_res = _issue_email_otp(r, u, email, 'login')
+    except EmailQuotaExceededError as exc:
+        _record_email_log(r, user=u, recipient_email=email, category='login_otp', provider='resend', delivery_status='quota_blocked', error_detail=str(exc))
+        return error(str(exc), 429)
+    except (EmailConfigurationError, EmailDeliveryError) as exc:
+        _record_email_log(r, user=u, recipient_email=email, category='login_otp', provider='resend' if resend_configured() else 'console', delivery_status='error', error_detail=str(exc))
+        return error(str(exc), 503)
+
+    _record_email_log(
+        r,
+        user=u,
+        recipient_email=email,
+        category='login_otp',
+        resend_email_id=mail_res.get('resend_email_id', ''),
+        provider=mail_res['provider'],
+        mode=mail_res['mode'],
+        delivery_status='sent',
+        verification_outcome='pending',
+        credits_used=mail_res.get('credits_used', 0),
+    )
+    record_activity_event(
+        request=r,
+        user=u,
+        category='auth',
+        action='auth.login_otp_sent',
+        feature='email_otp',
+        status='pending',
+        status_code=200,
+        metadata={'provider': mail_res['provider'], 'mode': mail_res['mode']},
+    )
+    masked = mask_email(email)
+    return Response({
+        'requires_otp': True,
+        'purpose': 'login',
+        'email': email,
+        'masked_email': masked,
+        'provider': mail_res['provider'],
+        'delivery_mode': mail_res['mode'],
+        'expires_in_seconds': mail_res['expires_in_seconds'],
+        'cooldown_seconds': cooldown,
+        'max_attempts': otp_max_attempts(),
+        'message': f'Sent a 6-digit sign-in code to {masked}. Valid for {otp_expiry_minutes()} minutes.',
+        'csrf': get_token(r),
+    })
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
 @csrf_protect
 @api_view(['POST'])
 @permission_classes([AllowAny])
-@throttle_classes([AuthRateThrottle])
+@throttle_classes([OTPRateThrottle])
+def resend_otp(r):
+    email = str(r.data.get('email', '')).strip().lower()
+    requested_purpose = str(r.data.get('purpose', '')).strip().lower()
+    if not email:
+        return error('Enter your email address.')
+    now = timezone.now()
+    cooldown = otp_resend_seconds()
+    u = User.objects.filter(username=email).first()
+    if not u:
+        return Response({'message': 'If an account matches, a fresh code has been sent.', 'cooldown_seconds': cooldown})
+
+    purpose = 'register' if not u.is_active else 'login'
+    if requested_purpose in ('register', 'login') and (purpose == requested_purpose or u.is_active):
+        purpose = requested_purpose if (requested_purpose == 'login' and u.is_active) else purpose
+
+    category = 'login_otp' if purpose == 'login' else 'registration_otp'
+    try:
+        with transaction.atomic():
+            v = Verification.objects.select_for_update().filter(user=u).first()
+            if v and v.locked_until and v.locked_until > now:
+                mins = max(1, int((v.locked_until - now).total_seconds() // 60) + 1)
+                return error(f'Verification is locked for {mins} minute(s) due to repeated failed attempts.', 429)
+            if v and (now - v.last_sent_at).total_seconds() < cooldown:
+                remaining = max(1, int(cooldown - (now - v.last_sent_at).total_seconds()))
+                return error(f'Please wait {remaining} second(s) before requesting another code.', 429)
+            mail_res = _issue_email_otp(r, u, email, purpose)
+    except EmailQuotaExceededError as exc:
+        _record_email_log(r, user=u, recipient_email=email, category=category, provider='resend', delivery_status='quota_blocked', error_detail=str(exc))
+        return error(str(exc), 429)
+    except (EmailConfigurationError, EmailDeliveryError) as exc:
+        _record_email_log(r, user=u, recipient_email=email, category=category, provider='resend' if resend_configured() else 'console', delivery_status='error', error_detail=str(exc))
+        return error(str(exc), 503)
+
+    _record_email_log(
+        r,
+        user=u,
+        recipient_email=email,
+        category=category,
+        resend_email_id=mail_res.get('resend_email_id', ''),
+        provider=mail_res['provider'],
+        mode=mail_res['mode'],
+        delivery_status='sent',
+        verification_outcome='pending',
+        credits_used=mail_res.get('credits_used', 0),
+    )
+    return Response({
+        'message': f'New 6-digit code sent to {mask_email(email)}.',
+        'cooldown_seconds': cooldown,
+        'provider': mail_res['provider'],
+        'delivery_mode': mail_res['mode'],
+    })
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@csrf_protect
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([OTPRateThrottle])
 def verify(r):
     email = str(r.data.get('email', '')).lower().strip()
     otp = str(r.data.get('otp', '')).strip()
     if not email or len(otp) != 6 or not otp.isdigit():
         return error('Enter a valid 6-digit verification code.')
+
+    now = timezone.now()
+    max_attempts = otp_max_attempts()
+    lock_response = None
+    fail_response = None
+    expired = False
+    u = None
+    purpose = 'register'
+    category = 'registration_otp'
+    attempts_now = 0
+
     with transaction.atomic():
         v = Verification.objects.select_for_update().filter(user__username=email).first()
-        if not v or v.expires < timezone.now() or v.attempts >= 5:
-            return error('Invalid or expired verification code.')
-        v.attempts += 1
-        v.save(update_fields=['attempts'])
-        if v.channel == 'phone' and v.phone_number:
-            expected = digest('nexus-phone-otp', v.user.pk, f'{v.phone_number}:{otp}')
-        else:
-            expected = digest('nexus-otp', v.user.pk, otp)
-        if not constant_time_compare(v.digest, expected):
-            return error('Invalid or expired verification code.')
+        if not v:
+            return error('No active OTP request found. Request a new code.')
         u = v.user
-        u.is_active = True
-        u.save(update_fields=['is_active'])
-        prof = _ensure_profile(u)
-        if v.phone_number:
-            prof.phone_number = v.phone_number
-            prof.phone_verified = True
-            prof.save(update_fields=['phone_number', 'phone_verified'])
-        v.delete()
-        Notification.objects.create(
-            user=u,
-            title='Welcome to Nexus AI',
-            message='Your mobile number is verified and your account is active. You can enroll Face ID or passkeys in Settings -> Security.',
-            kind='success',
+        purpose = v.purpose or ('register' if not u.is_active else 'login')
+        category = 'login_otp' if purpose == 'login' else 'registration_otp'
+
+        if v.locked_until and v.locked_until > now:
+            mins = max(1, int((v.locked_until - now).total_seconds() // 60) + 1)
+            return error(f'Maximum verification attempts exceeded. Locked for {mins} more minute(s).', 429)
+
+        if v.expires < now:
+            expired = True
+        else:
+            expected = digest(f'nexus-email-otp:{purpose}', v.user.pk, f'{email}:{otp}')
+            if not constant_time_compare(v.digest, expected):
+                v.attempts += 1
+                attempts_now = v.attempts
+                if v.attempts >= max_attempts:
+                    v.locked_until = now + datetime.timedelta(minutes=15)
+                    v.save(update_fields=['attempts', 'locked_until'])
+                    lock_response = error(f'Maximum verification attempts ({max_attempts}) reached. Locked for 15 minutes.', 429)
+                else:
+                    v.save(update_fields=['attempts'])
+                    fail_response = error(f'Incorrect verification code. {max_attempts - v.attempts} attempt(s) remaining.')
+            else:
+                attempts_now = v.attempts + 1
+                was_inactive = not u.is_active
+                if was_inactive:
+                    u.is_active = True
+                    u.save(update_fields=['is_active'])
+                prof = _ensure_profile(u)
+                if prof.account_status != 'active':
+                    return error(f'Account is {prof.account_status}.', 403)
+                if not prof.email_verified:
+                    prof.email_verified = True
+                    prof.save(update_fields=['email_verified'])
+                v.delete()  # single-use
+                if was_inactive:
+                    Notification.objects.create(
+                        user=u,
+                        title='Welcome to Nexus AI',
+                        message='Your email is verified and your account is active. You can manage Face ID & Passkeys in Settings -> Security.',
+                        kind='success',
+                    )
+                _audit(r, 'auth.verify' if purpose == 'register' else 'auth.login_otp', target=email, user=u)
+
+    if expired:
+        _update_latest_otp_log(u, category, outcome='expired', attempts_count=v.attempts)
+        record_activity_event(
+            request=r, user=u, category='auth', action='auth.otp_expired', feature='email_otp', status='warning', status_code=400,
         )
-        _audit(r, 'auth.verify', target=email, user=u)
+        return error(f'Verification code expired ({otp_expiry_minutes()}-minute limit). Request a new OTP.')
+
+    if lock_response is not None:
+        _update_latest_otp_log(u, category, outcome='locked', attempts_count=attempts_now)
+        record_activity_event(
+            request=r, user=u, category='security', action='security.otp_bruteforce_locked', feature='email_otp', status='warning', status_code=429,
+            metadata={'attempts': attempts_now, 'purpose': purpose},
+        )
+        _send_security_alert_throttled(
+            r,
+            u,
+            'Repeated Failed OTP Attempts',
+            f'Verification was temporarily locked for 15 minutes after {attempts_now} invalid OTP attempts.',
+        )
+        return lock_response
+
+    if fail_response is not None:
+        _update_latest_otp_log(u, category, outcome='failed_attempt', attempts_count=attempts_now)
+        record_activity_event(
+            request=r, user=u, category='auth', action='auth.otp_failed', feature='email_otp', status='warning', status_code=400,
+            metadata={'attempts': attempts_now, 'purpose': purpose},
+        )
+        return fail_response
+
+    _update_latest_otp_log(u, category, outcome='verified', attempts_count=attempts_now, verified_at=now)
+    if purpose == 'register':
+        w_subj, w_html, w_text = render_welcome_email(u.first_name or email.split('@')[0])
+        try:
+            w_res = send_nexus_email(to_email=email, subject=w_subj, html_body=w_html, text_body=w_text, category='welcome')
+            _record_email_log(
+                r,
+                user=u,
+                recipient_email=email,
+                category='welcome',
+                resend_email_id=w_res.get('resend_email_id', ''),
+                provider=w_res['provider'],
+                mode=w_res['mode'],
+                delivery_status='sent',
+                credits_used=w_res.get('credits_used', 0),
+            )
+        except Exception as w_exc:
+            _record_email_log(r, user=u, recipient_email=email, category='welcome', delivery_status='error', error_detail=str(w_exc))
+
     login(r, u, backend='django.contrib.auth.backends.ModelBackend')
     _mark_recent_auth(r)
     _track_session(r, u)
@@ -522,14 +827,15 @@ def verify(r):
         request=r,
         user=u,
         category='auth',
-        action='auth.verify',
-        feature='phone_otp',
+        action='auth.verify' if purpose == 'register' else 'auth.login_otp',
+        feature='email_otp',
         status='success',
         status_code=200,
     )
     return Response({
         'verified': True,
-        'message': 'Phone number verified! Continue to Face Setup or open workspace.',
+        'purpose': purpose,
+        'message': 'Email verified! Redirecting to dashboard…' if purpose == 'register' else 'Signed in via Email OTP.',
         'user': profile_dict(u),
         'csrf': get_token(r),
     })
@@ -550,12 +856,24 @@ def signin(r):
         if cand and not cand.is_active and cand.check_password(password) and Verification.objects.filter(user=cand).exists():
             return Response(
                 {
-                    'error': 'Please verify the 6-digit OTP sent to your registered phone number before signing in.',
+                    'error': 'Please verify the 6-digit OTP sent to your email address before signing in.',
                     'requires_otp': True,
+                    'purpose': 'register',
                     'email': email,
                 },
                 status=403,
             )
+        if cand and cand.is_active:
+            fail_key = f'nexus_pw_fail:{cand.pk}'
+            fails = int(cache.get(fail_key) or 0) + 1
+            cache.set(fail_key, fails, timeout=900)
+            if fails >= 3:
+                _send_security_alert_throttled(
+                    r,
+                    cand,
+                    'Suspicious Login Attempts Blocked',
+                    f'{fails} failed password sign-in attempts occurred for your account within 15 minutes.',
+                )
         record_activity_event(
             request=r,
             user=cand,
@@ -567,6 +885,7 @@ def signin(r):
             metadata={'email_attempted': email[:150]},
         )
         return error('Invalid email or password.', 401)
+    cache.delete(f'nexus_pw_fail:{u.pk}')
     prof = _ensure_profile(u)
     if prof.account_status != 'active':
         record_activity_event(
@@ -658,6 +977,9 @@ def google_auth(r):
         if picture and not prof.avatar_url:
             prof.avatar_url = picture
             changed_fields.append('avatar_url')
+        if not prof.email_verified:
+            prof.email_verified = True
+            changed_fields.append('email_verified')
         if changed_fields:
             prof.save(update_fields=changed_fields)
         if not u.is_active:
@@ -684,6 +1006,7 @@ def google_auth(r):
             UserProfile.objects.create(
                 user=u,
                 auth_provider='google',
+                email_verified=True,
                 google_sub=sub,
                 avatar_url=picture,
                 search_analytics_consent=search_analytics_consent,
@@ -725,33 +1048,60 @@ def google_auth(r):
 @csrf_protect
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@throttle_classes([OTPRateThrottle])
 def password_reset_request(r):
     email = str(r.data.get('email', '')).strip().lower()
+    if not email:
+        return error('Enter your email address.')
     u = User.objects.filter(username=email, is_active=True).first()
     if u:
+        expiry_mins = otp_expiry_minutes()
         code = f'{secrets.randbelow(1000000):06d}'
         PasswordResetToken.objects.create(
             user=u,
             digest=digest('nexus-reset', u.pk, code),
-            expires=timezone.now() + datetime.timedelta(minutes=10),
+            expires=timezone.now() + datetime.timedelta(minutes=expiry_mins),
         )
+        subject, html_body, text_body = render_otp_email('password_reset', u.first_name or email.split('@')[0], code, expiry_mins)
         try:
-            send_mail(
-                'Nexus AI password reset',
-                f'Your password reset code is {code}. It expires in 10 minutes.',
-                None,
-                [email],
+            mail_res = send_nexus_email(
+                to_email=email,
+                subject=subject,
+                html_body=html_body,
+                text_body=text_body,
+                category='password_reset',
+                redact_console_secret=True,
+            )
+            _record_email_log(
+                r,
+                user=u,
+                recipient_email=email,
+                category='password_reset',
+                resend_email_id=mail_res.get('resend_email_id', ''),
+                provider=mail_res['provider'],
+                mode=mail_res['mode'],
+                delivery_status='sent',
+                verification_outcome='pending',
+                credits_used=mail_res.get('credits_used', 0),
             )
             _audit(r, 'auth.password_reset_request', target=email, user=u)
-        except Exception:
-            return error('Could not send password reset email.', 503)
-    return Response({'message': 'If that verified email exists, a reset code was sent (check console in dev mode).'})
+        except EmailQuotaExceededError as exc:
+            _record_email_log(r, user=u, recipient_email=email, category='password_reset', delivery_status='quota_blocked', error_detail=str(exc))
+            return error(str(exc), 429)
+        except (EmailConfigurationError, EmailDeliveryError) as exc:
+            _record_email_log(r, user=u, recipient_email=email, category='password_reset', delivery_status='error', error_detail=str(exc))
+            return error(str(exc), 503)
+    return Response({
+        'message': f'If that verified email exists, a 6-digit reset code was sent (valid {otp_expiry_minutes()} minutes).',
+        'cooldown_seconds': otp_resend_seconds(),
+    })
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
 @csrf_protect
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@throttle_classes([OTPRateThrottle])
 def password_reset_confirm(r):
     email = str(r.data.get('email', '')).strip().lower()
     code = str(r.data.get('code', '')).strip()
@@ -761,6 +1111,8 @@ def password_reset_confirm(r):
     except ValidationError as e:
         return error(' '.join(e.messages))
 
+    max_attempts = otp_max_attempts()
+    now = timezone.now()
     with transaction.atomic():
         tok = (
             PasswordResetToken.objects.select_for_update()
@@ -768,19 +1120,78 @@ def password_reset_confirm(r):
             .order_by('-created_at')
             .first()
         )
-        if not tok or tok.expires < timezone.now() or tok.attempts >= 5:
-            return error('Invalid or expired reset code.')
+        if not tok or tok.expires < now or tok.attempts >= max_attempts:
+            if tok:
+                _update_latest_otp_log(tok.user, 'password_reset', outcome='expired' if tok.expires < now else 'locked', attempts_count=tok.attempts)
+            return error('Invalid, locked, or expired reset code.')
         tok.attempts += 1
         tok.save(update_fields=['attempts'])
         if not constant_time_compare(tok.digest, digest('nexus-reset', tok.user.pk, code)):
-            return error('Invalid or expired reset code.')
+            _update_latest_otp_log(tok.user, 'password_reset', outcome='locked' if tok.attempts >= max_attempts else 'failed_attempt', attempts_count=tok.attempts)
+            return error(
+                f'Maximum attempts ({max_attempts}) reached. Request a new code.'
+                if tok.attempts >= max_attempts
+                else f'Invalid reset code. {max_attempts - tok.attempts} attempt(s) remaining.'
+            )
         tok.used = True
         tok.save(update_fields=['used'])
         u = tok.user
         u.set_password(new_password)
         u.save(update_fields=['password'])
+        _update_latest_otp_log(u, 'password_reset', outcome='verified', attempts_count=tok.attempts, verified_at=now)
         _audit(r, 'auth.password_reset_confirm', target=email, user=u)
     return Response({'message': 'Password updated. Sign in with your new password.'})
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@csrf_exempt
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def resend_webhook(r):
+    """
+    Verified Resend webhook listener for email.delivered, email.bounced,
+    email.delivery_delayed, email.complained, and email.failed events.
+    """
+    secret = os.getenv('RESEND_WEBHOOK_SECRET', '').strip()
+    if not secret:
+        if not settings.DEBUG:
+            return error('RESEND_WEBHOOK_SECRET is not configured.', 503)
+    elif not verify_resend_webhook_signature(r.body, r.headers, secret):
+        return error('Invalid Resend webhook signature.', 401)
+
+    payload = r.data if isinstance(r.data, dict) else {}
+    ev_type = str(payload.get('type', '')).strip().lower()
+    data = payload.get('data') if isinstance(payload.get('data'), dict) else {}
+    email_id = str(data.get('email_id', '')).strip()
+    if not email_id or not ev_type:
+        return Response({'ignored': True})
+
+    status_map = {
+        'email.sent': 'sent',
+        'email.delivered': 'delivered',
+        'email.delivery_delayed': 'delayed',
+        'email.bounced': 'bounced',
+        'email.complained': 'complained',
+        'email.failed': 'failed',
+    }
+    mapped = status_map.get(ev_type)
+    if not mapped:
+        return Response({'ignored': True, 'type': ev_type})
+
+    reason = ''
+    if mapped in ('bounced', 'failed', 'delayed'):
+        bounce = data.get('bounce') if isinstance(data.get('bounce'), dict) else {}
+        reason = str(bounce.get('message') or data.get('reason') or ev_type)[:255]
+
+    qs = EmailDeliveryLog.objects.filter(resend_email_id=email_id)
+    now = timezone.now()
+    updates = {'delivery_status': mapped, 'webhook_event': ev_type[:64]}
+    if mapped == 'delivered':
+        updates['delivered_at'] = now
+    if reason:
+        updates['error_detail'] = reason
+    updated = qs.update(**updates)
+    return Response({'received': True, 'updated': updated, 'delivery_status': mapped})
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)

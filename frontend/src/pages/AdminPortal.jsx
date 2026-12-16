@@ -836,6 +836,112 @@ export default function AdminPortal() {
                 </div>
               )}
 
+              {securityData.email_summary && (
+                <div className="p-4 rounded-2xl nexus-card border border-[var(--border-color)] space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <h2 className="text-sm font-semibold flex items-center gap-2">
+                      <Shield className="w-4 h-4 text-cyan-400" /> Resend Email Delivery, OTP &amp; Free-Tier Quota
+                    </h2>
+                    <div className="flex items-center gap-2 flex-wrap text-[11px]">
+                      <span className="px-2 py-0.5 rounded bg-violet-500/15 text-violet-300 font-mono">
+                        From: {securityData.email_summary.from_email}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded font-semibold uppercase ${
+                        securityData.email_summary.runtime_mode === 'production'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-amber-500/15 text-amber-300'
+                      }`}>
+                        Mode: {securityData.email_summary.runtime_mode}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono">
+                        Webhook: {securityData.email_summary.webhook_configured ? 'Verified Active' : 'Secret Unset'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
+                    {[
+                      ['Daily API Quota', `${securityData.email_summary.daily_used} / ${securityData.email_summary.daily_limit}`],
+                      ['Monthly API Quota', `${securityData.email_summary.monthly_used} / ${securityData.email_summary.monthly_limit}`],
+                      ['Delivered (Webhook)', securityData.email_summary.delivered_count],
+                      ['Bounced / Failed', securityData.email_summary.bounced_failed_count],
+                      ['Verified OTPs', securityData.email_summary.verified_count],
+                      ['Failed OTP Attempts', securityData.email_summary.failed_attempts],
+                      ['Brute-Force Locks', securityData.email_summary.brute_force_locks],
+                    ].map(([k, v]) => (
+                      <div key={k} className="p-2.5 rounded-xl nexus-surface border">
+                        <div className="text-[10px] nexus-muted">{k}</div>
+                        <div className="text-sm font-bold font-mono mt-0.5">{v}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {(securityData.email_logs || []).length > 0 && (
+                    <div className="overflow-x-auto pt-1">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="text-left nexus-muted border-b border-[var(--border-color)]">
+                            <th className="py-1.5 px-2">Time</th>
+                            <th className="py-1.5 px-2">Recipient Email</th>
+                            <th className="py-1.5 px-2">Category</th>
+                            <th className="py-1.5 px-2">Mode</th>
+                            <th className="py-1.5 px-2">Delivery Status</th>
+                            <th className="py-1.5 px-2">OTP Outcome</th>
+                            <th className="py-1.5 px-2">Attempts</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {securityData.email_logs.map((row) => (
+                            <tr key={row.id} className="border-b border-[var(--border-color)]/40">
+                              <td className="py-1.5 px-2 nexus-muted whitespace-nowrap">{fmtDate(row.created_at)}</td>
+                              <td className="py-1.5 px-2">{row.recipient_email || '—'}</td>
+                              <td className="py-1.5 px-2">
+                                <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 text-[10px] font-semibold">
+                                  {row.category}
+                                </span>
+                              </td>
+                              <td className="py-1.5 px-2 uppercase text-[10px]">{row.mode}</td>
+                              <td className="py-1.5 px-2">
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] ${
+                                  row.delivery_status === 'delivered'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : ['bounced', 'failed', 'error', 'quota_blocked'].includes(row.delivery_status)
+                                    ? 'bg-rose-500/20 text-rose-300'
+                                    : 'bg-cyan-500/20 text-cyan-300'
+                                }`}>
+                                  {row.delivery_status}
+                                </span>
+                                {row.error_detail && (
+                                  <div className="text-[10px] text-rose-300 mt-0.5 max-w-xs truncate" title={row.error_detail}>
+                                    {row.error_detail}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-1.5 px-2">
+                                {row.verification_outcome ? (
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] ${
+                                    row.verification_outcome === 'verified'
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : ['locked', 'expired'].includes(row.verification_outcome)
+                                      ? 'bg-rose-500/20 text-rose-300'
+                                      : row.verification_outcome === 'failed_attempt'
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : 'bg-white/10 text-slate-300'
+                                  }`}>
+                                    {row.verification_outcome}
+                                  </span>
+                                ) : '—'}
+                              </td>
+                              <td className="py-1.5 px-2 font-mono">{row.attempts_count}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {securityData.suspicious_sources.length > 0 && (
                 <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2">
                   <h3 className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">

@@ -6,11 +6,11 @@ from django.utils import timezone
 
 class Verification(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE)
-    phone_number = models.CharField(max_length=24, blank=True)
-    channel = models.CharField(max_length=16, default='phone')
+    purpose = models.CharField(max_length=24, default='register')
     digest = models.CharField(max_length=128)
     expires = models.DateTimeField()
     attempts = models.PositiveIntegerField(default=0)
+    locked_until = models.DateTimeField(null=True, blank=True)
     last_sent_at = models.DateTimeField(default=timezone.now)
 
 
