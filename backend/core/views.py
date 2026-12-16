@@ -81,6 +81,12 @@ from services.face_engine.face import (
     warm_active_engine,
 )
 from services.model_router.router import select_best_model, select_candidate_models
+from services.multilingual import (
+    LANGUAGE_CATALOG,
+    build_multilingual_instruction,
+    get_language_info,
+    resolve_language_context,
+)
 from services.multimodal.processor import process_uploaded_file
 from services.rag_engine.rag import index_pages_as_knowledge_doc, retrieve_chunks
 from services.email_service import (
@@ -1408,8 +1414,97 @@ def models_view(r):
 def route_model(r):
     prompt = str(r.data.get('prompt', '')).strip()
     has_docs = bool(r.data.get('has_documents', False))
+    target_language = str(r.data.get('target_language', 'auto')).strip() or 'auto'
+    prof = _ensure_profile(r.user)
+    lang_ctx = resolve_language_context(prompt, explicit_target_lang=target_language, user_saved_lang=prof.language or 'en')
     try:
-        return Response(select_best_model(prompt, has_documents=has_docs))
+        routed = select_best_model(prompt, has_documents=has_docs, lang_ctx=lang_ctx)
+        routed['language'] = {
+            'detected': lang_ctx['detected'],
+            'target': lang_ctx['target'],
+            'is_translation': lang_ctx['is_translation'],
+            'rtl': lang_ctx['rtl'],
+        }
+        return Response(routed)
+    except ValueError as e:
+        return error(str(e), 503)
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def languages_catalog_view(r):
+    return Response({'languages': LANGUAGE_CATALOG, 'default': 'auto'})
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+def translate_text_view(r):
+    text = str(r.data.get('text', '')).strip()
+    target_lang = str(r.data.get('target_language', '')).strip()
+    source_lang = str(r.data.get('source_language', 'auto')).strip() or 'auto'
+    provider = str(r.data.get('provider', 'auto')).strip() or 'auto'
+    model_id = str(r.data.get('model_id', '')).strip()
+    tone = str(r.data.get('tone', 'natural')).strip().lower()
+
+    if not text:
+        return error('Enter text to translate.')
+    if len(text) > 12000:
+        return error('Enter text up to 12,000 characters.')
+    if not target_lang or target_lang == 'auto':
+        return error('Select a target language for translation.')
+
+    ok_quota, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_chat')
+    if not ok_quota:
+        return error(q_err, q_code)
+
+    prof = _ensure_profile(r.user)
+    lang_ctx = resolve_language_context(
+        text,
+        explicit_target_lang=target_lang,
+        user_saved_lang=prof.language or 'en',
+        force_translation=True,
+    )
+    if source_lang != 'auto':
+        src_info = get_language_info(source_lang)
+        if src_info['code'] != 'auto':
+            lang_ctx['detected'] = {**src_info, 'confidence': 1.0, 'mixed': False}
+
+    try:
+        candidates = (
+            select_candidate_models(text, has_documents=False, lang_ctx=lang_ctx)
+            if provider == 'auto'
+            else [{'provider': provider, 'model_id': model_id}]
+        )
+        tone_note = {
+            'formal': 'Use a polite, formal, and professional register.',
+            'concise': 'Keep the translation clear and concise.',
+        }.get(tone, 'Preserve natural tone, idioms, cultural nuance, and formatting.')
+        sys_msg = (
+            f"You are Nexus AI's universal translator. {build_multilingual_instruction(lang_ctx)}\n"
+            f"Translation guidance: {tone_note} "
+            "Return ONLY the translated output cleanly formatted in Markdown. "
+            "Preserve fenced code blocks, mathematical formulas ($...$, $$...$$), URLs, and table layout accurately."
+        )
+        src_label = lang_ctx['detected']['name']
+        tgt_label = lang_ctx['target']['name']
+        msgs = [
+            {'role': 'system', 'content': sys_msg},
+            {'role': 'user', 'content': f"Translate the following content from {src_label} into {tgt_label}:\n\n{text}"},
+        ]
+        res, used_provider, used_routing = _reply_with_candidates(
+            candidates, msgs, 0.25, r.user, 'translate', provider, {}, lang_meta=lang_ctx
+        )
+        return Response({
+            'translated_text': res['content'],
+            'detected_language': lang_ctx['detected'],
+            'target_language': lang_ctx['target'],
+            'rtl': lang_ctx['rtl'],
+            'provider': used_provider,
+            'model': res['model'],
+            'duration_ms': res['duration_ms'],
+            'fallback_used': bool(used_routing and used_routing.get('reason') and (used_provider != candidates[0]['provider'] or res['model'] != candidates[0].get('model_id'))),
+        })
     except ValueError as e:
         return error(str(e), 503)
 
@@ -1605,6 +1700,12 @@ def _prepare_multimodal_turn_context(user, conv: Conversation, prompt_text: str,
     return visual_parts, doc_context, GROUNDED_MULTIMODAL_RULES, citations
 
 
+def _strip_xml_tags_sample(text: str, limit: int = 1200) -> str:
+    import re as _re
+    cleaned = _re.sub(r'<[^>]+>', ' ', text or '')
+    return _re.sub(r'\s+', ' ', cleaned).strip()[:limit]
+
+
 def _resolve_provider_and_messages(
     r,
     c: Conversation,
@@ -1614,20 +1715,43 @@ def _resolve_provider_and_messages(
     extra_system: str = '',
     doc_context: str = '',
     has_documents: bool = False,
+    target_language: str = 'auto',
+    raw_user_text: str = '',
 ):
-    candidates = []
+    prof = _ensure_profile(r.user)
+    probe_text = (raw_user_text or '').strip()
+    if not probe_text and doc_context:
+        probe_text = _strip_xml_tags_sample(doc_context, 1200)
+    if not probe_text:
+        probe_text = text
+    lang_ctx = resolve_language_context(
+        probe_text,
+        explicit_target_lang=target_language or 'auto',
+        user_saved_lang=prof.language or 'en',
+    )
+
     chosen_provider = provider or c.provider or 'auto'
     chosen_model = model_id or c.model_id or ''
     if chosen_provider == 'auto':
-        candidates = select_candidate_models(text, has_documents=has_documents)
-        routing_info = candidates[0]
+        candidates = select_candidate_models(text, has_documents=has_documents, lang_ctx=lang_ctx)
+        routing_info = {
+            **candidates[0],
+            'detected_language': lang_ctx['detected']['code'],
+            'target_language': lang_ctx['target']['code'],
+            'target_language_name': lang_ctx['target']['name'],
+            'rtl': lang_ctx['rtl'],
+        }
         chosen_provider = routing_info['provider']
         chosen_model = routing_info['model_id']
     else:
-        routing_info = {}
+        routing_info = {
+            'detected_language': lang_ctx['detected']['code'],
+            'target_language': lang_ctx['target']['code'],
+            'target_language_name': lang_ctx['target']['name'],
+            'rtl': lang_ctx['rtl'],
+        }
         candidates = [{'provider': chosen_provider, 'model_id': chosen_model}]
 
-    prof = _ensure_profile(r.user)
     sys_parts = []
     if prof.custom_instructions:
         sys_parts.append(f'User custom instructions: {prof.custom_instructions}')
@@ -1635,6 +1759,7 @@ def _resolve_provider_and_messages(
         sys_parts.append('Keep responses concise and direct.')
     elif prof.response_length == 'detailed':
         sys_parts.append('Provide thorough, well-structured explanations.')
+    sys_parts.append(build_multilingual_instruction(lang_ctx, has_documents=has_documents))
     if extra_system:
         sys_parts.append(extra_system)
 
@@ -1645,15 +1770,24 @@ def _resolve_provider_and_messages(
     msgs.extend(history)
     user_payload = f'{doc_context}\n\nUser request:\n{text}' if doc_context else text
     msgs.append({'role': 'user', 'content': user_payload})
-    return chosen_provider, chosen_model, prof.creativity, msgs, routing_info, candidates, '\n'.join(sys_parts), history
+    return chosen_provider, chosen_model, prof.creativity, msgs, routing_info, candidates, '\n'.join(sys_parts), history, lang_ctx
 
 
-def _reply_with_candidates(candidates, msgs, temp, user, endpoint, chosen_provider, routing_info):
+def _reply_with_candidates(candidates, msgs, temp, user, endpoint, chosen_provider, routing_info, lang_meta=None):
     last_err = None
-    for cand in candidates:
+    for idx, cand in enumerate(candidates):
         try:
-            res = reply(cand['provider'], msgs, model_id=cand['model_id'] or None, temperature=temp, user=user, endpoint=endpoint)
-            active_routing = cand if cand.get('reason') else routing_info
+            res = reply(cand['provider'], msgs, model_id=cand['model_id'] or None, temperature=temp, user=user, endpoint=endpoint, lang_meta=lang_meta)
+            active_routing = dict(cand) if cand.get('reason') else dict(routing_info or {})
+            if lang_meta and isinstance(lang_meta, dict) and 'target' in lang_meta:
+                active_routing.update({
+                    'detected_language': lang_meta['detected']['code'],
+                    'target_language': lang_meta['target']['code'],
+                    'target_language_name': lang_meta['target']['name'],
+                    'rtl': lang_meta['rtl'],
+                })
+            if idx > 0 and active_routing.get('reason'):
+                active_routing['reason'] += ' (Fallback used after primary free model error.)'
             return res, cand['provider'], active_routing
         except Exception as exc:
             last_err = exc
@@ -1703,6 +1837,7 @@ def chat(r, pk):
     text = str(r.data.get('message', '')).strip()
     provider = str(r.data.get('provider', 'auto')).strip()
     model_id = str(r.data.get('model_id', '')).strip()
+    target_language = str(r.data.get('target_language', 'auto')).strip() or 'auto'
     raw_att_ids = r.data.get('attachment_ids') or []
     attachment_ids = [int(x) for x in raw_att_ids if str(x).isdigit()] if isinstance(raw_att_ids, list) else []
     if not text and not attachment_ids:
@@ -1716,7 +1851,7 @@ def chat(r, pk):
     visual_parts, doc_context, extra_sys, citations = _prepare_multimodal_turn_context(r.user, c, effective_text, attachment_ids)
 
     try:
-        chosen_provider, chosen_model, temp, msgs, routing_info, candidates, combined_sys, history = _resolve_provider_and_messages(
+        chosen_provider, chosen_model, temp, msgs, routing_info, candidates, combined_sys, history, lang_ctx = _resolve_provider_and_messages(
             r,
             c,
             effective_text,
@@ -1725,15 +1860,21 @@ def chat(r, pk):
             extra_system=extra_sys,
             doc_context=doc_context,
             has_documents=bool(doc_context or visual_parts),
+            target_language=target_language,
+            raw_user_text=text,
         )
         if visual_parts:
             target_gem_model = chosen_model if chosen_provider == 'gemini' else 'gemini-2.5-flash'
-            if not routing_info:
+            if not routing_info or not routing_info.get('reason'):
                 routing_info = {
                     'provider': 'gemini',
                     'model_id': target_gem_model,
                     'category': 'multimodal_vision',
                     'reason': 'Routed to verified free Gemini Vision SDK for image/scanned-page analysis.',
+                    'detected_language': lang_ctx['detected']['code'],
+                    'target_language': lang_ctx['target']['code'],
+                    'target_language_name': lang_ctx['target']['name'],
+                    'rtl': lang_ctx['rtl'],
                 }
             res = reply_gemini_multimodal(
                 history_messages=history,
@@ -1744,10 +1885,13 @@ def chat(r, pk):
                 model_id=target_gem_model,
                 temperature=min(temp, 0.5),
                 user=r.user,
+                lang_meta=lang_ctx,
             )
             chosen_provider = 'gemini'
         else:
-            res, chosen_provider, routing_info = _reply_with_candidates(candidates, msgs, temp, r.user, 'chat', chosen_provider, routing_info)
+            res, chosen_provider, routing_info = _reply_with_candidates(
+                candidates, msgs, temp, r.user, 'chat', chosen_provider, routing_info, lang_meta=lang_ctx
+            )
     except Exception as e:
         return error(str(e) if isinstance(e, ValueError) else 'AI provider request failed.', 503)
 
@@ -1796,6 +1940,7 @@ def chat_stream(r, pk):
     text = str(r.data.get('message', '')).strip()
     provider = str(r.data.get('provider', 'auto')).strip()
     model_id = str(r.data.get('model_id', '')).strip()
+    target_language = str(r.data.get('target_language', 'auto')).strip() or 'auto'
     raw_att_ids = r.data.get('attachment_ids') or []
     attachment_ids = [int(x) for x in raw_att_ids if str(x).isdigit()] if isinstance(raw_att_ids, list) else []
     if not text and not attachment_ids:
@@ -1809,7 +1954,7 @@ def chat_stream(r, pk):
     visual_parts, doc_context, extra_sys, citations = _prepare_multimodal_turn_context(r.user, c, effective_text, attachment_ids)
 
     try:
-        chosen_provider, chosen_model, temp, msgs, routing_info, candidates, combined_sys, history = _resolve_provider_and_messages(
+        chosen_provider, chosen_model, temp, msgs, routing_info, candidates, combined_sys, history, lang_ctx = _resolve_provider_and_messages(
             r,
             c,
             effective_text,
@@ -1818,6 +1963,8 @@ def chat_stream(r, pk):
             extra_system=extra_sys,
             doc_context=doc_context,
             has_documents=bool(doc_context or visual_parts),
+            target_language=target_language,
+            raw_user_text=text,
         )
     except ValueError as e:
         return error(str(e), 503)
@@ -1828,6 +1975,12 @@ def chat_stream(r, pk):
         active_model = chosen_model
         active_routing = routing_info
         last_exc = None
+        lang_payload = {
+            'detected': lang_ctx['detected'],
+            'target': lang_ctx['target'],
+            'is_translation': lang_ctx['is_translation'],
+            'rtl': lang_ctx['rtl'],
+        }
         try:
             if visual_parts:
                 gem_candidates = []
@@ -1844,6 +1997,10 @@ def chat_stream(r, pk):
                         'model_name': f'Gemini · {gm}',
                         'category': 'multimodal_vision',
                         'reason': 'Routed to verified free Google Gemini Vision SDK for image/scanned document understanding.',
+                        'detected_language': lang_ctx['detected']['code'],
+                        'target_language': lang_ctx['target']['code'],
+                        'target_language_name': lang_ctx['target']['name'],
+                        'rtl': lang_ctx['rtl'],
                     }
                     try:
                         sent_meta = False
@@ -1856,15 +2013,16 @@ def chat_stream(r, pk):
                             model_id=gm,
                             temperature=min(temp, 0.5),
                             user=r.user,
+                            lang_meta=lang_ctx,
                         ):
                             if not sent_meta:
                                 sent_meta = True
                                 active_provider = 'gemini'
                                 active_model = gm
                                 active_routing = cand_routing
-                                yield f"data: {json.dumps({'type': 'meta', 'provider': active_provider, 'model': active_model, 'routing_info': active_routing})}\n\n"
+                                yield f"data: {json.dumps({'type': 'meta', 'provider': active_provider, 'model': active_model, 'routing_info': active_routing, 'language': lang_payload}, ensure_ascii=False)}\n\n"
                             cand_chunks.append(chunk)
-                            yield f"data: {json.dumps({'type': 'delta', 'delta': chunk})}\n\n"
+                            yield f"data: {json.dumps({'type': 'delta', 'delta': chunk}, ensure_ascii=False)}\n\n"
                         if ''.join(cand_chunks).strip():
                             full_chunks = cand_chunks
                             break
@@ -1880,18 +2038,26 @@ def chat_stream(r, pk):
                     cand_chunks = []
                     cand_provider = cand['provider']
                     cand_model = cand['model_id']
-                    cand_routing = cand if cand.get('reason') else active_routing
+                    cand_routing = {
+                        **cand,
+                        'detected_language': lang_ctx['detected']['code'],
+                        'target_language': lang_ctx['target']['code'],
+                        'target_language_name': lang_ctx['target']['name'],
+                        'rtl': lang_ctx['rtl'],
+                    } if cand.get('reason') else active_routing
                     try:
                         sent_meta = False
-                        for chunk in stream_reply(cand_provider, msgs, model_id=cand_model or None, temperature=temp, max_tokens=2048, user=r.user):
+                        for chunk in stream_reply(
+                            cand_provider, msgs, model_id=cand_model or None, temperature=temp, max_tokens=2048, user=r.user, lang_meta=lang_ctx
+                        ):
                             if not sent_meta:
                                 sent_meta = True
                                 active_provider = cand_provider
                                 active_model = cand_model
                                 active_routing = cand_routing
-                                yield f"data: {json.dumps({'type': 'meta', 'provider': active_provider, 'model': active_model, 'routing_info': active_routing})}\n\n"
+                                yield f"data: {json.dumps({'type': 'meta', 'provider': active_provider, 'model': active_model, 'routing_info': active_routing, 'language': lang_payload}, ensure_ascii=False)}\n\n"
                             cand_chunks.append(chunk)
-                            yield f"data: {json.dumps({'type': 'delta', 'delta': chunk})}\n\n"
+                            yield f"data: {json.dumps({'type': 'delta', 'delta': chunk}, ensure_ascii=False)}\n\n"
                         if ''.join(cand_chunks).strip():
                             full_chunks = cand_chunks
                             break
@@ -1926,11 +2092,11 @@ def chat_stream(r, pk):
                 c.model_id = active_model
                 c.save()
             u_msg = Message.objects.prefetch_related('attachments__visual_assets').get(pk=u_msg.pk)
-            yield f"data: {json.dumps({'type': 'done', 'user_message': _serialize_msg(u_msg), 'assistant_message': _serialize_msg(a_msg)}, cls=DjangoJSONEncoder)}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'user_message': _serialize_msg(u_msg), 'assistant_message': _serialize_msg(a_msg)}, cls=DjangoJSONEncoder, ensure_ascii=False)}\n\n"
         except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'error': str(exc)}, cls=DjangoJSONEncoder)}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'error': str(exc)}, cls=DjangoJSONEncoder, ensure_ascii=False)}\n\n"
 
-    resp = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
+    resp = StreamingHttpResponse(event_stream(), content_type='text/event-stream; charset=utf-8')
     resp['Cache-Control'] = 'no-cache'
     resp['X-Accel-Buffering'] = 'no'
     return resp
@@ -1970,9 +2136,10 @@ def message_action(r, pk, msg_id):
     c.messages.filter(id__gt=target_user_msg.id).delete()
     provider = str(r.data.get('provider', c.provider or 'auto'))
     model_id = str(r.data.get('model_id', c.model_id or ''))
+    target_language = str(r.data.get('target_language', 'auto')).strip() or 'auto'
     try:
         visual_parts, doc_context, extra_sys, citations = _prepare_multimodal_turn_context(r.user, c, target_user_msg.content, [])
-        chosen_provider, chosen_model, temp, msgs, routing_info, candidates, combined_sys, history = _resolve_provider_and_messages(
+        chosen_provider, chosen_model, temp, msgs, routing_info, candidates, combined_sys, history, lang_ctx = _resolve_provider_and_messages(
             r,
             c,
             target_user_msg.content,
@@ -1981,6 +2148,8 @@ def message_action(r, pk, msg_id):
             extra_system=extra_sys,
             doc_context=doc_context,
             has_documents=bool(doc_context or visual_parts),
+            target_language=target_language,
+            raw_user_text=target_user_msg.content,
         )
         # avoid duplicate user prompt since target_user_msg is already in history
         if len(msgs) >= 2 and msgs[-1]['content'] == msgs[-2]['content']:
@@ -1995,9 +2164,12 @@ def message_action(r, pk, msg_id):
                 model_id=chosen_model if chosen_provider == 'gemini' else 'gemini-2.5-flash',
                 temperature=min(temp, 0.5),
                 user=r.user,
+                lang_meta=lang_ctx,
             )
         else:
-            res, chosen_provider, routing_info = _reply_with_candidates(candidates, msgs, temp, r.user, 'regenerate', chosen_provider, routing_info)
+            res, chosen_provider, routing_info = _reply_with_candidates(
+                candidates, msgs, temp, r.user, 'regenerate', chosen_provider, routing_info, lang_meta=lang_ctx
+            )
     except Exception as e:
         return error(str(e) if isinstance(e, ValueError) else 'Regeneration failed.', 503)
 
@@ -2149,6 +2321,22 @@ def export_conversations(r):
         }
         for c in convs
     ]
+    fmt = str(r.query_params.get('format', '')).strip().lower()
+    if fmt == 'markdown':
+        lines = [f'# NexusAI Conversations Export ({timezone.now().isoformat()})\n']
+        for item in payload:
+            lines.append(f"\n## {item['title']}\n")
+            for msg in item['messages']:
+                role_label = 'User' if msg['role'] == 'user' else (msg.get('model') or 'Assistant')
+                lines.append(f"### {role_label}\n\n{msg['content']}\n")
+        resp = HttpResponse('\n'.join(lines).encode('utf-8-sig'), content_type='text/markdown; charset=utf-8')
+        resp['Content-Disposition'] = 'attachment; filename="nexusai-conversations.md"'
+        return resp
+    if fmt == 'json_download':
+        body = json.dumps({'exported_at': timezone.now(), 'conversations': payload}, cls=DjangoJSONEncoder, ensure_ascii=False, indent=2)
+        resp = HttpResponse(body.encode('utf-8-sig'), content_type='application/json; charset=utf-8')
+        resp['Content-Disposition'] = 'attachment; filename="nexusai-conversations.json"'
+        return resp
     return Response({'exported_at': timezone.now(), 'conversations': payload})
 
 

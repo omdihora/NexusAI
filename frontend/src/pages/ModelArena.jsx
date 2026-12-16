@@ -3,7 +3,7 @@ import { Award, Check, Copy, Play, Swords, Trash2 } from 'lucide-react';
 import MarkdownView from '../components/MarkdownView';
 import { api } from '../services/api';
 
-export default function ModelArena({ modelsCatalog }) {
+export default function ModelArena({ modelsCatalog, responseLanguage = 'auto' }) {
   const availableModels = useMemo(
     () => (modelsCatalog?.models || []).filter((m) => m.available),
     [modelsCatalog]
@@ -51,7 +51,7 @@ export default function ModelArena({ modelsCatalog }) {
         const [provider, model_id] = s.split('::');
         return { provider, model_id };
       });
-      const res = await api('arena/', 'POST', { prompt, targets });
+      const res = await api('arena/', 'POST', { prompt, targets, target_language: responseLanguage });
       setComparisons((prev) => [res, ...prev]);
       setPrompt('');
     } catch (err) {

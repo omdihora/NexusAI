@@ -3,7 +3,7 @@ import { Database, FileText, Search, ShieldAlert, Trash2, Upload } from 'lucide-
 import MarkdownView from '../components/MarkdownView';
 import { api, uploadFile } from '../services/api';
 
-export default function KnowledgeBase({ selectedProvider, selectedModel }) {
+export default function KnowledgeBase({ selectedProvider, selectedModel, responseLanguage = 'auto' }) {
   const [docs, setDocs] = useState([]);
   const [consentOnUpload, setConsentOnUpload] = useState(false);
   const [query, setQuery] = useState('');
@@ -74,6 +74,7 @@ export default function KnowledgeBase({ selectedProvider, selectedModel }) {
         generate_answer: generateAnswer,
         provider: selectedProvider,
         model_id: selectedModel,
+        target_language: responseLanguage,
       });
       setRagResult(res);
     } catch (err) {

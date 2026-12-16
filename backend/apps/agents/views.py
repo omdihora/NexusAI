@@ -128,6 +128,7 @@ def agent_executions(r):
             document_ids=r.data.get('document_ids') if isinstance(r.data.get('document_ids'), list) else None,
             require_confirmation=bool(r.data.get('require_confirmation', False)),
             confirmed=bool(r.data.get('confirmed', False)),
+            target_language=str(r.data.get('target_language', 'auto')).strip() or 'auto',
         )
     except ValueError as e:
         return Response({'error': str(e)}, status=400)
@@ -146,5 +147,6 @@ def agent_execution_confirm(r, pk):
         ex,
         provider=str(r.data.get('provider', 'auto')),
         model_id=str(r.data.get('model_id', '')),
+        target_language=str(r.data.get('target_language', '')).strip(),
     )
     return Response(_serialize_execution(updated))

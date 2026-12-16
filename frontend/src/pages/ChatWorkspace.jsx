@@ -19,6 +19,7 @@ import {
   FolderKanban,
   Globe,
   Image as ImageIcon,
+  Languages,
   Loader2,
   Mic,
   MicOff,
@@ -46,9 +47,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import LanguageSelector from '../components/LanguageSelector';
 import MarkdownView from '../components/MarkdownView';
 import { useAuth } from '../context/AuthContext';
 import { api, resolveApiUrl, streamConversationMessage, uploadFile } from '../services/api';
+import { detectSpeechLang, getLanguageInfo } from '../utils/languages';
 
 const ACCEPTED_EXTENSIONS = new Set([
   'jpg', 'jpeg', 'png', 'webp', 'heic', 'gif',
@@ -97,6 +100,8 @@ export default function ChatWorkspace({
   onConversationsRefresh,
   selectedProvider,
   selectedModel,
+  responseLanguage = 'auto',
+  onChangeResponseLanguage,
   prefillPrompt,
   onClearPrefill,
 }) {
@@ -120,6 +125,9 @@ export default function ChatWorkspace({
   const [inspectAtt, setInspectAtt] = useState(null);
   const [inspectFull, setInspectFull] = useState(null);
   const [inspectLoading, setInspectLoading] = useState(false);
+  const [translationsByMsg, setTranslationsByMsg] = useState({});
+  const [translatingId, setTranslatingId] = useState(null);
+  const [translatePickerId, setTranslatePickerId] = useState(null);
 
   const endRef = useRef(null);
   const textareaRef = useRef(null);
@@ -352,6 +360,7 @@ export default function ChatWorkspace({
           attachment_ids: attachmentIds,
           provider: selectedProvider,
           model_id: selectedModel,
+          target_language: responseLanguage,
         },
         {
           onMeta: (m) => setStreamingMeta(m),
@@ -468,7 +477,8 @@ export default function ChatWorkspace({
     }
     setNotice('Browser speech recognition may send audio to your browser vendor speech service.');
     const rec = new SR();
-    rec.lang = 'en-US';
+    const detectedRecLang = detectSpeechLang(text, responseLanguage, user?.preferences?.language || 'en');
+    rec.lang = detectedRecLang;
     rec.interimResults = true;
     rec.onresult = (event) => {
       const transcript = Array.from(event.results)
@@ -491,10 +501,51 @@ export default function ChatWorkspace({
       return;
     }
     window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(msg.content);
+    const translated = translationsByMsg[msg.id];
+    const spokenText = translated?.active ? translated.text : msg.content;
+    const langCode = translated?.active
+      ? translated.langCode
+      : msg.routing_info?.target_language || responseLanguage;
+    const bcp47 = detectSpeechLang(spokenText, langCode, user?.preferences?.language || 'en');
+    const utter = new SpeechSynthesisUtterance(spokenText);
+    utter.lang = bcp47;
+    const voices = window.speechSynthesis.getVoices?.() || [];
+    const prefix = bcp47.split('-')[0].toLowerCase();
+    const match = voices.find((v) => v.lang?.toLowerCase() === bcp47.toLowerCase())
+      || voices.find((v) => v.lang?.toLowerCase().startsWith(prefix));
+    if (match) utter.voice = match;
     utter.onend = () => setSpeakingId(null);
     setSpeakingId(msg.id);
     window.speechSynthesis.speak(utter);
+  };
+
+  const handleTranslateMessage = async (msg, targetCode) => {
+    if (!targetCode || targetCode === 'auto' || !msg?.content) return;
+    setTranslatingId(msg.id);
+    setTranslatePickerId(null);
+    setError('');
+    try {
+      const res = await api('translate/', 'POST', {
+        text: msg.content,
+        target_language: targetCode,
+        provider: selectedProvider,
+        model_id: selectedModel,
+      });
+      setTranslationsByMsg((prev) => ({
+        ...prev,
+        [msg.id]: {
+          text: res.translated_text,
+          langCode: res.target_language?.code || targetCode,
+          langName: res.target_language?.name || getLanguageInfo(targetCode).name,
+          rtl: Boolean(res.rtl),
+          active: true,
+        },
+      }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setTranslatingId(null);
+    }
   };
 
   const handleFeedback = async (msg, val) => {
@@ -517,6 +568,7 @@ export default function ChatWorkspace({
       const newMsg = await api(`conversations/${activeConvId}/messages/${msg.id}/`, 'POST', {
         provider: selectedProvider,
         model_id: selectedModel,
+        target_language: responseLanguage,
       });
       const reloaded = await api(`conversations/${activeConvId}/`);
       setMessages(reloaded.length ? reloaded : [newMsg]);
@@ -537,6 +589,7 @@ export default function ChatWorkspace({
       const newMsg = await api(`conversations/${activeConvId}/messages/${msg.id}/`, 'POST', {
         provider: selectedProvider,
         model_id: selectedModel,
+        target_language: responseLanguage,
       });
       const reloaded = await api(`conversations/${activeConvId}/`);
       setMessages(reloaded.length ? reloaded : [newMsg]);
@@ -671,11 +724,18 @@ export default function ChatWorkspace({
                     <span className="font-semibold uppercase tracking-wider">
                       {m.role === 'user' ? 'You' : `Nexus AI · ${m.model || 'Free'}`}
                     </span>
-                    {m.routing_info?.reason && (
-                      <span className="px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 truncate max-w-[260px]" title={m.routing_info.reason}>
-                        Routed: {m.routing_info.category}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      {m.routing_info?.target_language_name && m.routing_info?.target_language !== 'en' && (
+                        <span className="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 border border-violet-500/25">
+                          {m.routing_info.target_language_name}
+                        </span>
+                      )}
+                      {m.routing_info?.reason && (
+                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 truncate max-w-[260px]" title={m.routing_info.reason}>
+                          Routed: {m.routing_info.category}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {editingMsgId === m.id ? (
@@ -741,7 +801,36 @@ export default function ChatWorkspace({
                           })}
                         </div>
                       )}
-                      <MarkdownView content={m.content} />
+                      {(() => {
+                        const tr = translationsByMsg[m.id];
+                        const showingTranslation = Boolean(tr?.active);
+                        return (
+                          <>
+                            {showingTranslation && (
+                              <div className="mb-2 flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-[11px] text-cyan-300">
+                                <span>Translated into {tr.langName}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTranslationsByMsg((prev) => ({
+                                      ...prev,
+                                      [m.id]: { ...prev[m.id], active: false },
+                                    }))
+                                  }
+                                  className="underline hover:text-white"
+                                >
+                                  Show original
+                                </button>
+                              </div>
+                            )}
+                            <MarkdownView
+                              content={showingTranslation ? tr.text : m.content}
+                              dir={showingTranslation ? (tr.rtl ? 'rtl' : 'ltr') : ''}
+                              lang={showingTranslation ? tr.langCode : (m.routing_info?.target_language || '')}
+                            />
+                          </>
+                        );
+                      })()}
                       {Array.isArray(m.citations) && m.citations.length > 0 && (
                         <div className="mt-3 flex flex-wrap items-center gap-1.5">
                           <span className="text-[10px] uppercase tracking-wider nexus-muted mr-1">Sources:</span>
@@ -811,6 +900,66 @@ export default function ChatWorkspace({
                           {speakingId === m.id ? <VolumeX className="w-3.5 h-3.5 text-cyan-400" /> : <Volume2 className="w-3.5 h-3.5" />}
                           {speakingId === m.id ? 'Stop' : 'Speak'}
                         </button>
+                        <div className="relative inline-flex items-center gap-1">
+                          {translationsByMsg[m.id] && !translationsByMsg[m.id].active ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTranslationsByMsg((prev) => ({
+                                  ...prev,
+                                  [m.id]: { ...prev[m.id], active: true },
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 text-cyan-400 hover:underline"
+                            >
+                              <Languages className="w-3.5 h-3.5" /> View {translationsByMsg[m.id].langName}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={translatingId === m.id}
+                              onClick={() => setTranslatePickerId((prev) => (prev === m.id ? null : m.id))}
+                              className="inline-flex items-center gap-1 hover:text-cyan-400 disabled:opacity-50"
+                            >
+                              {translatingId === m.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                              ) : (
+                                <Languages className="w-3.5 h-3.5" />
+                              )}
+                              {translatingId === m.id ? 'Translating…' : 'Translate'}
+                            </button>
+                          )}
+                          {translatePickerId === m.id && (
+                            <div className="absolute bottom-full left-0 mb-2 z-50 w-72 p-2.5 rounded-2xl nexus-card border border-[var(--border-color)] shadow-2xl space-y-2">
+                              <div className="text-[11px] font-semibold">Translate response to:</div>
+                              <div className="flex flex-wrap gap-1">
+                                {[
+                                  ['hi', 'हिन्दी'],
+                                  ['gu', 'ગુજરાતી'],
+                                  ['en', 'English'],
+                                  ['ar', 'العربية'],
+                                  ['es', 'Español'],
+                                  ['fr', 'Français'],
+                                ].map(([code, lbl]) => (
+                                  <button
+                                    key={code}
+                                    type="button"
+                                    onClick={() => handleTranslateMessage(m, code)}
+                                    className="px-2 py-1 rounded-lg nexus-surface border border-[var(--border-color)] hover:border-violet-500 text-[11px]"
+                                  >
+                                    {lbl}
+                                  </button>
+                                ))}
+                              </div>
+                              <LanguageSelector
+                                includeAuto={false}
+                                value="en"
+                                onChange={(code) => handleTranslateMessage(m, code)}
+                                label="Choose any target language"
+                              />
+                            </div>
+                          )}
+                        </div>
                       </>
                     )}
                   </div>
@@ -819,11 +968,20 @@ export default function ChatWorkspace({
 
               {(busy || streamingText) && (
                 <article className="mr-2 sm:mr-8 rounded-2xl p-4 sm:p-5 nexus-card border border-violet-500/40">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-violet-400 mb-2">
-                    Nexus AI · {streamingMeta ? `${streamingMeta.provider} · ${streamingMeta.model}` : 'Thinking…'}
+                  <div className="flex items-center justify-between gap-2 mb-2 text-[11px] font-semibold uppercase tracking-wider text-violet-400">
+                    <span>Nexus AI · {streamingMeta ? `${streamingMeta.provider} · ${streamingMeta.model}` : 'Thinking…'}</span>
+                    {streamingMeta?.language?.target?.code && streamingMeta.language.target.code !== 'en' && (
+                      <span className="px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 normal-case font-medium">
+                        {streamingMeta.language.target.name}
+                      </span>
+                    )}
                   </div>
                   {streamingText ? (
-                    <MarkdownView content={streamingText} />
+                    <MarkdownView
+                      content={streamingText}
+                      dir={streamingMeta?.language?.rtl ? 'rtl' : ''}
+                      lang={streamingMeta?.language?.target?.code || ''}
+                    />
                   ) : (
                     <div className="space-y-2 animate-pulse">
                       <div className="h-3 bg-violet-500/20 rounded w-3/4" />
@@ -1017,6 +1175,14 @@ export default function ChatWorkspace({
                   <option value="concise">Concise</option>
                   <option value="deep">Deep Reasoning</option>
                 </select>
+                {onChangeResponseLanguage && (
+                  <LanguageSelector
+                    compact
+                    value={responseLanguage}
+                    onChange={onChangeResponseLanguage}
+                    label="Output language"
+                  />
+                )}
               </div>
 
               {busy ? (
@@ -1042,7 +1208,7 @@ export default function ChatWorkspace({
           </div>
 
           <p className="text-[11px] text-center nexus-muted">
-            Multimodal Vision & OCR (EN/HI/GU) · Drag & drop, paste screenshots, or attach PDF/Office/Excel/Code · Zero-cost strict policy active.
+            Universal Multilingual AI (30+ languages · Indic · RTL · Hinglish) &amp; Multimodal Vision/OCR · Zero-cost strict policy active.
           </p>
         </div>
       </div>

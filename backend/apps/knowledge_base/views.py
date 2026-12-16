@@ -5,7 +5,8 @@ from rest_framework.response import Response
 from apps.analytics.telemetry import check_ai_quota_and_feature, record_activity_event, record_search_query
 from apps.knowledge_base.models import KnowledgeDocument
 from services.ai_providers.providers import reply
-from services.model_router.router import select_best_model
+from services.model_router.router import select_candidate_models
+from services.multilingual import build_multilingual_instruction, resolve_language_context
 from services.rag_engine.rag import build_rag_prompt, index_document, retrieve_chunks
 
 
@@ -106,28 +107,52 @@ def rag_query(r):
 
     provider = str(r.data.get('provider', 'auto'))
     model_id = str(r.data.get('model_id', ''))
+    target_language = str(r.data.get('target_language', 'auto')).strip() or 'auto'
+    saved_lang = getattr(getattr(r.user, 'profile', None), 'language', '') or 'en'
+    lang_ctx = resolve_language_context(query, explicit_target_lang=target_language, user_saved_lang=saved_lang)
     try:
-        if provider == 'auto':
-            routed = select_best_model(query, has_documents=True)
-            provider = routed['provider']
-            model_id = routed['model_id']
-        prompt = build_rag_prompt(query, excerpts)
-        res = reply(
-            provider,
-            [
-                {'role': 'system', 'content': 'You are Nexus Knowledge Assistant. Cite retrieved sources accurately.'},
-                {'role': 'user', 'content': prompt},
-            ],
-            model_id=model_id or None,
-            user=r.user,
-            endpoint='rag_query',
+        candidates = (
+            select_candidate_models(query, has_documents=True, lang_ctx=lang_ctx)
+            if provider == 'auto'
+            else [{'provider': provider, 'model_id': model_id}]
         )
+        prompt = build_rag_prompt(query, excerpts)
+        sys_msg = (
+            'You are Nexus Knowledge Assistant. Cite retrieved sources accurately.\n\n'
+            + build_multilingual_instruction(lang_ctx, has_documents=True)
+        )
+        res = None
+        last_err = None
+        for cand in candidates:
+            try:
+                res = reply(
+                    cand['provider'],
+                    [
+                        {'role': 'system', 'content': sys_msg},
+                        {'role': 'user', 'content': prompt},
+                    ],
+                    model_id=cand.get('model_id') or None,
+                    user=r.user,
+                    endpoint='rag_query',
+                    lang_meta=lang_ctx,
+                )
+                break
+            except ValueError as exc:
+                last_err = exc
+        if res is None:
+            raise last_err or ValueError('All configured free AI providers failed.')
         return Response({
             'excerpts': excerpts,
             'answer': res['content'],
             'provider': res['provider'],
             'model': res['model'],
             'duration_ms': res['duration_ms'],
+            'language': {
+                'detected': lang_ctx['detected'],
+                'target': lang_ctx['target'],
+                'is_translation': lang_ctx['is_translation'],
+                'rtl': lang_ctx['rtl'],
+            },
         })
     except ValueError as e:
         return Response({

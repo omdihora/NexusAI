@@ -63,9 +63,11 @@ urlpatterns = [
     path('api/v1/auth/passkey/save/', v.passkey_save),
     path('api/v1/auth/passkey/options/', v.passkey_options),
     path('api/v1/auth/passkey/login/', v.passkey_login),
-    # Models & Routing
+    # Models, Routing & Multilingual
     path('api/v1/models/', v.models_view),
     path('api/v1/models/route/', v.route_model),
+    path('api/v1/languages/', v.languages_catalog_view),
+    path('api/v1/translate/', v.translate_text_view),
     # Conversations & Chat
     path('api/v1/conversations/', v.conversations),
     path('api/v1/conversations/export/', v.export_conversations),

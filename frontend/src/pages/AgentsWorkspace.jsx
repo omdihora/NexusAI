@@ -3,7 +3,7 @@ import { Bot, CheckCircle2, Clock, Play, Plus, ShieldCheck, Trash2, XCircle } fr
 import MarkdownView from '../components/MarkdownView';
 import { api } from '../services/api';
 
-export default function AgentsWorkspace({ selectedProvider, selectedModel }) {
+export default function AgentsWorkspace({ selectedProvider, selectedModel, responseLanguage = 'auto' }) {
   const [agents, setAgents] = useState({ predefined: [], custom: [] });
   const [executions, setExecutions] = useState([]);
   const [selectedSlug, setSelectedSlug] = useState('coding-agent');
@@ -48,6 +48,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel }) {
         model_id: selectedModel,
         use_rag: useRag,
         require_confirmation: requireConfirm,
+        target_language: responseLanguage,
       });
       setExecutions((prev) => [ex, ...prev]);
       setObjective('');
@@ -65,6 +66,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel }) {
       const updated = await api(`agents/executions/${id}/confirm/`, 'POST', {
         provider: selectedProvider,
         model_id: selectedModel,
+        target_language: responseLanguage,
       });
       setExecutions((prev) => prev.map((x) => (x.id === id ? updated : x)));
     } catch (err) {

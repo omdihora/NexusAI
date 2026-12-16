@@ -6,7 +6,8 @@ from rest_framework.response import Response
 from apps.analytics.telemetry import check_ai_quota_and_feature, record_search_query
 from apps.prompts.models import FavoritePrompt, ModelComparison, PromptTemplate, SavedResponse
 from services.ai_providers.providers import reply
-from services.model_router.router import select_best_model
+from services.model_router.router import select_candidate_models
+from services.multilingual import build_multilingual_instruction, resolve_language_context
 from services.rag_engine.rag import retrieve_chunks
 
 PROMPT_CATEGORIES = [
@@ -212,19 +213,33 @@ def arena_list_run(r):
 
     prompt = str(r.data.get('prompt', '')).strip()
     targets = r.data.get('targets', [])
+    target_language = str(r.data.get('target_language', 'auto')).strip() or 'auto'
     if not prompt or not isinstance(targets, list) or not (2 <= len(targets) <= 3):
         return Response({'error': 'Enter a prompt and select 2 or 3 models to compare.'}, status=400)
     ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_arena')
     if not ok_q:
         return Response({'error': q_err}, status=q_code)
     record_search_query(request=r, user=r.user, scope='arena', query_text=prompt)
+    saved_lang = getattr(getattr(r.user, 'profile', None), 'language', '') or 'en'
+    lang_ctx = resolve_language_context(prompt, explicit_target_lang=target_language, user_saved_lang=saved_lang)
+    sys_instruction = build_multilingual_instruction(lang_ctx)
 
     def _run_target(t):
         prov = str(t.get('provider', '')).strip()
         mid = str(t.get('model_id', '')).strip()
         label = f'{prov} · {mid}' if mid else prov
         try:
-            res = reply(prov, [{'role': 'user', 'content': prompt}], model_id=mid or None, user=r.user, endpoint='arena')
+            res = reply(
+                prov,
+                [
+                    {'role': 'system', 'content': sys_instruction},
+                    {'role': 'user', 'content': prompt},
+                ],
+                model_id=mid or None,
+                user=r.user,
+                endpoint='arena',
+                lang_meta=lang_ctx,
+            )
             return {
                 'provider': prov,
                 'model_id': res['model'],
@@ -233,6 +248,8 @@ def arena_list_run(r):
                 'content': res['content'],
                 'duration_ms': res['duration_ms'],
                 'token_count': res['token_count'],
+                'rtl': lang_ctx['rtl'],
+                'target_language': lang_ctx['target']['code'],
                 'error': None,
             }
         except Exception as exc:
@@ -282,12 +299,15 @@ def research_run(r):
     use_kb = bool(r.data.get('use_knowledge_base', False))
     provider = str(r.data.get('provider', 'auto'))
     model_id = str(r.data.get('model_id', ''))
+    target_language = str(r.data.get('target_language', 'auto')).strip() or 'auto'
     if not topic:
         return Response({'error': 'Enter a research question or topic.'}, status=400)
     ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_research')
     if not ok_q:
         return Response({'error': q_err}, status=q_code)
     record_search_query(request=r, user=r.user, scope='research', query_text=topic)
+    saved_lang = getattr(getattr(r.user, 'profile', None), 'language', '') or 'en'
+    lang_ctx = resolve_language_context(topic, explicit_target_lang=target_language, user_saved_lang=saved_lang)
 
     excerpts = []
     if use_kb:
@@ -316,20 +336,35 @@ def research_run(r):
     )
 
     try:
-        if provider == 'auto':
-            routed = select_best_model(topic, has_documents=bool(excerpts))
-            provider = routed['provider']
-            model_id = routed['model_id']
-        res = reply(
-            provider,
-            [
-                {'role': 'system', 'content': 'You are Nexus Research Workspace. Be rigorous, structured, and strictly truthful about citations.'},
-                {'role': 'user', 'content': prompt},
-            ],
-            model_id=model_id or None,
-            user=r.user,
-            endpoint='research',
+        candidates = (
+            select_candidate_models(topic, has_documents=bool(excerpts), lang_ctx=lang_ctx)
+            if provider == 'auto'
+            else [{'provider': provider, 'model_id': model_id}]
         )
+        sys_msg = (
+            'You are Nexus Research Workspace. Be rigorous, structured, and strictly truthful about citations.\n\n'
+            + build_multilingual_instruction(lang_ctx, has_documents=bool(excerpts or source_lines))
+        )
+        res = None
+        last_err = None
+        for cand in candidates:
+            try:
+                res = reply(
+                    cand['provider'],
+                    [
+                        {'role': 'system', 'content': sys_msg},
+                        {'role': 'user', 'content': prompt},
+                    ],
+                    model_id=cand.get('model_id') or None,
+                    user=r.user,
+                    endpoint='research',
+                    lang_meta=lang_ctx,
+                )
+                break
+            except ValueError as exc:
+                last_err = exc
+        if res is None:
+            raise last_err or ValueError('All configured free AI providers failed.')
         return Response({
             'report': res['content'],
             'provider': res['provider'],
@@ -337,6 +372,12 @@ def research_run(r):
             'duration_ms': res['duration_ms'],
             'live_web_search_enabled': False,
             'kb_excerpts': excerpts,
+            'language': {
+                'detected': lang_ctx['detected'],
+                'target': lang_ctx['target'],
+                'is_translation': lang_ctx['is_translation'],
+                'rtl': lang_ctx['rtl'],
+            },
             'notice': 'Live web search is not enabled in this local environment; report is grounded in your provided sources and Knowledge Base.',
         })
     except ValueError as e:

@@ -166,8 +166,9 @@ def _preprocess_cv_image(pil_img: Image.Image) -> tuple[Image.Image, Image.Image
 
 def _run_optional_tesseract(ocr_pil: Image.Image | None) -> tuple[str, str]:
     """
-    Runs local Tesseract OCR (English + Hindi + Gujarati) if the `tesseract` system binary is installed.
-    Returns (text, languages_used). Gracefully returns ('', '') when binary is absent (e.g. Render Linux).
+    Runs local Tesseract OCR across installed multilingual packs (English, Indic, Arabic,
+    European, CJK) if the `tesseract` system binary is installed.
+    Gracefully returns ('', '') when binary is absent (e.g. Render Linux).
     """
     if ocr_pil is None or not shutil.which('tesseract'):
         return '', ''
@@ -178,7 +179,14 @@ def _run_optional_tesseract(ocr_pil: Image.Image | None) -> tuple[str, str]:
             available_langs = set(pytesseract.get_languages(config=''))
         except Exception:
             pass
-        wanted = [l for l in ('eng', 'hin', 'guj') if not available_langs or l in available_langs]
+        preferred_packs = (
+            'eng', 'hin', 'guj', 'mar', 'tam', 'tel', 'ben', 'pan', 'urd', 'san',
+            'ara', 'fas', 'heb', 'fra', 'deu', 'spa', 'ita', 'por', 'rus', 'jpn', 'kor', 'chi_sim',
+        )
+        if available_langs:
+            wanted = [l for l in preferred_packs if l in available_langs][:6]
+        else:
+            wanted = ['eng', 'hin', 'guj']
         lang_str = '+'.join(wanted) if wanted else 'eng'
         txt = pytesseract.image_to_string(ocr_pil, lang=lang_str, config='--psm 6')
         return txt.strip(), lang_str

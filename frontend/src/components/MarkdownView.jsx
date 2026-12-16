@@ -5,6 +5,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
 import { Check, Copy } from 'lucide-react';
+import { detectTextDirection } from '../utils/languages';
 import {
   Area,
   AreaChart,
@@ -148,9 +149,14 @@ function extractText(node) {
   return '';
 }
 
-export default function MarkdownView({ content }) {
+export default function MarkdownView({ content, dir: explicitDir = '', lang = '' }) {
+  const resolvedDir = explicitDir || detectTextDirection(content, lang);
   return (
-    <div className="prose max-w-none text-inherit break-words">
+    <div
+      dir={resolvedDir}
+      lang={lang || undefined}
+      className={`prose max-w-none text-inherit break-words ${resolvedDir === 'rtl' ? 'nexus-rtl' : ''}`}
+    >
       <Markdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex, rehypeHighlight]}

@@ -32,7 +32,7 @@ html.dark {
 body {
   background-color: var(--bg-primary);
   color: var(--text-primary);
-  font-family: 'Inter', 'Geist', 'Manrope', 'Segoe UI', sans-serif;
+  font-family: 'Inter', 'Geist', 'Manrope', 'Noto Sans', 'Noto Sans Devanagari', 'Noto Sans Gujarati', 'Noto Sans Arabic', 'Segoe UI', sans-serif;
   transition: background-color 0.25s ease, color 0.25s ease;
 }
 
@@ -133,5 +133,28 @@ body {
 .prose th, .prose td {
   border: 1px solid var(--border-color);
   padding: 0.45rem 0.75rem;
+  text-align: left;
+}
+
+.nexus-rtl {
+  direction: rtl;
+  text-align: right;
+}
+
+.nexus-rtl ul, .nexus-rtl ol {
+  padding-left: 0;
+  padding-right: 1.25rem;
+}
+
+.nexus-rtl th, .nexus-rtl td {
+  text-align: right;
+}
+
+.nexus-rtl pre,
+.nexus-rtl code,
+.nexus-rtl .katex,
+.nexus-rtl .katex-display {
+  direction: ltr;
+  unicode-bidi: isolate;
   text-align: left;
 }

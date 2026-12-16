@@ -3,7 +3,7 @@ import { Globe, Info, Plus, Search, Trash2 } from 'lucide-react';
 import MarkdownView from '../components/MarkdownView';
 import { api } from '../services/api';
 
-export default function ResearchWorkspace({ selectedProvider, selectedModel }) {
+export default function ResearchWorkspace({ selectedProvider, selectedModel, responseLanguage = 'auto' }) {
   const [topic, setTopic] = useState('');
   const [sources, setSources] = useState([{ title: '', url: '', notes: '' }]);
   const [useKb, setUseKb] = useState(true);
@@ -28,6 +28,7 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel }) {
         use_knowledge_base: useKb,
         provider: selectedProvider,
         model_id: selectedModel,
+        target_language: responseLanguage,
       });
       setResult(data);
     } catch (err) {

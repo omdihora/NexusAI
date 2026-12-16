@@ -25,6 +25,7 @@ from apps.accounts.models import FaceTemplate, PasskeyCredential, UserProfile, U
 from apps.agents.models import AgentExecution
 from apps.analytics.models import APIUsageRecord, AdminAuditLog, EmailDeliveryLog, PlatformSettings, UserActivityEvent
 from services.email_service import email_delivery_mode, get_free_quota_usage, resend_configured, resend_from_email
+from services.multilingual import get_language_info
 from apps.analytics.telemetry import (
     append_admin_audit,
     extract_approx_location,
@@ -1215,11 +1216,47 @@ def admin_ai_analytics(r):
             'id', 'user__email', 'provider', 'model_id', 'endpoint', 'status_code', 'error_message', 'duration_ms', 'created_at'
         )
     )
+    detected_rows = list(
+        qs.exclude(detected_language='').values('detected_language').annotate(calls=Count('id')).order_by('-calls')[:20]
+    )
+    target_rows = list(
+        qs.exclude(target_language='').values('target_language').annotate(
+            calls=Count('id'),
+            errors=Count('id', filter=Q(success=False)),
+            avg_ms=Avg('duration_ms'),
+        ).order_by('-calls')[:20]
+    )
+    lang_model_perf = list(
+        qs.exclude(target_language='').values('target_language', 'provider', 'model_id').annotate(
+            calls=Count('id'),
+            errors=Count('id', filter=Q(success=False)),
+            avg_ms=Avg('duration_ms'),
+        ).order_by('-calls')[:25]
+    )
+    for row in detected_rows:
+        info = get_language_info(row['detected_language'])
+        row['name'] = info['name']
+    for row in target_rows:
+        info = get_language_info(row['target_language'])
+        row['name'] = info['name']
+    for row in lang_model_perf:
+        info = get_language_info(row['target_language'])
+        row['language_name'] = info['name']
+
+    multilingual_summary = {
+        'total_tracked': qs.exclude(target_language='').count(),
+        'translation_requests': qs.filter(is_translation=True).count(),
+        'non_english_requests': qs.exclude(target_language__in=['', 'en', 'auto']).count(),
+        'detected_languages': detected_rows,
+        'target_languages': target_rows,
+        'model_performance': lang_model_perf,
+    }
     return Response({
         'by_provider': by_provider,
         'by_model': by_model,
         'by_endpoint': by_endpoint,
         'recent_errors': recent_errors,
+        'multilingual_analytics': multilingual_summary,
     })
 
 

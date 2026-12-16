@@ -79,7 +79,7 @@ STATIC_FREE_MODELS = {
             'provider': 'openrouter',
             'name': 'OpenRouter · Free Router',
             'description': 'Routes automatically to available zero-cost OpenRouter models.',
-            'capabilities': ['general', 'coding', 'reasoning', 'writing'],
+            'capabilities': ['general', 'coding', 'reasoning', 'writing', 'multilingual'],
             'context_window': 32768,
             'free_tier': True,
         },
@@ -98,8 +98,8 @@ STATIC_FREE_MODELS = {
             'id': 'qwen/qwen3.8-27b',
             'provider': 'groq',
             'name': 'Groq · qwen/qwen3.8-27b',
-            'description': 'Fast Qwen 3.8 27B chat and coding model.',
-            'capabilities': ['general', 'coding', 'writing'],
+            'description': 'Fast Qwen 3.8 27B chat, coding, and multilingual model.',
+            'capabilities': ['general', 'coding', 'writing', 'multilingual', 'translation'],
             'context_window': 128000,
             'free_tier': True,
         },
@@ -107,8 +107,8 @@ STATIC_FREE_MODELS = {
             'id': 'openai/gpt-oss-120b',
             'provider': 'groq',
             'name': 'Groq · openai/gpt-oss-120b',
-            'description': 'Large open-weights reasoning model on Groq.',
-            'capabilities': ['general', 'coding', 'reasoning', 'research'],
+            'description': 'Large open-weights reasoning and multilingual model on Groq.',
+            'capabilities': ['general', 'coding', 'reasoning', 'research', 'multilingual'],
             'context_window': 128000,
             'free_tier': True,
         },
@@ -118,8 +118,8 @@ STATIC_FREE_MODELS = {
             'id': 'gemini-2.5-flash',
             'provider': 'gemini',
             'name': 'Gemini · gemini-2.5-flash',
-            'description': 'Balanced Google free-tier reasoning model.',
-            'capabilities': ['coding', 'reasoning', 'math', 'research', 'general'],
+            'description': 'Balanced Google free-tier reasoning & universal multilingual model.',
+            'capabilities': ['coding', 'reasoning', 'math', 'research', 'general', 'multilingual', 'translation'],
             'context_window': 1000000,
             'free_tier': True,
         },
@@ -127,8 +127,8 @@ STATIC_FREE_MODELS = {
             'id': 'gemini-flash-lite-latest',
             'provider': 'gemini',
             'name': 'Gemini · gemini-flash-lite-latest',
-            'description': 'Fast Google free-tier Flash Lite model.',
-            'capabilities': ['general', 'summarization', 'document_analysis', 'writing'],
+            'description': 'Fast Google free-tier Flash Lite multilingual & document model.',
+            'capabilities': ['general', 'summarization', 'document_analysis', 'writing', 'multilingual'],
             'context_window': 1000000,
             'free_tier': True,
         },
@@ -386,8 +386,33 @@ def _extract_message_text(msg: dict) -> str:
     return msg.get('content') or msg.get('reasoning') or msg.get('reasoning_content') or ''
 
 
-def _log_usage(user, provider: str, model_id: str, endpoint: str, status_code: int, duration_ms: int, success: bool, usage: dict | None = None, error_message: str = ''):
+def _extract_lang_fields(lang_meta: dict | None) -> tuple[str, str, bool]:
+    if not isinstance(lang_meta, dict):
+        return '', '', False
+    detected = lang_meta.get('detected_language')
+    if not detected and isinstance(lang_meta.get('detected'), dict):
+        detected = lang_meta['detected'].get('code', '')
+    target = lang_meta.get('target_language')
+    if not target and isinstance(lang_meta.get('target'), dict):
+        target = lang_meta['target'].get('code', '')
+    is_trans = bool(lang_meta.get('is_translation', False))
+    return str(detected or '')[:24], str(target or '')[:24], is_trans
+
+
+def _log_usage(
+    user,
+    provider: str,
+    model_id: str,
+    endpoint: str,
+    status_code: int,
+    duration_ms: int,
+    success: bool,
+    usage: dict | None = None,
+    error_message: str = '',
+    lang_meta: dict | None = None,
+):
     usage = usage or {}
+    detected_lang, target_lang, is_trans = _extract_lang_fields(lang_meta)
     try:
         APIUsageRecord.objects.create(
             user=user if getattr(user, 'is_authenticated', False) else None,
@@ -400,6 +425,9 @@ def _log_usage(user, provider: str, model_id: str, endpoint: str, status_code: i
             completion_tokens=int(usage.get('completion_tokens') or 0),
             success=success,
             error_message=error_message[:255],
+            detected_language=detected_lang,
+            target_language=target_lang,
+            is_translation=is_trans,
         )
     except Exception:
         pass
@@ -415,7 +443,7 @@ def _format_provider_error(status_code: int, resp_text: str) -> str:
     return f'Provider unavailable (HTTP {status_code}). No paid fallback was used.'
 
 
-def reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 2048, user=None, endpoint: str = 'chat') -> dict:
+def reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 2048, user=None, endpoint: str = 'chat', lang_meta: dict | None = None) -> dict:
     chosen_model = _verify_zero_cost(provider, model_id)
     url, headers, payload = _build_request(provider, chosen_model, messages, temperature, max_tokens, stream=False)
     t0 = time.monotonic()
@@ -423,19 +451,19 @@ def reply(provider: str, messages: list[dict], model_id: str | None = None, temp
         r = requests.post(url, headers=headers, json=payload, timeout=45)
     except requests.RequestException as exc:
         dur = int((time.monotonic() - t0) * 1000)
-        _log_usage(user, provider, chosen_model, endpoint, 503, dur, False, error_message=str(exc))
+        _log_usage(user, provider, chosen_model, endpoint, 503, dur, False, error_message=str(exc), lang_meta=lang_meta)
         raise ValueError('Network error reaching AI provider. No paid fallback was used.')
     dur = int((time.monotonic() - t0) * 1000)
     if r.status_code != 200:
         msg = _format_provider_error(r.status_code, r.text)
-        _log_usage(user, provider, chosen_model, endpoint, r.status_code, dur, False, error_message=msg)
+        _log_usage(user, provider, chosen_model, endpoint, r.status_code, dur, False, error_message=msg, lang_meta=lang_meta)
         raise ValueError(msg)
     data = r.json()
     choices = data.get('choices') or [{}]
     content = _extract_message_text(choices[0].get('message') or {})
     usage = data.get('usage') or {}
     actual_model = data.get('model') or chosen_model
-    _log_usage(user, provider, actual_model, endpoint, 200, dur, True, usage=usage)
+    _log_usage(user, provider, actual_model, endpoint, 200, dur, True, usage=usage, lang_meta=lang_meta)
     return {
         'content': content,
         'provider': provider,
@@ -445,7 +473,7 @@ def reply(provider: str, messages: list[dict], model_id: str | None = None, temp
     }
 
 
-def stream_reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 2048, user=None):
+def stream_reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 2048, user=None, lang_meta: dict | None = None):
     chosen_model = _verify_zero_cost(provider, model_id)
     url, headers, payload = _build_request(provider, chosen_model, messages, temperature, max_tokens, stream=True)
     t0 = time.monotonic()
@@ -456,7 +484,7 @@ def stream_reply(provider: str, messages: list[dict], model_id: str | None = Non
             if r.status_code != 200:
                 dur = int((time.monotonic() - t0) * 1000)
                 msg = _format_provider_error(r.status_code, r.text)
-                _log_usage(user, provider, chosen_model, 'chat_stream', r.status_code, dur, False, error_message=msg)
+                _log_usage(user, provider, chosen_model, 'chat_stream', r.status_code, dur, False, error_message=msg, lang_meta=lang_meta)
                 raise ValueError(msg)
             for raw_line in r.iter_lines(decode_unicode=True):
                 if not raw_line:
@@ -484,10 +512,10 @@ def stream_reply(provider: str, messages: list[dict], model_id: str | None = Non
         raise
     except requests.RequestException as exc:
         dur = int((time.monotonic() - t0) * 1000)
-        _log_usage(user, provider, chosen_model, 'chat_stream', 503, dur, False, error_message=str(exc))
+        _log_usage(user, provider, chosen_model, 'chat_stream', 503, dur, False, error_message=str(exc), lang_meta=lang_meta)
         raise ValueError('Streaming connection interrupted.')
     dur = int((time.monotonic() - t0) * 1000)
-    _log_usage(user, provider, chosen_model, 'chat_stream', 200, dur, True)
+    _log_usage(user, provider, chosen_model, 'chat_stream', 200, dur, True, lang_meta=lang_meta)
 
 
 def stream_gemini_multimodal(
@@ -500,6 +528,7 @@ def stream_gemini_multimodal(
     temperature: float = 0.4,
     max_tokens: int = 4096,
     user=None,
+    lang_meta: dict | None = None,
 ):
     """
     Streams multimodal responses (images, scanned PDFs, embedded document figures + text context)
@@ -566,11 +595,11 @@ def stream_gemini_multimodal(
         err_s = str(exc)
         status = 429 if '429' in err_s or 'quota' in err_s.lower() else 503
         msg = _format_provider_error(status, err_s) if status == 429 else f'Gemini multimodal request failed: {err_s[:180]}'
-        _log_usage(user, 'gemini', chosen_model, 'chat_multimodal_stream', status, dur, False, error_message=msg)
+        _log_usage(user, 'gemini', chosen_model, 'chat_multimodal_stream', status, dur, False, error_message=msg, lang_meta=lang_meta)
         raise ValueError(msg)
 
     dur = int((time.monotonic() - t0) * 1000)
-    _log_usage(user, 'gemini', chosen_model, 'chat_multimodal_stream', 200, dur, True, usage=usage_dict)
+    _log_usage(user, 'gemini', chosen_model, 'chat_multimodal_stream', 200, dur, True, usage=usage_dict, lang_meta=lang_meta)
 
 
 def reply_gemini_multimodal(
@@ -583,6 +612,7 @@ def reply_gemini_multimodal(
     temperature: float = 0.4,
     max_tokens: int = 4096,
     user=None,
+    lang_meta: dict | None = None,
 ) -> dict:
     chosen_model = _verify_zero_cost('gemini', model_id)
     t0 = time.monotonic()
@@ -597,6 +627,7 @@ def reply_gemini_multimodal(
             temperature=temperature,
             max_tokens=max_tokens,
             user=user,
+            lang_meta=lang_meta,
         )
     )
     dur = int((time.monotonic() - t0) * 1000)

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Bell, CheckCircle2, Menu, Moon, Sparkles, Sun, User } from 'lucide-react';
+import LanguageSelector from './LanguageSelector';
 import { useTheme } from '../context/ThemeContext';
 import { api } from '../services/api';
 
@@ -11,6 +12,8 @@ export default function TopBar({
   selectedProvider,
   selectedModel,
   onChangeSelection,
+  responseLanguage = 'auto',
+  onChangeResponseLanguage,
   notifications,
   onRefreshNotifications,
   user,
@@ -76,6 +79,16 @@ export default function TopBar({
             <Sparkles className="w-3 h-3" />
             {availableModels.length > 0 ? `${availableModels.length} Free Models Ready` : 'Free Mode · Key Needed'}
           </span>
+
+          {onChangeResponseLanguage && (
+            <LanguageSelector
+              compact
+              align="right"
+              value={responseLanguage}
+              onChange={onChangeResponseLanguage}
+              label="Response output language"
+            />
+          )}
         </div>
 
         <button

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Camera, Check, Download, Edit3, KeyRound, Laptop, Palette, ScanFace, Settings, Shield, Sliders, Trash2, User } from 'lucide-react';
 import FaceCamera from '../components/FaceCamera';
+import LanguageSelector from '../components/LanguageSelector';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { api, rootHttp, setCsrfToken } from '../services/api';
@@ -301,19 +302,15 @@ export default function SettingsPage({ onConversationsRefresh }) {
                   className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
                 />
               </label>
-              <label className="space-y-1.5">
-                <span>Language</span>
-                <select
+              <div className="space-y-1.5">
+                <span>Preferred AI &amp; Workspace Language</span>
+                <LanguageSelector
+                  includeAuto={false}
                   value={prefs.language || 'en'}
-                  onChange={(e) => setPrefs({ ...prefs, language: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
-                >
-                  <option value="en">English</option>
-                  <option value="es">Spanish</option>
-                  <option value="fr">French</option>
-                  <option value="de">German</option>
-                </select>
-              </label>
+                  onChange={(code) => setPrefs({ ...prefs, language: code })}
+                  label="Preferred workspace language"
+                />
+              </div>
               <label className="space-y-1.5">
                 <span>Time zone</span>
                 <input

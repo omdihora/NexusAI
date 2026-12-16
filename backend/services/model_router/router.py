@@ -2,6 +2,7 @@ import re
 from services.ai_providers.providers import catalog
 
 CATEGORY_RULES = [
+    ('translation', [r'\b(translate|translation|transliterat(?:e|ion)|convert\s+to\s+\w+|explain\s+in\s+\w+|reply\s+in\s+\w+|write\s+in\s+\w+|अनुवाद|भा.?ांतर)\b']),
     ('coding', [r'\b(code|python|javascript|typescript|react|django|sql|bug|debug|function|api|regex|docker|git)\b', r'```']),
     ('mathematics', [r'\b(solve|equation|integral|derivative|matrix|probability|theorem|proof|algebra|calculus|math)\b', r'[=+\-*/^]{2,}']),
     ('document_analysis', [r'\b(document|pdf|docx|uploaded|excerpt|clause|contract|knowledge base|rag)\b']),
@@ -12,10 +13,12 @@ CATEGORY_RULES = [
 ]
 
 PREFERENCE_BY_CATEGORY = {
+    'translation': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('groq', 'openai/gpt-oss-120b'), ('gemini', 'gemini-flash-lite-latest'), ('openrouter', 'openrouter/free'), ('sambanova', 'GLM-5.3'), ('ollama', None)],
+    'multilingual': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('groq', 'openai/gpt-oss-120b'), ('gemini', 'gemini-flash-lite-latest'), ('openrouter', 'openrouter/free'), ('sambanova', 'GLM-5.3'), ('ollama', None)],
     'coding': [('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-20b'), ('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'mathematics': [('groq', 'openai/gpt-oss-120b'), ('gemini', 'gemini-2.5-flash'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'reasoning': [('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-120b'), ('nvidia', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'), ('openrouter', 'openrouter/free'), ('ollama', None)],
-    'document_analysis': [('gemini', 'gemini-flash-lite-latest'), ('groq', 'openai/gpt-oss-20b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'document_analysis': [('gemini', 'gemini-flash-lite-latest'), ('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-20b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'research': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('nvidia', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'creative_writing': [('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-flash-lite-latest'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'summarization': [('groq', 'openai/gpt-oss-20b'), ('gemini', 'gemini-flash-lite-latest'), ('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
@@ -31,16 +34,31 @@ def classify_prompt(prompt: str) -> str:
     return 'general'
 
 
-def select_candidate_models(prompt: str, has_documents: bool = False) -> list[dict]:
+def select_candidate_models(prompt: str, has_documents: bool = False, lang_ctx: dict | None = None) -> list[dict]:
     category = 'document_analysis' if has_documents else classify_prompt(prompt)
     cat = catalog()
     available_models = [m for m in cat['models'] if m['available']]
     if not available_models:
         raise ValueError('No free AI providers are currently configured. Add OPENROUTER_API_KEY, or confirm Groq/Gemini free tier, or start local Ollama.')
 
+    target_code = ((lang_ctx or {}).get('target') or {}).get('code', 'en')
+    target_name = ((lang_ctx or {}).get('target') or {}).get('name', 'English')
+    is_translation = bool((lang_ctx or {}).get('is_translation', False))
+    non_english = bool(target_code and target_code not in ('en', 'auto'))
+
+    if is_translation and not has_documents:
+        category = 'translation'
+
+    pref_list = list(PREFERENCE_BY_CATEGORY.get(category, PREFERENCE_BY_CATEGORY['general']))
+    if non_english and category not in ('translation', 'multilingual'):
+        # Blend top multilingual-strong free models first while preserving task-appropriate options
+        multi_boost = [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('groq', 'openai/gpt-oss-120b'), ('gemini', 'gemini-flash-lite-latest')]
+        pref_list = multi_boost + [p for p in pref_list if p not in multi_boost]
+
+    lang_note = f' with multilingual support for {target_name}' if non_english or is_translation else ''
     candidates = []
     seen = set()
-    for pref_provider, pref_model in PREFERENCE_BY_CATEGORY.get(category, PREFERENCE_BY_CATEGORY['general']):
+    for pref_provider, pref_model in pref_list:
         for m in available_models:
             if m['provider'] == pref_provider and (pref_model is None or m['id'] == pref_model):
                 key = (m['provider'], m['id'])
@@ -51,7 +69,7 @@ def select_candidate_models(prompt: str, has_documents: bool = False) -> list[di
                         'model_id': m['id'],
                         'model_name': m['name'],
                         'category': category,
-                        'reason': f"Classified request as '{category}'; selected verified free model {m['name']} ({m['provider']}).",
+                        'reason': f"Classified request as '{category}'{lang_note}; selected verified free model {m['name']} ({m['provider']}).",
                     })
     for m in available_models:
         key = (m['provider'], m['id'])
@@ -62,10 +80,10 @@ def select_candidate_models(prompt: str, has_documents: bool = False) -> list[di
                 'model_id': m['id'],
                 'model_name': m['name'],
                 'category': category,
-                'reason': f"Classified request as '{category}'; routed to available free model {m['name']}.",
+                'reason': f"Classified request as '{category}'{lang_note}; routed to available free model {m['name']}.",
             })
     return candidates
 
 
-def select_best_model(prompt: str, has_documents: bool = False) -> dict:
-    return select_candidate_models(prompt, has_documents=has_documents)[0]
+def select_best_model(prompt: str, has_documents: bool = False, lang_ctx: dict | None = None) -> dict:
+    return select_candidate_models(prompt, has_documents=has_documents, lang_ctx=lang_ctx)[0]

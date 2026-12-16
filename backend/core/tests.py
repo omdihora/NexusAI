@@ -1081,3 +1081,248 @@ class AdminRBACAndTelemetryTests(TestCase):
         entry.action = 'tampered'
         with self.assertRaises(PermissionError):
             entry.save()
+
+
+class UniversalMultilingualTests(TestCase):
+    def test_language_detection_scripts_hinglish_precedence_and_rag(self):
+        from apps.knowledge_base.models import KnowledgeDocument
+        from services.multilingual import (
+            LANGUAGE_CATALOG,
+            build_multilingual_instruction,
+            detect_language,
+            resolve_language_context,
+        )
+        from services.rag_engine.rag import index_document, retrieve_chunks
+
+        self.assertGreaterEqual(len(LANGUAGE_CATALOG), 28)
+
+        samples = [
+            ('कृपया पायथन में एक उदाहरण दें।', 'hi', False),
+            ('કૃપા કરીને આ દસ્તાવેજનો સારાંશ આપો.', 'gu', False),
+            ('मराठी भाषेत माहिती आणि माझे नाव द्या.', 'mr', False),
+            ('தமிழில் விளக்கம் தரவும்.', 'ta', False),
+            ('తెలుగులో సమాధానం ఇవ్వండి.', 'te', False),
+            ('বাংলায় একটি উদাহরণ দিন।', 'bn', False),
+            ('ਪੰਜਾਬੀ ਵਿੱਚ ਸਮਝਾਓ।', 'pa', False),
+            ('براہ کرم اس کا جواب اردو میں دیں۔', 'ur', True),
+            ('يرجى شرح هذا الموضوع باللغة العربية.', 'ar', True),
+            ('אנא הסבר בעברית.', 'he', True),
+            ('Пожалуйста, объясните архитектуру системы.', 'ru', False),
+            ('日本語で説明してください。', 'ja', False),
+            ('한국어로 설명해 주세요.', 'ko', False),
+            ('请用中文解释这个概念。', 'zh', False),
+            ('Bitte erklären Sie das auf Deutsch mit einem Beispiel.', 'de', False),
+            ('Expliquez ce concept en français avec des exemples.', 'fr', False),
+            ('Explica este tema en español por favor.', 'es', False),
+            ('Explique isso em português por favor.', 'pt', False),
+            ('bhai mujhe python ka ek simple example samjha do yaar', 'hinglish', False),
+            ('bhai aa code kem work kare che saru samjavo tame', 'gujlish', False),
+        ]
+        for text, expected_code, expected_rtl in samples:
+            det = detect_language(text)
+            self.assertEqual(det['code'], expected_code, f'Failed detection for {text}: got {det}')
+            self.assertEqual(det['rtl'], expected_rtl, f'Failed RTL flag for {expected_code}')
+
+        # Precedence 1: Explicit prompt override > UI selector > input > saved profile
+        ctx_prompt = resolve_language_context(
+            'Explain recursion and translate this to Gujarati please',
+            explicit_target_lang='fr',
+            user_saved_lang='de',
+        )
+        self.assertEqual(ctx_prompt['target']['code'], 'gu')
+        self.assertEqual(ctx_prompt['resolution_source'], 'prompt_explicit')
+        self.assertTrue(ctx_prompt['is_translation'])
+
+        # Precedence 2: Non-auto UI selector overrides detected input language
+        ctx_ui = resolve_language_context(
+            'Explain neural networks simply.',
+            explicit_target_lang='ar',
+            user_saved_lang='en',
+        )
+        self.assertEqual(ctx_ui['target']['code'], 'ar')
+        self.assertTrue(ctx_ui['rtl'])
+        self.assertEqual(ctx_ui['resolution_source'], 'ui_selector')
+
+        # Precedence 3: Auto mode matches detected input language
+        ctx_auto = resolve_language_context('कंप्यूटर विज्ञान क्या है?', explicit_target_lang='auto', user_saved_lang='en')
+        self.assertEqual(ctx_auto['target']['code'], 'hi')
+        self.assertEqual(ctx_auto['resolution_source'], 'auto_detected_input')
+
+        # Precedence 4: Ambiguous / code-only input falls back to saved user preference
+        ctx_saved = resolve_language_context('x = 1 + 2', explicit_target_lang='auto', user_saved_lang='ta')
+        self.assertEqual(ctx_saved['target']['code'], 'ta')
+        self.assertEqual(ctx_saved['resolution_source'], 'user_preference')
+
+        inst = build_multilingual_instruction(ctx_ui, has_documents=True)
+        self.assertIn('Arabic', inst)
+        self.assertIn('LaTeX', inst)
+        self.assertIn('code blocks', inst)
+
+        # Multilingual RAG tokenization & UTF-8 JSON extraction
+        user = User.objects.create_user(username='ml_rag', email='ml_rag@example.com', password='StrongPassword123!')
+        index_document(
+            user,
+            'hindi_guide.json',
+            '{"title": "पायथन गाइड", "topic": "मशीन लर्निंग और डेटा विज्ञान"}'.encode('utf-8'),
+            external_ai_consent=True,
+        )
+        index_document(
+            user,
+            'arabic_notes.txt',
+            'الذكاء الاصطناعي وتعلم الآلة في التطبيقات الحديثة'.encode('utf-8'),
+            external_ai_consent=True,
+        )
+        hi_hits = retrieve_chunks(user, 'मशीन लर्निंग गाइड')
+        self.assertTrue(any(h['filename'] == 'hindi_guide.json' for h in hi_hits))
+        ar_hits = retrieve_chunks(user, 'الذكاء الاصطناعي')
+        self.assertTrue(any(h['filename'] == 'arabic_notes.txt' for h in ar_hits))
+        self.assertEqual(KnowledgeDocument.objects.filter(user=user).count(), 2)
+
+    def test_multilingual_endpoints_fallback_export_and_admin_analytics(self):
+        import json
+        from apps.analytics.models import APIUsageRecord
+        from apps.analytics.totp import _hotp
+        from apps.knowledge_base.models import KnowledgeDocument
+        from services.rag_engine.rag import index_document
+
+        c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        reg = _register_with_email_otp(self, c, email='mluser@example.com', password='StrongPassword123!', name='Multilingual User')
+        csrf = reg.json()['csrf']
+
+        # 1. Language catalog endpoint
+        langs = c.get('/api/v1/languages/').json()
+        self.assertTrue(any(l['code'] == 'gu' and l['native_name'] == 'ગુજરાતી' for l in langs['languages']))
+        self.assertTrue(any(l['code'] == 'ar' and l['rtl'] is True for l in langs['languages']))
+
+        # 2. Translation endpoint with free model fallback + telemetry
+        call_seq = []
+
+        def fake_reply(provider, messages, model_id=None, temperature=0.7, max_tokens=2048, user=None, endpoint='chat', lang_meta=None):
+            call_seq.append((provider, model_id, endpoint))
+            if len(call_seq) == 1 and endpoint == 'translate':
+                raise ValueError('Simulated rate limit on primary free model')
+            from services.ai_providers.providers import _log_usage
+            _log_usage(user, provider, model_id or 'openrouter/free', endpoint, 200, 35, True, lang_meta=lang_meta)
+            return {
+                'content': 'مرحبا بكم في **Nexus AI** ```python\nprint("ok")\n```',
+                'provider': provider,
+                'model': model_id or 'openrouter/free',
+                'duration_ms': 35,
+                'token_count': 42,
+            }
+
+        env_vars = {
+            'OPENROUTER_API_KEY': 'sk-or-test',
+            'GEMINI_API_KEY': 'AIza-test',
+            'CONFIRM_GEMINI_FREE': 'true',
+        }
+        with patch.dict(os.environ, env_vars, clear=False), \
+             patch('core.views.reply', side_effect=fake_reply), \
+             patch('services.agent_engine.engine.reply', side_effect=fake_reply), \
+             patch('apps.prompts.views.reply', side_effect=fake_reply), \
+             patch('apps.knowledge_base.views.reply', side_effect=fake_reply):
+            tr = c.post(
+                '/api/v1/translate/',
+                {'text': 'Welcome to Nexus AI `print("ok")`', 'target_language': 'ar'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+            self.assertEqual(tr.status_code, 200)
+            tr_data = tr.json()
+            self.assertEqual(tr_data['target_language']['code'], 'ar')
+            self.assertTrue(tr_data['rtl'])
+            self.assertTrue(tr_data['fallback_used'])
+            self.assertIn('```python', tr_data['translated_text'])
+
+            # 3. Chat endpoint persists routing language metadata & handles UTF-8 Hindi
+            conv = c.post('/api/v1/conversations/', {'title': 'हिंदी चर्चा'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()
+            chat_res = c.post(
+                f"/api/v1/conversations/{conv['id']}/",
+                {'message': 'कृपया डेटा विज्ञान समझाएं', 'provider': 'auto', 'target_language': 'hi'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+            self.assertEqual(chat_res.status_code, 200)
+            self.assertEqual(chat_res.json()['routing_info']['target_language'], 'hi')
+
+            # 4. UTF-8 markdown export preserves non-ASCII characters cleanly
+            exp = c.get('/api/v1/conversations/export/?format=markdown')
+            self.assertEqual(exp.status_code, 200)
+            self.assertIn('हिंदी चर्चा', exp.content.decode('utf-8-sig'))
+
+            # 5. Agent, Arena, Research, RAG accept target_language & track analytics
+            ag = c.post(
+                '/api/v1/agents/executions/',
+                {'agent_slug': 'study-assistant', 'objective': 'ભૌતિકશાસ્ત્ર સમજાવો', 'target_language': 'gu'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+            self.assertEqual(ag.status_code, 201)
+            self.assertEqual(ag.json()['status'], 'completed')
+
+            ar = c.post(
+                '/api/v1/arena/',
+                {
+                    'prompt': 'Summarize quantum computing',
+                    'target_language': 'fr',
+                    'targets': [
+                        {'provider': 'openrouter', 'model_id': 'openrouter/free'},
+                        {'provider': 'gemini', 'model_id': 'gemini-2.5-flash'},
+                    ],
+                },
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+            self.assertEqual(ar.status_code, 201)
+
+            rs = c.post(
+                '/api/v1/research/',
+                {'topic': 'Renewable grids', 'target_language': 'es', 'use_knowledge_base': False},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+            self.assertEqual(rs.status_code, 200)
+            self.assertEqual(rs.json()['language']['target']['code'], 'es')
+
+            u = User.objects.get(email='mluser@example.com')
+            doc = index_document(u, 'guj.txt', 'ગુજરાતી વિજ્ઞાન નોંધો અને ઊર્જા માહિતી'.encode('utf-8'), external_ai_consent=True)
+            kb = c.post(
+                '/api/v1/knowledge/query/',
+                {'query': 'ઊર્જા માહિતી', 'document_ids': [doc.id], 'target_language': 'gu'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+            self.assertEqual(kb.status_code, 200)
+            self.assertEqual(kb.json()['language']['target']['code'], 'gu')
+
+        # 6. Admin AI analytics exposes multilingual telemetry only to verified admins
+        self.assertEqual(c.get('/api/v1/admin/ai-analytics/').status_code, 403)
+        self.assertTrue(APIUsageRecord.objects.filter(is_translation=True, target_language='ar').exists())
+
+        from apps.accounts.models import UserProfile
+        adm_user = User.objects.create_user(
+            username='ml_admin@example.com', email='ml_admin@example.com', password='AdminPassword123!', is_staff=True
+        )
+        UserProfile.objects.create(user=adm_user, role='admin', account_status='active')
+        adm_client = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        c_csrf = adm_client.get('/api/v1/auth/bootstrap/').json()['csrf']
+        adm_client.post(
+            '/api/v1/auth/login/',
+            {'email': 'ml_admin@example.com', 'password': 'AdminPassword123!'},
+            format='json',
+            HTTP_X_CSRFTOKEN=c_csrf,
+        )
+        c_csrf2 = adm_client.get('/api/v1/auth/me/').json()['csrf']
+        adm_client.post(
+            '/api/v1/admin/auth/login/',
+            {'email': 'ml_admin@example.com', 'password': 'AdminPassword123!'},
+            format='json',
+            HTTP_X_CSRFTOKEN=c_csrf2,
+        )
+        ai_res = adm_client.get('/api/v1/admin/ai-analytics/')
+        self.assertEqual(ai_res.status_code, 200)
+        ml_stats = ai_res.json()['multilingual_analytics']
+        self.assertGreaterEqual(ml_stats['translation_requests'], 1)
+        self.assertGreaterEqual(ml_stats['non_english_requests'], 4)
+        self.assertTrue(any(row['target_language'] == 'ar' for row in ml_stats['target_languages']))
+        self.assertNotIn('Welcome to Nexus AI', json.dumps(ml_stats))

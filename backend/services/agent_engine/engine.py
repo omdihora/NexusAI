@@ -2,7 +2,8 @@ import time
 from django.db import transaction
 from apps.agents.models import CustomAgent, AgentExecution, AgentExecutionStep
 from services.ai_providers.providers import reply
-from services.model_router.router import select_best_model
+from services.model_router.router import select_candidate_models
+from services.multilingual import resolve_language_context, build_multilingual_instruction
 from services.rag_engine.rag import retrieve_chunks, build_rag_prompt
 
 PREDEFINED_AGENTS = [
@@ -123,9 +124,26 @@ def get_agent_spec(user, slug: str) -> dict:
     raise ValueError('Agent not found.')
 
 
-def run_agent_workflow(user, slug: str, objective: str, provider: str = 'auto', model_id: str = '', use_rag: bool = False, document_ids: list[int] | None = None, require_confirmation: bool = False, confirmed: bool = False) -> AgentExecution:
+def run_agent_workflow(
+    user,
+    slug: str,
+    objective: str,
+    provider: str = 'auto',
+    model_id: str = '',
+    use_rag: bool = False,
+    document_ids: list[int] | None = None,
+    require_confirmation: bool = False,
+    confirmed: bool = False,
+    target_language: str = 'auto',
+) -> AgentExecution:
     spec = get_agent_spec(user, slug)
     t0 = time.monotonic()
+    saved_lang = ''
+    try:
+        saved_lang = getattr(getattr(user, 'profile', None), 'language', '') or ''
+    except Exception:
+        pass
+    lang_ctx = resolve_language_context(objective, explicit_target_lang=target_language or 'auto', user_saved_lang=saved_lang or 'en')
 
     plan = [
         {'step': 1, 'title': 'Analyze objective & constraints', 'tool': 'structured_plan'},
@@ -152,7 +170,13 @@ def run_agent_workflow(user, slug: str, objective: str, provider: str = 'auto', 
             tool_name='structured_plan',
             status='completed',
             input_data={'objective': objective[:500]},
-            output_data={'agent': spec['name'], 'plan_steps': len(plan)},
+            output_data={
+                'agent': spec['name'],
+                'plan_steps': len(plan),
+                'detected_language': lang_ctx['detected']['code'],
+                'target_language': lang_ctx['target']['code'],
+                'explicit_target_language': target_language or 'auto',
+            },
         )
 
         # Step 2: Permitted tool execution (RAG if requested)
@@ -198,11 +222,21 @@ def run_agent_workflow(user, slug: str, objective: str, provider: str = 'auto', 
             execution.save(update_fields=['status', 'updated_at'])
             return execution
 
-    return _complete_agent_execution(execution, spec, objective, excerpts, provider, model_id, t0)
+    return _complete_agent_execution(
+        execution, spec, objective, excerpts, provider, model_id, t0, lang_ctx=lang_ctx,
+    )
 
 
-def resume_agent_execution(execution: AgentExecution, provider: str = 'auto', model_id: str = '') -> AgentExecution:
+def resume_agent_execution(execution: AgentExecution, provider: str = 'auto', model_id: str = '', target_language: str = '') -> AgentExecution:
     spec = get_agent_spec(execution.user, execution.agent_slug)
+    step1 = execution.steps.filter(step_number=1).first()
+    explicit_lang = target_language or ((step1.output_data or {}).get('explicit_target_language') if step1 else 'auto') or 'auto'
+    saved_lang = ''
+    try:
+        saved_lang = getattr(getattr(execution.user, 'profile', None), 'language', '') or ''
+    except Exception:
+        pass
+    lang_ctx = resolve_language_context(execution.objective, explicit_target_lang=explicit_lang, user_saved_lang=saved_lang or 'en')
     step3 = execution.steps.filter(step_number=3).first()
     if step3:
         step3.confirmed = True
@@ -210,31 +244,59 @@ def resume_agent_execution(execution: AgentExecution, provider: str = 'auto', mo
         step3.save(update_fields=['confirmed', 'status'])
     execution.status = 'running'
     execution.save(update_fields=['status', 'updated_at'])
-    return _complete_agent_execution(execution, spec, execution.objective, [], provider, model_id, time.monotonic())
+    return _complete_agent_execution(
+        execution, spec, execution.objective, [], provider, model_id, time.monotonic(), lang_ctx=lang_ctx,
+    )
 
 
-def _complete_agent_execution(execution: AgentExecution, spec: dict, objective: str, excerpts: list[dict], provider: str, model_id: str, t0: float) -> AgentExecution:
+def _complete_agent_execution(
+    execution: AgentExecution,
+    spec: dict,
+    objective: str,
+    excerpts: list[dict],
+    provider: str,
+    model_id: str,
+    t0: float,
+    lang_ctx: dict | None = None,
+) -> AgentExecution:
+    if lang_ctx is None:
+        lang_ctx = resolve_language_context(objective, explicit_target_lang='auto', user_saved_lang='en')
     chosen_provider = provider if provider != 'auto' else spec.get('provider', 'auto')
     chosen_model = model_id or spec.get('model_id', '')
     try:
-        if chosen_provider == 'auto':
-            routed = select_best_model(objective, has_documents=bool(excerpts))
-            chosen_provider = routed['provider']
-            chosen_model = routed['model_id']
+        candidates = (
+            select_candidate_models(objective, has_documents=bool(excerpts), lang_ctx=lang_ctx)
+            if chosen_provider == 'auto'
+            else [{'provider': chosen_provider, 'model_id': chosen_model}]
+        )
         prompt_text = build_rag_prompt(objective, excerpts) if excerpts else objective
+        multilingual_rule = build_multilingual_instruction(lang_ctx, has_documents=bool(excerpts))
+        system_content = f"{spec['system_prompt']}\n\n{multilingual_rule}"
         messages = [
-            {'role': 'system', 'content': spec['system_prompt']},
+            {'role': 'system', 'content': system_content},
             {'role': 'user', 'content': prompt_text},
         ]
-        result = reply(
-            chosen_provider,
-            messages,
-            model_id=chosen_model or None,
-            temperature=spec.get('default_temperature', 0.5),
-            max_tokens=spec.get('max_tokens', 1024),
-            user=execution.user,
-            endpoint='agent_execute',
-        )
+        result = None
+        last_err = None
+        for idx, cand in enumerate(candidates):
+            try:
+                result = reply(
+                    cand['provider'],
+                    messages,
+                    model_id=cand.get('model_id') or None,
+                    temperature=spec.get('default_temperature', 0.5),
+                    max_tokens=spec.get('max_tokens', 1024),
+                    user=execution.user,
+                    endpoint='agent_execute',
+                    lang_meta=lang_ctx,
+                )
+                if idx > 0:
+                    result['fallback_used'] = True
+                break
+            except ValueError as err:
+                last_err = err
+        if result is None:
+            raise last_err or ValueError('All configured free AI providers failed.')
         AgentExecutionStep.objects.update_or_create(
             execution=execution,
             step_number=3,
@@ -242,7 +304,16 @@ def _complete_agent_execution(execution: AgentExecution, spec: dict, objective: 
                 'title': 'Execute AI synthesis & validation',
                 'tool_name': 'llm_synthesis',
                 'status': 'completed',
-                'output_data': {'provider': result['provider'], 'model': result['model'], 'duration_ms': result['duration_ms']},
+                'output_data': {
+                    'provider': result['provider'],
+                    'model': result['model'],
+                    'duration_ms': result['duration_ms'],
+                    'detected_language': lang_ctx['detected']['code'],
+                    'target_language': lang_ctx['target']['code'],
+                    'target_language_name': lang_ctx['target']['name'],
+                    'rtl': lang_ctx['rtl'],
+                    'fallback_used': bool(result.get('fallback_used')),
+                },
             },
         )
         AgentExecutionStep.objects.update_or_create(
@@ -252,7 +323,11 @@ def _complete_agent_execution(execution: AgentExecution, spec: dict, objective: 
                 'title': 'Validate output & format final response',
                 'tool_name': 'validator',
                 'status': 'completed',
-                'output_data': {'verified_length': len(result['content'])},
+                'output_data': {
+                    'verified_length': len(result['content']),
+                    'target_language': lang_ctx['target']['code'],
+                    'rtl': lang_ctx['rtl'],
+                },
             },
         )
         execution.status = 'completed'

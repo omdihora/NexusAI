@@ -1058,6 +1058,76 @@ export default function AdminPortal() {
                   </tbody>
                 </table>
               </div>
+
+              {aiData.multilingual_analytics && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {[
+                      ['Language-Tracked Calls', aiData.multilingual_analytics.total_tracked || 0],
+                      ['Non-English Outputs', aiData.multilingual_analytics.non_english_requests || 0],
+                      ['Translation Requests', aiData.multilingual_analytics.translation_requests || 0],
+                    ].map(([lbl, val]) => (
+                      <div key={lbl} className="p-4 rounded-2xl nexus-card border border-[var(--border-color)]">
+                        <div className="text-[11px] nexus-muted">{lbl}</div>
+                        <div className="text-xl font-bold mt-1">{val}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="grid lg:grid-cols-2 gap-6">
+                    <div className="p-5 rounded-2xl nexus-card border border-[var(--border-color)] space-y-3">
+                      <h2 className="text-sm font-semibold">Requested Output Languages</h2>
+                      {aiData.multilingual_analytics.target_languages?.length ? (
+                        <div className="h-56">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <BarChart data={aiData.multilingual_analytics.target_languages}>
+                              <CartesianGrid strokeDasharray="3 3" stroke="#252833" />
+                              <XAxis dataKey="name" stroke="#94a3b8" fontSize={11} />
+                              <YAxis stroke="#94a3b8" fontSize={11} />
+                              <Tooltip />
+                              <Bar dataKey="calls" fill="#22d3ee" radius={[6, 6, 0, 0]} />
+                              <Bar dataKey="errors" fill="#f43f5e" radius={[6, 6, 0, 0]} />
+                            </BarChart>
+                          </ResponsiveContainer>
+                        </div>
+                      ) : (
+                        <p className="text-xs nexus-muted">No language-tagged AI requests yet.</p>
+                      )}
+                    </div>
+
+                    <div className="p-5 rounded-2xl nexus-card border border-[var(--border-color)] overflow-x-auto">
+                      <h2 className="text-sm font-semibold mb-3">Detected Input Languages &amp; Model Performance</h2>
+                      <div className="flex flex-wrap gap-1.5 mb-3">
+                        {(aiData.multilingual_analytics.detected_languages || []).map((dl) => (
+                          <span key={dl.detected_language} className="px-2 py-0.5 rounded-full text-[11px] bg-violet-500/15 text-violet-300 border border-violet-500/25">
+                            {dl.name}: {dl.calls}
+                          </span>
+                        ))}
+                      </div>
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="text-left nexus-muted border-b border-[var(--border-color)]">
+                            <th className="py-2">Language</th>
+                            <th className="py-2">Provider / Model</th>
+                            <th className="py-2">Calls</th>
+                            <th className="py-2">Avg ms</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(aiData.multilingual_analytics.model_performance || []).map((row, i) => (
+                            <tr key={i} className="border-b border-[var(--border-color)]/50">
+                              <td className="py-2">{row.language_name} ({row.target_language})</td>
+                              <td className="py-2">{row.provider} · {row.model_id}</td>
+                              <td className="py-2">{row.calls} ({row.errors} err)</td>
+                              <td className="py-2">{Math.round(row.avg_ms || 0)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

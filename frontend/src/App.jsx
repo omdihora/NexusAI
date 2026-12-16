@@ -44,6 +44,14 @@ function WorkspaceShell() {
   const [selectedModel, setSelectedModel] = useState('');
   const [notifications, setNotifications] = useState([]);
   const [prefillPrompt, setPrefillPrompt] = useState('');
+  const [responseLanguage, setResponseLanguage] = useState(
+    () => localStorage.getItem('nexus_response_language') || 'auto'
+  );
+
+  const handleChangeResponseLanguage = useCallback((code) => {
+    setResponseLanguage(code || 'auto');
+    localStorage.setItem('nexus_response_language', code || 'auto');
+  }, []);
 
   const refreshConversations = useCallback(async () => {
     const params = new URLSearchParams();
@@ -118,6 +126,8 @@ function WorkspaceShell() {
             setSelectedProvider(p);
             setSelectedModel(m);
           }}
+          responseLanguage={responseLanguage}
+          onChangeResponseLanguage={handleChangeResponseLanguage}
           notifications={notifications}
           onRefreshNotifications={refreshNotifications}
           user={user}
@@ -133,6 +143,8 @@ function WorkspaceShell() {
                 onConversationsRefresh={refreshConversations}
                 selectedProvider={selectedProvider}
                 selectedModel={selectedModel}
+                responseLanguage={responseLanguage}
+                onChangeResponseLanguage={handleChangeResponseLanguage}
                 prefillPrompt={prefillPrompt}
                 onClearPrefill={() => setPrefillPrompt('')}
               />
@@ -140,16 +152,37 @@ function WorkspaceShell() {
           />
           <Route
             path="agents"
-            element={<AgentsWorkspace selectedProvider={selectedProvider} selectedModel={selectedModel} />}
+            element={
+              <AgentsWorkspace
+                selectedProvider={selectedProvider}
+                selectedModel={selectedModel}
+                responseLanguage={responseLanguage}
+              />
+            }
           />
-          <Route path="arena" element={<ModelArena modelsCatalog={modelsCatalog} />} />
+          <Route
+            path="arena"
+            element={<ModelArena modelsCatalog={modelsCatalog} responseLanguage={responseLanguage} />}
+          />
           <Route
             path="research"
-            element={<ResearchWorkspace selectedProvider={selectedProvider} selectedModel={selectedModel} />}
+            element={
+              <ResearchWorkspace
+                selectedProvider={selectedProvider}
+                selectedModel={selectedModel}
+                responseLanguage={responseLanguage}
+              />
+            }
           />
           <Route
             path="knowledge"
-            element={<KnowledgeBase selectedProvider={selectedProvider} selectedModel={selectedModel} />}
+            element={
+              <KnowledgeBase
+                selectedProvider={selectedProvider}
+                selectedModel={selectedModel}
+                responseLanguage={responseLanguage}
+              />
+            }
           />
           <Route path="prompts" element={<PromptLibrary onUsePrompt={setPrefillPrompt} />} />
           <Route path="saved" element={<SavedResponses />} />
