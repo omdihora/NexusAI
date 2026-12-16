@@ -38,10 +38,11 @@ UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS = (
     "  * NEVER output raw HTML tags (<p>, <ul>, <li>, <a>, <br>, <div>).\n"
     "  * NEVER output XML tags (<search>, <source>, <untrusted_web_source>, <untrusted_web_info>, <live_verified_data>) or echo prompt metadata headers.\n"
     "- STRICT TRUTHFULNESS & EXTRACTION RULES:\n"
-    "  1. Extract concrete numbers, scores, match status, overs, prices, dates, and headlines directly from [Source 1], [Source 2], etc., citing inline as [1], [2].\n"
-    "  2. Clearly distinguish **live/latest verified facts**, **recent/match-in-progress snapshots**, and **historical or unavailable details**.\n"
-    "  3. NEVER fabricate scores, prices, URLs, statistics, or timestamps.\n"
-    "  4. Respond naturally in the user's requested or detected language while preserving accurate numbers and citations."
+    "  1. LEAD WITH CURRENT LIVE STATUS FIRST: Always put the latest live score, overs/status, current price, live temperature, or breaking news headline at the very top of your answer. Only put older background/previous matches afterwards.\n"
+    "  2. Extract exact numbers, scores, prices, dates, and headlines directly from [Source 1], [Source 2], etc., citing inline as [1], [2].\n"
+    "  3. Clearly distinguish **live/latest verified facts**, **recent match-in-progress updates**, and **older background or unavailable details**.\n"
+    "  4. NEVER fabricate scores, prices, URLs, statistics, or timestamps.\n"
+    "  5. Respond naturally in the user's requested or detected language while preserving accurate numbers and citations."
 )
 
 
@@ -175,11 +176,18 @@ def _build_grounding_context(
         distinct_domains = len({c['domain'] for c in citations if c.get('domain')})
         lines.append(f'\nRetrieved Web Sources ({len(citations)} sources across {distinct_domains} unique domain(s) — cite as [1], [2], etc.):')
         for c in citations:
-            body = c.get('extracted_text') or c.get('snippet') or ''
+            snip = str(c.get('snippet') or '').strip()
+            ext = str(c.get('extracted_text') or '').strip()
+            content_parts = []
+            if snip:
+                content_parts.append(f'Live Search Snippet: {snip}')
+            if ext and ext[:120] not in snip:
+                content_parts.append(f'Page Excerpt: {ext[:1100]}')
+            combined_body = '\n'.join(content_parts) or '(Title/URL only)'
             lines.append(
                 f'[Source {c["index"]}] Title: {c["title"]} | Domain: {c["domain"]} '
                 f'| URL: {c["url"]} | Published: {c.get("published_at") or "recent"} | Credibility: {c["credibility"]}\n'
-                f'Content: {body[:1400]}\n'
+                f'{combined_body}\n'
             )
     else:
         lines.append(
@@ -292,7 +300,8 @@ def stream_web_search_pipeline(
     }
 
     raw_cache_seed = json.dumps({'intent': intent, 'q': queries, 'u': urls, 'g': bool(cfg['enable_google_grounding'] and not skip_google_grounding)}, sort_keys=True)
-    cache_key = 'nexus:websearch:res:v2:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
+    cache_key = 'nexus:websearch:res:v3:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
+    effective_ttl = min(20, cfg['cache_ttl_seconds']) if intent in ('sports', 'weather', 'finance_crypto', 'date_time') else cfg['cache_ttl_seconds']
 
     def _within_provider_daily_quota(provider_tag: str, limit: int) -> bool:
         try:
@@ -429,7 +438,7 @@ def stream_web_search_pipeline(
             'finance_data': finance_data,
         }
 
-    raw_bundle = deduplicated_cached_search(cache_key, cfg['cache_ttl_seconds'], _execute_live_retrieval)
+    raw_bundle = deduplicated_cached_search(cache_key, effective_ttl, _execute_live_retrieval)
     raw_sources = list(raw_bundle.get('raw_sources') or [])
     providers_used = list(raw_bundle.get('providers_used') or [])
     cache_hit = bool(raw_bundle.get('cache_hit', False))
@@ -471,7 +480,7 @@ def stream_web_search_pipeline(
         'raw_count': len(raw_sources),
     }
 
-    citations = rank_and_deduplicate_sources(raw_sources, query=query, max_results=cfg['max_results'])
+    citations = rank_and_deduplicate_sources(raw_sources, query=query, max_results=cfg['max_results'], intent=intent)
     rich_cards = _build_rich_cards(
         intent,
         raw_bundle.get('weather_data'),

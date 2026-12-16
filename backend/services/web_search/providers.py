@@ -537,10 +537,59 @@ def fetch_and_extract_pages(urls: list[str], timeout_s: float = 10.0) -> dict[st
         return {}
 
 
-def rank_and_deduplicate_sources(sources: list[dict[str, Any]], query: str, max_results: int = 8) -> list[dict[str, Any]]:
+_LIVE_DATA_RE = re.compile(
+    r'(?:\b\d{1,3}/\d{1,2}\b|\b\d{1,2}\.\d\s*(?:ov|overs)\b|\blive\s+score\b|\bscorecard\b|\bball[\s-]by[\s-]ball\b|\bwon\s+by\b|\btrail(?:s|ing)?\b|\blead(?:s|ing)?\b|\btarget\b|\b\d{1,2}\s*[-–]\s*\d{1,2}\b)',
+    re.I,
+)
+_PREMATCH_NOISE_RE = re.compile(
+    r'\b(?:why\s+is\b|not\s+playing|playing\s+xi|probables?|dream11|fantasy\s+tips?|pitch\s+report|weather\s+report\s+for\s+match|preview|prediction|head[\s-]to[\s-]head|tickets?|telecast|when\s+and\s+where\s+to\s+watch)\b',
+    re.I,
+)
+
+
+def _freshness_adjustment(published_at: str, blob: str, now_utc: datetime.datetime, intent: str) -> float:
+    adj = 0.0
+    today_iso = now_utc.strftime('%Y-%m-%d')
+    today_human = now_utc.strftime('%d %b').lstrip('0').lower()
+    today_human_rev = now_utc.strftime('%b %d').lower().replace(' 0', ' ')
+    blob_low = blob.lower()
+
+    if today_iso in blob_low or today_human in blob_low or today_human_rev in blob_low or 'ago' in blob_low:
+        adj += 0.22
+
+    pub = str(published_at or '').strip()
+    if pub:
+        m = re.match(r'^(\d{4})-(\d{2})-(\d{2})', pub)
+        if m:
+            try:
+                pub_dt = datetime.datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), tzinfo=datetime.timezone.utc)
+                age_days = (now_utc - pub_dt).days
+                if age_days <= 1:
+                    adj += 0.25
+                elif age_days <= 3:
+                    adj += 0.12
+                elif age_days > 365:
+                    adj -= 0.50
+                elif age_days > 14 and intent in ('sports', 'news_politics', 'weather', 'finance_crypto'):
+                    adj -= 0.28
+                elif age_days > 5 and intent == 'sports':
+                    adj -= 0.22
+            except ValueError:
+                pass
+    return adj
+
+
+def rank_and_deduplicate_sources(
+    sources: list[dict[str, Any]],
+    query: str,
+    max_results: int = 8,
+    intent: str = 'general_web',
+) -> list[dict[str, Any]]:
     raw_terms = [t for t in re.findall(r'[a-z0-9\u0900-\u0d7f]+', (query or '').lower()) if len(t) >= 2]
     terms = [t for t in raw_terms if t not in STOPWORDS] or raw_terms
     wants_definition = bool(re.search(r'\b(define|definition|meaning\s+of|synonyms?|antonyms?)\b', query or '', re.I))
+    wants_preview = bool(_PREMATCH_NOISE_RE.search(query or ''))
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
     by_canon: dict[str, dict[str, Any]] = {}
 
     for src in sources:
@@ -552,18 +601,24 @@ def rank_and_deduplicate_sources(sources: list[dict[str, Any]], query: str, max_
         if is_dict and not wants_definition:
             continue
 
-        blob = f"{src.get('title', '')} {src.get('snippet', '')} {src.get('extracted_text', '')}".lower()
+        title_snip = f"{src.get('title', '')} {src.get('snippet', '')}"
+        blob = f"{title_snip} {src.get('extracted_text', '')}".lower()
         matched_count = sum(1 for t in terms if t in blob)
         # Drop completely off-topic hits (like generic dictionary/disambiguation articles) when domain entity terms don't appear
         if len(terms) >= 2 and matched_count == 0 and src.get('provider') not in ('url_direct', 'open_meteo', 'frankfurter', 'coingecko', 'google_grounding'):
             continue
 
         overlap = matched_count / max(1, len(terms)) if terms else 0.3
-        freshness_bonus = 0.18 if src.get('published_at') else 0.0
-        content_bonus = 0.22 if src.get('extracted_text') else 0.0
-        provider_bonus = 0.12 if src.get('provider') == 'google_grounding' else (0.10 if src.get('provider') == 'url_direct' else 0.0)
+        freshness_bonus = _freshness_adjustment(src.get('published_at', ''), title_snip, now_utc, intent)
+        content_bonus = 0.14 if src.get('extracted_text') else 0.0
+        provider_bonus = (
+            0.25 if src.get('provider') in ('open_meteo', 'frankfurter', 'coingecko')
+            else (0.14 if src.get('provider') == 'ddgs_news' else (0.12 if src.get('provider') == 'google_grounding' else (0.10 if src.get('provider') == 'url_direct' else 0.0)))
+        )
+        live_bonus = 0.38 if _LIVE_DATA_RE.search(title_snip) else 0.0
+        preview_penalty = -0.35 if (intent == 'sports' and not wants_preview and _PREMATCH_NOISE_RE.search(title_snip)) else 0.0
         dict_penalty = -0.6 if (is_dict and not wants_definition) else 0.0
-        score = (src.get('credibility_score', 0.55) * 0.35) + (overlap * 0.50) + freshness_bonus + content_bonus + provider_bonus + dict_penalty
+        score = (src.get('credibility_score', 0.55) * 0.30) + (overlap * 0.42) + freshness_bonus + content_bonus + provider_bonus + live_bonus + preview_penalty + dict_penalty
         enriched = {**src, 'canonical_url': canon, 'relevance_score': round(score, 3)}
 
         existing = by_canon.get(canon)

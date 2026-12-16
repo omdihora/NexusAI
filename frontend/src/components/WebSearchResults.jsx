@@ -163,8 +163,19 @@ export default function WebSearchResults({ citations = [], routingInfo = null })
     : [];
   const richCards = Array.isArray(routingInfo?.rich_cards) ? routingInfo.rich_cards : [];
   const queries = Array.isArray(routingInfo?.search_queries) ? routingInfo.search_queries : [];
+  const providers = Array.isArray(routingInfo?.search_providers) ? routingInfo.search_providers : [];
 
   if (webCitations.length === 0 && docCitations.length === 0 && richCards.length === 0) {
+    if (routingInfo?.web_search_used) {
+      return (
+        <div className="mt-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
+          <Globe className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+          <span>
+            Live web search ran{queries.length ? ` (${queries[0]})` : ''} but no accessible public pages were returned right now. Answer relies on verified fallback/general context.
+          </span>
+        </div>
+      );
+    }
     return null;
   }
 
@@ -179,6 +190,11 @@ export default function WebSearchResults({ citations = [], routingInfo = null })
               <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider font-semibold text-cyan-400 mr-1">
                 <Globe className="w-3 h-3" /> Web Sources ({webCitations.length})
               </span>
+              {providers.length > 0 && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+                  {providers.join(' + ')}{routingInfo?.search_duration_ms ? ` · ${routingInfo.search_duration_ms}ms` : ''}
+                </span>
+              )}
               {webCitations.slice(0, 6).map((c, idx) => (
                 <a
                   key={`${c.url}-${idx}`}

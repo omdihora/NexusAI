@@ -1631,9 +1631,10 @@ class UniversalWebSearchAndGroundingTests(TestCase):
         ranked = rank_and_deduplicate_sources([
             {'title': 'Want - Wikipedia', 'url': 'https://en.wikipedia.org/wiki/Want', 'domain': 'en.wikipedia.org', 'snippet': 'Desire or wish.', 'provider': 'ddgs_text', 'credibility': 'medium', 'credibility_score': 0.78},
             {'title': 'Want - definition by The Free Dictionary', 'url': 'https://www.thefreedictionary.com/want', 'domain': 'thefreedictionary.com', 'snippet': 'Dictionary entry.', 'provider': 'ddgs_text', 'credibility': 'standard', 'credibility_score': 0.55},
-            {'title': 'IND vs SL 2nd ODI Live Score', 'url': 'https://www.cricbuzz.com/live-cricket-scores/123', 'domain': 'cricbuzz.com', 'snippet': 'India vs Sri Lanka live match scorecard.', 'provider': 'ddgs_news', 'credibility': 'high', 'credibility_score': 1.0},
-        ], query='india vs sri lanka match score')
-        self.assertEqual(len(ranked), 1)
+            {'title': 'Why Is Arshdeep Singh Not Playing Today In India vs Sri Lanka 2nd ODI?', 'url': 'https://www.outlookindia.com/sports/arshdeep', 'domain': 'outlookindia.com', 'snippet': 'India vs Sri Lanka team news playing XI.', 'published_at': '2026-12-05', 'provider': 'ddgs_news', 'credibility': 'medium', 'credibility_score': 0.78},
+            {'title': 'IND vs SL 2nd ODI Live Score: India 377/5 (46.4 overs)', 'url': 'https://www.cricbuzz.com/live-cricket-scores/123', 'domain': 'cricbuzz.com', 'snippet': 'India vs Sri Lanka live match scorecard 377/5.', 'published_at': '2026-12-16', 'provider': 'ddgs_news', 'credibility': 'high', 'credibility_score': 1.0},
+        ], query='india vs sri lanka match score', intent='sports')
+        self.assertEqual(len(ranked), 2)
         self.assertEqual(ranked[0]['domain'], 'cricbuzz.com')
 
     def test_universal_streaming_adapters_all_models_agents_research_and_admin_monitor(self):
