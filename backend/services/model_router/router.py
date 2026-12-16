@@ -8,6 +8,7 @@ CATEGORY_RULES = [
     ('document_analysis', [r'\b(document|pdf|docx|uploaded|excerpt|clause|contract|knowledge base|rag)\b']),
     ('summarization', [r'\b(summarize|summary|tldr|tl;dr|condense|key points|bullet points)\b']),
     ('research', [r'\b(research|compare|literature|sources|cite|evidence|analysis|investigate|survey)\b']),
+    ('web_research', [r'\b(https?://|latest|today|score|weather|price|stock|crypto|news|election|admission|scholarship|job opening|release notes?|exchange rate)\b']),
     ('creative_writing', [r'\b(story|poem|essay|email|blog|script|creative|rewrite|tone|narrative)\b']),
     ('reasoning', [r'\b(why|tradeoff|architecture|design|strategy|logic|reason|evaluate|plan)\b']),
 ]
@@ -20,6 +21,7 @@ PREFERENCE_BY_CATEGORY = {
     'reasoning': [('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-120b'), ('nvidia', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'document_analysis': [('gemini', 'gemini-flash-lite-latest'), ('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-20b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'research': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('nvidia', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'web_research': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('groq', 'openai/gpt-oss-120b'), ('nvidia', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'), ('openrouter', 'openrouter/free'), ('sambanova', 'GLM-5.3'), ('ollama', None)],
     'creative_writing': [('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-flash-lite-latest'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'summarization': [('groq', 'openai/gpt-oss-20b'), ('gemini', 'gemini-flash-lite-latest'), ('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'general': [('openrouter', 'openrouter/free'), ('gemini', 'gemini-flash-lite-latest'), ('groq', 'openai/gpt-oss-20b'), ('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'), ('ollama', None)],
@@ -87,3 +89,21 @@ def select_candidate_models(prompt: str, has_documents: bool = False, lang_ctx: 
 
 def select_best_model(prompt: str, has_documents: bool = False, lang_ctx: dict | None = None) -> dict:
     return select_candidate_models(prompt, has_documents=has_documents, lang_ctx=lang_ctx)[0]
+
+
+_NON_TEXT_MODEL_RE = re.compile(r'(?:imagen|dall-e|stable-diffusion|flux|sdxl|midjourney|whisper|tts-|embedding)', re.I)
+
+
+def is_text_capable_model(model_id: str) -> bool:
+    return not bool(_NON_TEXT_MODEL_RE.search(str(model_id or '')))
+
+
+def resolve_companion_text_model(provider: str, model_id: str, prompt: str, lang_ctx: dict | None = None) -> tuple[str, str, bool]:
+    """
+    If a user selects an image-only or non-text specialized model while requesting web-grounded text,
+    resolves an appropriate free text-capable companion model without silently hiding the fallback.
+    """
+    if is_text_capable_model(model_id):
+        return provider, model_id, False
+    cands = select_candidate_models(prompt, has_documents=False, lang_ctx=lang_ctx)
+    return cands[0]['provider'], cands[0]['model_id'], True

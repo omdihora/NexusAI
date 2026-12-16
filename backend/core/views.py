@@ -82,7 +82,13 @@ from services.face_engine.face import (
     verify_burst_frames,
     warm_active_engine,
 )
-from services.model_router.router import select_best_model, select_candidate_models
+from services.model_router.router import resolve_companion_text_model, select_best_model, select_candidate_models
+from services.web_search import (
+    UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS,
+    get_search_config,
+    run_web_search_sync,
+    stream_web_search_pipeline,
+)
 from services.multilingual import (
     LANGUAGE_CATALOG,
     build_multilingual_instruction,
@@ -412,11 +418,20 @@ def bootstrap(r):
             'knowledge': ps.feature_knowledge,
             'prompts': ps.feature_prompts,
             'voice': ps.feature_voice,
+            'web_search': ps.feature_web_search,
+            'default_search_mode': ps.default_search_mode,
             'face_auth': ps.feature_face_auth,
             'passkeys': ps.feature_passkeys,
             'registration': ps.feature_registration,
             'maintenance_mode': ps.maintenance_mode,
             'privacy_notice_version': ps.privacy_notice_version,
+            'web_search_config': {
+                'enabled': ps.feature_web_search and get_search_config()['enable_web_search'],
+                'default_mode': ps.default_search_mode if ps.feature_web_search else 'off',
+                'google_grounding': get_search_config()['enable_google_grounding'],
+                'ddgs': get_search_config()['enable_ddgs'],
+                'url_analysis': get_search_config()['enable_url_analysis'],
+            },
             'google_auth': bool(os.getenv('GOOGLE_CLIENT_ID', '').strip()),
             'google_client_id': os.getenv('GOOGLE_CLIENT_ID', '').strip(),
             'email_otp': True,
@@ -1747,6 +1762,7 @@ def _resolve_provider_and_messages(
 
     chosen_provider = provider or c.provider or 'auto'
     chosen_model = model_id or c.model_id or ''
+    companion_routed = False
     if chosen_provider == 'auto':
         candidates = select_candidate_models(text, has_documents=has_documents, lang_ctx=lang_ctx)
         routing_info = {
@@ -1759,11 +1775,16 @@ def _resolve_provider_and_messages(
         chosen_provider = routing_info['provider']
         chosen_model = routing_info['model_id']
     else:
+        eff_p, eff_m, companion_routed = resolve_companion_text_model(chosen_provider, chosen_model, text, lang_ctx=lang_ctx)
+        if companion_routed:
+            chosen_provider = eff_p
+            chosen_model = eff_m
         routing_info = {
             'detected_language': lang_ctx['detected']['code'],
             'target_language': lang_ctx['target']['code'],
             'target_language_name': lang_ctx['target']['name'],
             'rtl': lang_ctx['rtl'],
+            **({'companion_routed': True, 'companion_model': f'{eff_p} · {eff_m}'} if companion_routed else {}),
         }
         candidates = [{'provider': chosen_provider, 'model_id': chosen_model}]
 
@@ -1774,6 +1795,8 @@ def _resolve_provider_and_messages(
         sys_parts.append('Keep responses concise and direct.')
     elif prof.response_length == 'detailed':
         sys_parts.append('Provide thorough, well-structured explanations.')
+    if get_search_config()['enable_web_search']:
+        sys_parts.append(UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS)
     sys_parts.append(build_multilingual_instruction(lang_ctx, has_documents=has_documents))
     if extra_system:
         sys_parts.append(extra_system)
@@ -1786,6 +1809,31 @@ def _resolve_provider_and_messages(
     user_payload = f'{doc_context}\n\nUser request:\n{text}' if doc_context else text
     msgs.append({'role': 'user', 'content': user_payload})
     return chosen_provider, chosen_model, prof.creativity, msgs, routing_info, candidates, '\n'.join(sys_parts), history, lang_ctx
+
+
+def _apply_web_bundle_to_turn(msgs: list[dict], routing_info: dict, doc_citations: list[dict], web_bundle: dict | None):
+    if not web_bundle:
+        return doc_citations, routing_info
+    updated_routing = dict(routing_info or {})
+    if web_bundle.get('used_search'):
+        ctx = web_bundle.get('context_prompt') or ''
+        if ctx and msgs and msgs[-1].get('role') == 'user':
+            msgs[-1] = {**msgs[-1], 'content': f"{ctx}\n\n{msgs[-1]['content']}"}
+        updated_routing.update({
+            'web_search_used': True,
+            'search_mode': web_bundle.get('search_mode', 'auto'),
+            'search_intent': web_bundle.get('intent', 'general_web'),
+            'search_queries': web_bundle.get('queries') or [],
+            'search_providers': web_bundle.get('providers_used') or [],
+            'search_cache_hit': bool(web_bundle.get('cache_hit', False)),
+            'search_duration_ms': int(web_bundle.get('duration_ms') or 0),
+            'rich_cards': web_bundle.get('rich_cards') or [],
+        })
+    else:
+        updated_routing.setdefault('web_search_used', False)
+        updated_routing.setdefault('search_mode', web_bundle.get('search_mode', 'auto'))
+    merged_citations = list(web_bundle.get('citations') or []) + list(doc_citations or [])
+    return merged_citations, updated_routing
 
 
 def _reply_with_candidates(candidates, msgs, temp, user, endpoint, chosen_provider, routing_info, lang_meta=None):
@@ -1853,6 +1901,7 @@ def chat(r, pk):
     provider = str(r.data.get('provider', 'auto')).strip()
     model_id = str(r.data.get('model_id', '')).strip()
     target_language = str(r.data.get('target_language', 'auto')).strip() or 'auto'
+    search_mode = str(r.data.get('search_mode', '')).strip().lower() or None
     raw_att_ids = r.data.get('attachment_ids') or []
     attachment_ids = [int(x) for x in raw_att_ids if str(x).isdigit()] if isinstance(raw_att_ids, list) else []
     if not text and not attachment_ids:
@@ -1863,7 +1912,7 @@ def chat(r, pk):
     effective_text = text or AUTO_ANALYZE_PROMPT
     if text:
         record_search_query(request=r, user=r.user, scope='chat', query_text=text)
-    visual_parts, doc_context, extra_sys, citations = _prepare_multimodal_turn_context(r.user, c, effective_text, attachment_ids)
+    visual_parts, doc_context, extra_sys, doc_citations = _prepare_multimodal_turn_context(r.user, c, effective_text, attachment_ids)
 
     try:
         chosen_provider, chosen_model, temp, msgs, routing_info, candidates, combined_sys, history, lang_ctx = _resolve_provider_and_messages(
@@ -1878,10 +1927,22 @@ def chat(r, pk):
             target_language=target_language,
             raw_user_text=text,
         )
+        web_bundle = run_web_search_sync(
+            effective_text,
+            user=r.user,
+            search_mode=search_mode,
+            selected_provider=chosen_provider,
+            selected_model=chosen_model,
+            history=history,
+            has_documents=bool(doc_context or visual_parts),
+        )
+        citations, routing_info = _apply_web_bundle_to_turn(msgs, routing_info, doc_citations, web_bundle)
+        eff_doc_ctx = f"{web_bundle['context_prompt']}\n\n{doc_context}" if (web_bundle.get('context_prompt') and doc_context) else (web_bundle.get('context_prompt') or doc_context)
         if visual_parts:
             target_gem_model = chosen_model if chosen_provider == 'gemini' else 'gemini-2.5-flash'
             if not routing_info or not routing_info.get('reason'):
                 routing_info = {
+                    **(routing_info or {}),
                     'provider': 'gemini',
                     'model_id': target_gem_model,
                     'category': 'multimodal_vision',
@@ -1895,7 +1956,7 @@ def chat(r, pk):
                 history_messages=history,
                 user_text=effective_text,
                 visual_parts=visual_parts,
-                document_context=doc_context,
+                document_context=eff_doc_ctx,
                 system_instruction=combined_sys,
                 model_id=target_gem_model,
                 temperature=min(temp, 0.5),
@@ -1956,6 +2017,7 @@ def chat_stream(r, pk):
     provider = str(r.data.get('provider', 'auto')).strip()
     model_id = str(r.data.get('model_id', '')).strip()
     target_language = str(r.data.get('target_language', 'auto')).strip() or 'auto'
+    search_mode = str(r.data.get('search_mode', '')).strip().lower() or None
     raw_att_ids = r.data.get('attachment_ids') or []
     attachment_ids = [int(x) for x in raw_att_ids if str(x).isdigit()] if isinstance(raw_att_ids, list) else []
     if not text and not attachment_ids:
@@ -1966,7 +2028,7 @@ def chat_stream(r, pk):
     effective_text = text or AUTO_ANALYZE_PROMPT
     if text:
         record_search_query(request=r, user=r.user, scope='chat', query_text=text)
-    visual_parts, doc_context, extra_sys, citations = _prepare_multimodal_turn_context(r.user, c, effective_text, attachment_ids)
+    visual_parts, doc_context, extra_sys, doc_citations = _prepare_multimodal_turn_context(r.user, c, effective_text, attachment_ids)
 
     try:
         chosen_provider, chosen_model, temp, msgs, routing_info, candidates, combined_sys, history, lang_ctx = _resolve_provider_and_messages(
@@ -1989,6 +2051,8 @@ def chat_stream(r, pk):
         active_provider = chosen_provider
         active_model = chosen_model
         active_routing = routing_info
+        citations = list(doc_citations)
+        eff_doc_ctx = doc_context
         last_exc = None
         lang_payload = {
             'detected': lang_ctx['detected'],
@@ -1999,6 +2063,27 @@ def chat_stream(r, pk):
         # Send an immediate SSE heartbeat so reverse proxies (Render/Cloudflare) keep the stream open while providers initialize
         yield ": nexus-stream-open\n\n"
         try:
+            web_bundle = None
+            for evt in stream_web_search_pipeline(
+                effective_text,
+                user=r.user,
+                search_mode=search_mode,
+                selected_provider=chosen_provider,
+                selected_model=chosen_model,
+                history=history,
+                has_documents=bool(doc_context or visual_parts),
+            ):
+                if evt.get('type') == 'status':
+                    yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+                elif evt.get('type') == 'bundle':
+                    web_bundle = evt['bundle']
+
+            citations, active_routing = _apply_web_bundle_to_turn(msgs, active_routing, doc_citations, web_bundle)
+            if web_bundle and web_bundle.get('context_prompt'):
+                eff_doc_ctx = f"{web_bundle['context_prompt']}\n\n{doc_context}" if doc_context else web_bundle['context_prompt']
+
+            yield f"data: {json.dumps({'type': 'status', 'phase': 'Generating Response', 'citations': citations, 'rich_cards': active_routing.get('rich_cards') or [], 'web_search_used': bool(active_routing.get('web_search_used'))}, ensure_ascii=False)}\n\n"
+
             if visual_parts:
                 gem_candidates = []
                 if chosen_provider == 'gemini' and chosen_model:
@@ -2009,6 +2094,7 @@ def chat_stream(r, pk):
                 for gm in gem_candidates:
                     cand_chunks = []
                     cand_routing = {
+                        **(active_routing or {}),
                         'provider': 'gemini',
                         'model_id': gm,
                         'model_name': f'Gemini · {gm}',
@@ -2025,7 +2111,7 @@ def chat_stream(r, pk):
                             history_messages=history,
                             user_text=effective_text,
                             visual_parts=visual_parts,
-                            document_context=doc_context,
+                            document_context=eff_doc_ctx,
                             system_instruction=combined_sys,
                             model_id=gm,
                             temperature=min(temp, 0.5),
@@ -2037,7 +2123,7 @@ def chat_stream(r, pk):
                                 active_provider = 'gemini'
                                 active_model = gm
                                 active_routing = cand_routing
-                                yield f"data: {json.dumps({'type': 'meta', 'provider': active_provider, 'model': active_model, 'routing_info': active_routing, 'language': lang_payload}, ensure_ascii=False)}\n\n"
+                                yield f"data: {json.dumps({'type': 'meta', 'provider': active_provider, 'model': active_model, 'routing_info': active_routing, 'language': lang_payload, 'citations': citations}, ensure_ascii=False)}\n\n"
                             cand_chunks.append(chunk)
                             yield f"data: {json.dumps({'type': 'delta', 'delta': chunk}, ensure_ascii=False)}\n\n"
                         if ''.join(cand_chunks).strip():
@@ -2056,6 +2142,7 @@ def chat_stream(r, pk):
                     cand_provider = cand['provider']
                     cand_model = cand['model_id']
                     cand_routing = {
+                        **(active_routing or {}),
                         **cand,
                         'detected_language': lang_ctx['detected']['code'],
                         'target_language': lang_ctx['target']['code'],
@@ -2072,7 +2159,7 @@ def chat_stream(r, pk):
                                 active_provider = cand_provider
                                 active_model = cand_model
                                 active_routing = cand_routing
-                                yield f"data: {json.dumps({'type': 'meta', 'provider': active_provider, 'model': active_model, 'routing_info': active_routing, 'language': lang_payload}, ensure_ascii=False)}\n\n"
+                                yield f"data: {json.dumps({'type': 'meta', 'provider': active_provider, 'model': active_model, 'routing_info': active_routing, 'language': lang_payload, 'citations': citations}, ensure_ascii=False)}\n\n"
                             cand_chunks.append(chunk)
                             yield f"data: {json.dumps({'type': 'delta', 'delta': chunk}, ensure_ascii=False)}\n\n"
                         if ''.join(cand_chunks).strip():
@@ -2154,8 +2241,9 @@ def message_action(r, pk, msg_id):
     provider = str(r.data.get('provider', c.provider or 'auto'))
     model_id = str(r.data.get('model_id', c.model_id or ''))
     target_language = str(r.data.get('target_language', 'auto')).strip() or 'auto'
+    search_mode = str(r.data.get('search_mode', '')).strip().lower() or None
     try:
-        visual_parts, doc_context, extra_sys, citations = _prepare_multimodal_turn_context(r.user, c, target_user_msg.content, [])
+        visual_parts, doc_context, extra_sys, doc_citations = _prepare_multimodal_turn_context(r.user, c, target_user_msg.content, [])
         chosen_provider, chosen_model, temp, msgs, routing_info, candidates, combined_sys, history, lang_ctx = _resolve_provider_and_messages(
             r,
             c,
@@ -2171,12 +2259,23 @@ def message_action(r, pk, msg_id):
         # avoid duplicate user prompt since target_user_msg is already in history
         if len(msgs) >= 2 and msgs[-1]['content'] == msgs[-2]['content']:
             msgs.pop()
+        web_bundle = run_web_search_sync(
+            target_user_msg.content,
+            user=r.user,
+            search_mode=search_mode,
+            selected_provider=chosen_provider,
+            selected_model=chosen_model,
+            history=history,
+            has_documents=bool(doc_context or visual_parts),
+        )
+        citations, routing_info = _apply_web_bundle_to_turn(msgs, routing_info, doc_citations, web_bundle)
+        eff_doc_ctx = f"{web_bundle['context_prompt']}\n\n{doc_context}" if (web_bundle.get('context_prompt') and doc_context) else (web_bundle.get('context_prompt') or doc_context)
         if visual_parts:
             res = reply_gemini_multimodal(
                 history_messages=[h for h in history if h['content'] != target_user_msg.content],
                 user_text=target_user_msg.content,
                 visual_parts=visual_parts,
-                document_context=doc_context,
+                document_context=eff_doc_ctx,
                 system_instruction=combined_sys,
                 model_id=chosen_model if chosen_provider == 'gemini' else 'gemini-2.5-flash',
                 temperature=min(temp, 0.5),

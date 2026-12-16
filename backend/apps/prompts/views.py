@@ -9,6 +9,7 @@ from services.ai_providers.providers import reply
 from services.model_router.router import select_candidate_models
 from services.multilingual import build_multilingual_instruction, resolve_language_context
 from services.rag_engine.rag import retrieve_chunks
+from services.web_search import UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS, run_web_search_sync
 
 PROMPT_CATEGORIES = [
     'Programming',
@@ -300,6 +301,9 @@ def research_run(r):
     provider = str(r.data.get('provider', 'auto'))
     model_id = str(r.data.get('model_id', ''))
     target_language = str(r.data.get('target_language', 'auto')).strip() or 'auto'
+    search_mode = str(r.data.get('search_mode', 'always')).strip().lower() or 'always'
+    if search_mode not in ('auto', 'always', 'off'):
+        search_mode = 'always'
     if not topic:
         return Response({'error': 'Enter a research question or topic.'}, status=400)
     ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_research')
@@ -317,6 +321,15 @@ def research_run(r):
                 'error': 'Grant external AI consent on your Knowledge Base documents before synthesizing them with an external provider.',
             }, status=400)
 
+    web_bundle = run_web_search_sync(
+        topic,
+        user=r.user,
+        search_mode=search_mode,
+        selected_provider=provider,
+        selected_model=model_id,
+        has_documents=bool(excerpts),
+    )
+
     source_lines = []
     for i, s in enumerate(sources[:10], 1):
         title = str(s.get('title', f'User Source {i}')).strip()
@@ -327,12 +340,17 @@ def research_run(r):
     for j, ex in enumerate(excerpts, 1):
         source_lines.append(f"[KB Source {j}] {ex['filename']} (chunk #{ex['chunk_index']}): {ex['excerpt']}")
 
-    context_block = '\n\n'.join(source_lines) if source_lines else 'No external web search integration is active and no user sources were attached.'
+    blocks = []
+    if web_bundle.get('context_prompt'):
+        blocks.append(web_bundle['context_prompt'])
+    if source_lines:
+        blocks.append('User & Knowledge Base Sources:\n' + '\n\n'.join(source_lines))
+    context_block = '\n\n'.join(blocks) if blocks else 'No external web results or user sources were retrieved for this query.'
     prompt = (
         f"Research Topic: {topic}\n\n"
         "Instructions: Produce a structured research report with sections: Executive Summary, Key Findings, Open Questions & Limitations, and Source Citations. "
-        "CRITICAL RULE: Never fabricate URLs, DOIs, papers, or citations. Only cite sources explicitly provided below; if none are provided, state clearly that live web search is unavailable and base your analysis on general domain knowledge while noting verification is needed.\n\n"
-        f"Provided Sources:\n{context_block}"
+        "CRITICAL RULE: Never fabricate URLs, DOIs, papers, or citations. Cite retrieved web sources using [1], [2] inline markers and only reference provided/retrieved sources.\n\n"
+        f"{context_block}"
     )
 
     try:
@@ -343,7 +361,8 @@ def research_run(r):
         )
         sys_msg = (
             'You are Nexus Research Workspace. Be rigorous, structured, and strictly truthful about citations.\n\n'
-            + build_multilingual_instruction(lang_ctx, has_documents=bool(excerpts or source_lines))
+            + UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS + '\n\n'
+            + build_multilingual_instruction(lang_ctx, has_documents=bool(excerpts or source_lines or web_bundle.get('citations')))
         )
         res = None
         last_err = None
@@ -370,7 +389,12 @@ def research_run(r):
             'provider': res['provider'],
             'model': res['model'],
             'duration_ms': res['duration_ms'],
-            'live_web_search_enabled': False,
+            'live_web_search_enabled': bool(web_bundle.get('used_search')),
+            'search_mode': web_bundle.get('search_mode', search_mode),
+            'queries_run': web_bundle.get('queries') or [],
+            'providers_used': web_bundle.get('providers_used') or [],
+            'citations': web_bundle.get('citations') or [],
+            'rich_cards': web_bundle.get('rich_cards') or [],
             'kb_excerpts': excerpts,
             'language': {
                 'detected': lang_ctx['detected'],

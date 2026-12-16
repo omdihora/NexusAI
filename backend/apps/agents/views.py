@@ -129,6 +129,7 @@ def agent_executions(r):
             require_confirmation=bool(r.data.get('require_confirmation', False)),
             confirmed=bool(r.data.get('confirmed', False)),
             target_language=str(r.data.get('target_language', 'auto')).strip() or 'auto',
+            search_mode=str(r.data.get('search_mode', 'auto')).strip().lower() or 'auto',
         )
     except ValueError as e:
         return Response({'error': str(e)}, status=400)

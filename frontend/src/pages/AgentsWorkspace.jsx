@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Bot, CheckCircle2, Clock, Play, Plus, ShieldCheck, Trash2, XCircle } from 'lucide-react';
 import MarkdownView from '../components/MarkdownView';
+import WebSearchResults from '../components/WebSearchResults';
 import { api } from '../services/api';
 
 export default function AgentsWorkspace({ selectedProvider, selectedModel, responseLanguage = 'auto' }) {
@@ -11,6 +12,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
   const [selectedSlug, setSelectedSlug] = useState('coding-agent');
   const [objective, setObjective] = useState('');
   const [useRag, setUseRag] = useState(false);
+  const [searchMode, setSearchMode] = useState('auto');
   const [requireConfirm, setRequireConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -49,6 +51,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
         provider: selectedProvider,
         model_id: selectedModel,
         use_rag: useRag,
+        search_mode: searchMode,
         require_confirmation: requireConfirm,
         target_language: responseLanguage,
       });
@@ -253,6 +256,18 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                       <input type="checkbox" checked={requireConfirm} onChange={(e) => setRequireConfirm(e.target.checked)} className="accent-violet-500" />
                       {t('agents.requireConfirmLabel', 'Require manual confirmation before execution')}
                     </label>
+                    <label className="inline-flex items-center gap-2">
+                      <span>Web Search:</span>
+                      <select
+                        value={searchMode}
+                        onChange={(e) => setSearchMode(e.target.value)}
+                        className="px-2 py-1 rounded-lg nexus-surface border text-xs"
+                      >
+                        <option value="auto">Auto Search</option>
+                        <option value="always">Always Search</option>
+                        <option value="off">Search Off</option>
+                      </select>
+                    </label>
                   </div>
                   <button
                     type="submit"
@@ -313,8 +328,18 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                   )}
 
                   {ex.final_response && (
-                    <div className="p-4 rounded-xl nexus-surface border text-sm">
+                    <div className="p-4 rounded-xl nexus-surface border text-sm space-y-2">
                       <MarkdownView content={ex.final_response} />
+                      {(() => {
+                        const s2 = ex.steps?.find((st) => st.step_number === 2)?.output_data;
+                        if (!s2?.citations?.length && !s2?.rich_cards?.length) return null;
+                        return (
+                          <WebSearchResults
+                            citations={s2.citations || []}
+                            routingInfo={{ rich_cards: s2.rich_cards || [], search_queries: s2.queries || [] }}
+                          />
+                        );
+                      })()}
                     </div>
                   )}
                 </div>

@@ -112,6 +112,8 @@ class PlatformSettings(models.Model):
     feature_knowledge = models.BooleanField(default=True)
     feature_prompts = models.BooleanField(default=True)
     feature_voice = models.BooleanField(default=True)
+    feature_web_search = models.BooleanField(default=True)
+    default_search_mode = models.CharField(max_length=16, default='auto')
     feature_face_auth = models.BooleanField(default=True)
     feature_passkeys = models.BooleanField(default=True)
     feature_registration = models.BooleanField(default=True)
@@ -160,4 +162,31 @@ class EmailDeliveryLog(models.Model):
             models.Index(fields=['provider', 'created_at']),
             models.Index(fields=['category', 'created_at']),
             models.Index(fields=['delivery_status', 'created_at']),
+        ]
+
+
+class WebSearchLog(models.Model):
+    """
+    Sanitized real-time internet search telemetry & quota monitoring for Admin Portal.
+    Stores query previews only when user search_analytics_consent is enabled.
+    """
+    user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='web_search_logs')
+    intent = models.CharField(max_length=32, default='general_web', db_index=True)
+    search_mode = models.CharField(max_length=16, default='auto', db_index=True)
+    provider_used = models.CharField(max_length=64, default='ddgs', db_index=True)
+    model_id = models.CharField(max_length=120, blank=True, db_index=True)
+    query_preview = models.CharField(max_length=255, blank=True)
+    source_count = models.PositiveSmallIntegerField(default=0)
+    cache_hit = models.BooleanField(default=False, db_index=True)
+    duration_ms = models.PositiveIntegerField(default=0)
+    success = models.BooleanField(default=True, db_index=True)
+    error_message = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(fields=['provider_used', 'created_at']),
+            models.Index(fields=['success', 'created_at']),
+            models.Index(fields=['model_id', 'created_at']),
         ]

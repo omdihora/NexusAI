@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Globe, Info, Plus, Search, Trash2 } from 'lucide-react';
 import MarkdownView from '../components/MarkdownView';
+import WebSearchResults from '../components/WebSearchResults';
 import { api } from '../services/api';
 
 export default function ResearchWorkspace({ selectedProvider, selectedModel, responseLanguage = 'auto' }) {
@@ -9,6 +10,7 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
   const [topic, setTopic] = useState('');
   const [sources, setSources] = useState([{ title: '', url: '', notes: '' }]);
   const [useKb, setUseKb] = useState(true);
+  const [searchMode, setSearchMode] = useState('always');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
@@ -28,6 +30,7 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
         topic,
         sources: sources.filter((s) => s.title || s.url || s.notes),
         use_knowledge_base: useKb,
+        search_mode: searchMode,
         provider: selectedProvider,
         model_id: selectedModel,
         target_language: responseLanguage,
@@ -55,7 +58,7 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
         <div className="p-3.5 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs flex items-start gap-2.5">
           <Info className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            {t('research.liveNotice', 'Live external web search is not enabled locally. Nexus AI never fabricates citations or URLs — attach your own source notes or enable Knowledge Base retrieval below.')}
+            {t('research.liveNoticeActive', 'Real-time internet search, URL extraction, and Google Search Grounding are active. Nexus AI verifies claims across multiple sources and attaches clickable citations without fabricating URLs.')}
           </span>
         </div>
 
@@ -113,10 +116,24 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="inline-flex items-center gap-2 text-xs nexus-muted cursor-pointer">
-              <input type="checkbox" checked={useKb} onChange={(e) => setUseKb(e.target.checked)} className="accent-violet-500" />
-              {t('research.useKb', 'Include Knowledge Base RAG retrieval')}
-            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-2 text-xs nexus-muted cursor-pointer">
+                <input type="checkbox" checked={useKb} onChange={(e) => setUseKb(e.target.checked)} className="accent-violet-500" />
+                {t('research.useKb', 'Include Knowledge Base RAG retrieval')}
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs nexus-muted">
+                <span>Web Search:</span>
+                <select
+                  value={searchMode}
+                  onChange={(e) => setSearchMode(e.target.value)}
+                  className="px-2 py-1 rounded-lg nexus-surface border text-xs"
+                >
+                  <option value="always">Always Search</option>
+                  <option value="auto">Auto Search</option>
+                  <option value="off">Search Off</option>
+                </select>
+              </label>
+            </div>
             <button
               type="submit"
               disabled={busy || !topic.trim()}
@@ -134,6 +151,15 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
               <span>{result.duration_ms}ms</span>
             </div>
             <MarkdownView content={result.report} />
+            <WebSearchResults
+              citations={result.citations}
+              routingInfo={{
+                rich_cards: result.rich_cards,
+                search_queries: result.queries_run,
+                search_providers: result.providers_used,
+                web_search_used: result.live_web_search_enabled,
+              }}
+            />
           </div>
         )}
       </div>

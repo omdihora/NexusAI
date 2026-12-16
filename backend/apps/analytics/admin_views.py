@@ -23,7 +23,8 @@ from rest_framework.throttling import SimpleRateThrottle
 
 from apps.accounts.models import FaceTemplate, PasskeyCredential, UserProfile, UserSessionMeta
 from apps.agents.models import AgentExecution
-from apps.analytics.models import APIUsageRecord, AdminAuditLog, EmailDeliveryLog, PlatformSettings, UserActivityEvent
+from apps.analytics.models import APIUsageRecord, AdminAuditLog, EmailDeliveryLog, PlatformSettings, UserActivityEvent, WebSearchLog
+from services.web_search import get_cache_stats, get_circuit_snapshots, get_search_config
 from services.email_service import email_delivery_mode, get_free_quota_usage, resend_configured, resend_from_email
 from services.multilingual import get_language_info
 from apps.analytics.telemetry import (
@@ -1301,12 +1302,74 @@ def admin_ai_analytics(r):
         'target_languages': target_rows,
         'model_performance': lang_model_perf,
     }
+
+    wqs = _date_filters(r, WebSearchLog.objects.filter(created_at__gte=since))
+    w_tot = wqs.count()
+    w_ok = wqs.filter(success=True).count()
+    w_cache = wqs.filter(cache_hit=True).count()
+    w_avg = wqs.aggregate(avg_ms=Avg('duration_ms')).get('avg_ms') or 0
+    ws_by_provider = list(
+        wqs.values('provider_used').annotate(
+            searches=Count('id'),
+            errors=Count('id', filter=Q(success=False)),
+            avg_ms=Avg('duration_ms'),
+        ).order_by('-searches')[:15]
+    )
+    ws_by_model = list(
+        wqs.exclude(model_id='').values('model_id').annotate(
+            searches=Count('id'),
+            errors=Count('id', filter=Q(success=False)),
+            avg_sources=Avg('source_count'),
+        ).order_by('-searches')[:15]
+    )
+    ws_by_intent = list(wqs.values('intent').annotate(searches=Count('id')).order_by('-searches')[:12])
+    ws_recent_errors = list(
+        wqs.filter(success=False).select_related('user').order_by('-created_at')[:20].values(
+            'id', 'user__email', 'intent', 'provider_used', 'model_id', 'error_message', 'duration_ms', 'created_at'
+        )
+    )
+    scfg = get_search_config()
+    today_start = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    today_google_calls = WebSearchLog.objects.filter(created_at__gte=today_start, provider_used__icontains='google_grounding').count()
+    today_tavily_calls = WebSearchLog.objects.filter(created_at__gte=today_start, provider_used__icontains='tavily').count()
+    mem_cache_stats = get_cache_stats()
+
+    web_search_analytics = {
+        'total_searches': w_tot,
+        'successful_searches': w_ok,
+        'failed_searches': max(0, w_tot - w_ok),
+        'cache_hits': w_cache,
+        'db_cache_hit_rate_pct': round((w_cache / w_tot) * 100.0, 1) if w_tot else 0.0,
+        'mem_cache_stats': mem_cache_stats,
+        'avg_duration_ms': round(float(w_avg), 1),
+        'by_provider': ws_by_provider,
+        'by_model': ws_by_model,
+        'by_intent': ws_by_intent,
+        'recent_errors': ws_recent_errors,
+        'circuit_breakers': get_circuit_snapshots(),
+        'quotas': {
+            'google_grounding_today': today_google_calls,
+            'google_grounding_daily_limit': scfg['daily_google_grounding_free_limit'],
+            'tavily_today': today_tavily_calls,
+            'tavily_daily_limit': scfg['daily_tavily_free_limit'],
+        },
+        'config': {
+            'enable_web_search': scfg['enable_web_search'],
+            'default_search_mode': scfg['default_search_mode'],
+            'enable_google_grounding': scfg['enable_google_grounding'],
+            'enable_ddgs': scfg['enable_ddgs'],
+            'tavily_configured': scfg['tavily_configured'],
+            'enable_paid_apis': scfg['enable_paid_apis'],
+        },
+    }
+
     return Response({
         'by_provider': by_provider,
         'by_model': by_model,
         'by_endpoint': by_endpoint,
         'recent_errors': recent_errors,
         'multilingual_analytics': multilingual_summary,
+        'web_search_analytics': web_search_analytics,
     })
 
 
@@ -1477,7 +1540,7 @@ def admin_settings_view(r):
             return Response({'error': 'Only full administrators can modify platform settings.'}, status=403)
         bool_fields = [
             'feature_chat', 'feature_agents', 'feature_arena', 'feature_research',
-            'feature_knowledge', 'feature_prompts', 'feature_voice', 'feature_face_auth',
+            'feature_knowledge', 'feature_prompts', 'feature_voice', 'feature_web_search', 'feature_face_auth',
             'feature_passkeys', 'feature_registration', 'require_admin_2fa', 'maintenance_mode',
         ]
         int_fields = [
@@ -1497,6 +1560,9 @@ def admin_settings_view(r):
                     changes[f] = val
                 except (TypeError, ValueError):
                     return Response({'error': f'Invalid integer for {f}.'}, status=400)
+        if 'default_search_mode' in r.data and str(r.data['default_search_mode']).lower() in ('auto', 'always', 'off'):
+            ps.default_search_mode = str(r.data['default_search_mode']).lower()
+            changes['default_search_mode'] = ps.default_search_mode
         if 'privacy_notice_version' in r.data:
             ps.privacy_notice_version = str(r.data['privacy_notice_version'])[:32]
             changes['privacy_notice_version'] = ps.privacy_notice_version
@@ -1512,6 +1578,8 @@ def admin_settings_view(r):
         'feature_knowledge': ps.feature_knowledge,
         'feature_prompts': ps.feature_prompts,
         'feature_voice': ps.feature_voice,
+        'feature_web_search': ps.feature_web_search,
+        'default_search_mode': ps.default_search_mode,
         'feature_face_auth': ps.feature_face_auth,
         'feature_passkeys': ps.feature_passkeys,
         'feature_registration': ps.feature_registration,

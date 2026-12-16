@@ -50,6 +50,7 @@ import {
 } from 'recharts';
 import LanguageSelector from '../components/LanguageSelector';
 import MarkdownView from '../components/MarkdownView';
+import WebSearchResults from '../components/WebSearchResults';
 import { useAuth } from '../context/AuthContext';
 import { api, resolveApiUrl, streamConversationMessage, uploadFile } from '../services/api';
 import { detectSpeechLang, getLanguageInfo } from '../utils/languages';
@@ -112,6 +113,8 @@ export default function ChatWorkspace({
   const [busy, setBusy] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [streamingMeta, setStreamingMeta] = useState(null);
+  const [searchStatus, setSearchStatus] = useState(null);
+  const [searchMode, setSearchMode] = useState(() => localStorage.getItem('nexus_search_mode') || 'auto');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [editingMsgId, setEditingMsgId] = useState(null);
@@ -328,6 +331,7 @@ export default function ChatWorkspace({
     setNotice('');
     setStreamingText('');
     setStreamingMeta(null);
+    setSearchStatus(null);
 
     let convId = activeConvId;
     try {
@@ -360,8 +364,10 @@ export default function ChatWorkspace({
           provider: selectedProvider,
           model_id: selectedModel,
           target_language: responseLanguage,
+          search_mode: searchMode,
         },
         {
+          onStatus: (st) => setSearchStatus(st),
           onMeta: (m) => setStreamingMeta(m),
           onDelta: (delta) => {
             acc += delta;
@@ -374,6 +380,7 @@ export default function ChatWorkspace({
               evt.assistant_message,
             ]);
             setStreamingText('');
+            setSearchStatus(null);
           },
         },
         controller.signal
@@ -388,6 +395,7 @@ export default function ChatWorkspace({
         setError(e.message);
       }
       setStreamingText('');
+      setSearchStatus(null);
     } finally {
       abortRef.current = null;
       setBusy(false);
@@ -568,6 +576,7 @@ export default function ChatWorkspace({
         provider: selectedProvider,
         model_id: selectedModel,
         target_language: responseLanguage,
+        search_mode: searchMode,
       });
       const reloaded = await api(`conversations/${activeConvId}/`);
       setMessages(reloaded.length ? reloaded : [newMsg]);
@@ -589,6 +598,7 @@ export default function ChatWorkspace({
         provider: selectedProvider,
         model_id: selectedModel,
         target_language: responseLanguage,
+        search_mode: searchMode,
       });
       const reloaded = await api(`conversations/${activeConvId}/`);
       setMessages(reloaded.length ? reloaded : [newMsg]);
@@ -831,19 +841,7 @@ export default function ChatWorkspace({
                           </>
                         );
                       })()}
-                      {Array.isArray(m.citations) && m.citations.length > 0 && (
-                        <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] uppercase tracking-wider nexus-muted mr-1">Sources:</span>
-                          {m.citations.slice(0, 6).map((c, idx) => (
-                            <span
-                              key={`${c.filename}-${idx}`}
-                              className="text-[11px] px-2 py-0.5 rounded-full bg-violet-500/10 text-violet-300 border border-violet-500/20"
-                            >
-                              {c.filename} · {c.section_label || (c.page_number ? `Page ${c.page_number}` : 'Excerpt')}
-                            </span>
-                          ))}
-                        </div>
-                      )}
+                      <WebSearchResults citations={m.citations} routingInfo={m.routing_info} />
                     </>
                   )}
 
@@ -969,13 +967,35 @@ export default function ChatWorkspace({
               {(busy || streamingText) && (
                 <article className="mr-2 sm:mr-8 rounded-2xl p-4 sm:p-5 nexus-card border border-violet-500/40">
                   <div className="flex items-center justify-between gap-2 mb-2 text-[11px] font-semibold uppercase tracking-wider text-violet-400">
-                    <span>Nexus AI · {streamingMeta ? `${streamingMeta.provider} · ${streamingMeta.model}` : 'Thinking…'}</span>
+                    <span className="flex items-center gap-2">
+                      {searchStatus?.phase && (
+                        <span className="inline-flex items-center gap-1 text-cyan-300">
+                          <Loader2 className="w-3 h-3 animate-spin" /> {searchStatus.phase}
+                        </span>
+                      )}
+                      <span>· {streamingMeta ? `${streamingMeta.provider} · ${streamingMeta.model}` : 'Nexus AI'}</span>
+                    </span>
                     {streamingMeta?.language?.target?.code && streamingMeta.language.target.code !== 'en' && (
                       <span className="px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 normal-case font-medium">
                         {streamingMeta.language.target.name}
                       </span>
                     )}
                   </div>
+                  {searchStatus?.queries?.length > 0 && !streamingText && (
+                    <div className="mb-2 text-[11px] text-cyan-300/90 flex items-center gap-1.5 flex-wrap">
+                      <Globe className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{searchStatus.queries.join(' · ')}</span>
+                    </div>
+                  )}
+                  {(streamingMeta?.citations?.length > 0 || searchStatus?.citations?.length > 0) && (
+                    <div className="mb-2 flex flex-wrap gap-1">
+                      {(streamingMeta?.citations || searchStatus?.citations || []).slice(0, 4).map((c, idx) => (
+                        <span key={idx} className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
+                          [{c.index || idx + 1}] {c.domain || c.filename}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   {streamingText ? (
                     <MarkdownView
                       content={streamingText}
@@ -1163,6 +1183,22 @@ export default function ChatWorkspace({
                     ))}
                   </div>
                 )}
+                <select
+                  id="chat-search-mode"
+                  name="search_mode"
+                  value={searchMode}
+                  onChange={(e) => {
+                    setSearchMode(e.target.value);
+                    localStorage.setItem('nexus_search_mode', e.target.value);
+                  }}
+                  className="text-xs px-2 py-1 rounded-lg nexus-surface border text-cyan-300"
+                  aria-label="Live internet search mode"
+                  title="Web Search Mode: Auto Search checks live sources automatically whenever current info or URLs are detected"
+                >
+                  <option value="auto">🌐 Auto Search</option>
+                  <option value="always">🔍 Always Search</option>
+                  <option value="off">🚫 Search Off</option>
+                </select>
                 <select
                   id="chat-response-mode"
                   name="mode"

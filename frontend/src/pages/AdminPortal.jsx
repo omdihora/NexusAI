@@ -1168,6 +1168,85 @@ export default function AdminPortal() {
                   </div>
                 </div>
               )}
+
+              {aiData.web_search_analytics && (
+                <div className="space-y-4 pt-2 border-t border-[var(--border-color)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-cyan-400" /> Universal Real-Time Web Search &amp; Grounding Monitor
+                    </h2>
+                    <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      Free-Tier Only · Paid APIs: {aiData.web_search_analytics.config?.enable_paid_apis ? 'ON' : 'BLOCKED'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {[
+                      ['Total Web Searches', aiData.web_search_analytics.total_searches || 0],
+                      ['Cache Hit Rate', `${aiData.web_search_analytics.mem_cache_stats?.hit_rate_pct ?? aiData.web_search_analytics.db_cache_hit_rate_pct ?? 0}%`],
+                      ['Avg Search Latency', `${aiData.web_search_analytics.avg_duration_ms || 0} ms`],
+                      ['Failed Searches', aiData.web_search_analytics.failed_searches || 0],
+                    ].map(([lbl, val]) => (
+                      <div key={lbl} className="p-4 rounded-2xl nexus-card border border-[var(--border-color)]">
+                        <div className="text-[11px] nexus-muted">{lbl}</div>
+                        <div className="text-xl font-bold mt-1">{val}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="grid lg:grid-cols-2 gap-6">
+                    <div className="p-5 rounded-2xl nexus-card border border-[var(--border-color)] space-y-3">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider nexus-muted">Provider Health, Quotas &amp; Circuit Breakers</h3>
+                      <div className="space-y-2 text-xs">
+                        <div className="flex justify-between p-2 rounded-lg nexus-surface border border-[var(--border-color)]">
+                          <span>Google Search Grounding (Today)</span>
+                          <span className="font-mono text-cyan-300">
+                            {aiData.web_search_analytics.quotas?.google_grounding_today || 0} / {aiData.web_search_analytics.quotas?.google_grounding_daily_limit || 450}
+                          </span>
+                        </div>
+                        <div className="flex justify-between p-2 rounded-lg nexus-surface border border-[var(--border-color)]">
+                          <span>Tavily Free Tier (Today)</span>
+                          <span className="font-mono text-violet-300">
+                            {aiData.web_search_analytics.quotas?.tavily_today || 0} / {aiData.web_search_analytics.quotas?.tavily_daily_limit || 30}
+                          </span>
+                        </div>
+                        {Object.entries(aiData.web_search_analytics.circuit_breakers || {}).map(([pname, cb]) => (
+                          <div key={pname} className="flex justify-between p-2 rounded-lg nexus-surface border border-[var(--border-color)]">
+                            <span className="font-medium">{pname}</span>
+                            <span className={cb.state === 'open' ? 'text-rose-300' : 'text-emerald-300'}>
+                              {cb.state.toUpperCase()} ({cb.total_ok} ok / {cb.total_err} err)
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="p-5 rounded-2xl nexus-card border border-[var(--border-color)] overflow-x-auto">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider nexus-muted mb-3">Search Usage by AI Model</h3>
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="text-left nexus-muted border-b border-[var(--border-color)]">
+                            <th className="py-2">Model</th>
+                            <th className="py-2">Searches</th>
+                            <th className="py-2">Avg Sources</th>
+                            <th className="py-2">Errors</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(aiData.web_search_analytics.by_model || []).map((row, idx) => (
+                            <tr key={idx} className="border-b border-[var(--border-color)]/50">
+                              <td className="py-2">{row.model_id}</td>
+                              <td className="py-2 font-mono">{row.searches}</td>
+                              <td className="py-2">{Number(row.avg_sources || 0).toFixed(1)}</td>
+                              <td className="py-2 text-rose-300">{row.errors}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1343,6 +1422,7 @@ export default function AdminPortal() {
                     ['feature_knowledge', 'Knowledge Base / RAG'],
                     ['feature_prompts', 'Prompt Library'],
                     ['feature_voice', 'Voice Input & TTS'],
+                    ['feature_web_search', 'Universal Live Web Search'],
                     ['feature_face_auth', 'Camera Face Auth'],
                     ['feature_passkeys', 'WebAuthn Passkeys'],
                     ['feature_registration', 'New Registrations'],

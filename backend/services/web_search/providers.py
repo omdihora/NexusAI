@@ -1,0 +1,611 @@
+import asyncio
+import datetime
+import hashlib
+import os
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+from urllib.parse import urlparse, urlunparse
+
+import httpx
+import trafilatura
+from bs4 import BeautifulSoup
+from django.core.cache import cache
+
+from .config import get_search_config, is_circuit_open, record_provider_outcome
+from .security import safe_async_fetch, sanitize_untrusted_web_text, validate_public_url
+
+HIGH_CREDIBILITY_DOMAINS = (
+    '.gov', '.edu', '.ac.uk', '.ac.in', 'who.int', 'un.org', 'reuters.com', 'apnews.com',
+    'bbc.com', 'bbc.co.uk', 'espncricinfo.com', 'cricbuzz.com', 'icc-cricket.com', 'fifa.com',
+    'nba.com', 'formula1.com', 'arxiv.org', 'nature.com', 'sciencedirect.com', 'pubmed.ncbi.nlm.nih.gov',
+    'python.org', 'docs.djangoproject.com', 'react.dev', 'developer.mozilla.org', 'github.com',
+    'pypi.org', 'npmjs.com', 'sec.gov', 'nseindia.com', 'bseindia.com', 'rbi.org.in',
+    'imf.org', 'worldbank.org', 'open-meteo.com', 'frankfurter.app', 'coingecko.com',
+)
+MEDIUM_CREDIBILITY_DOMAINS = (
+    'wikipedia.org', 'forbes.com', 'bloomberg.com', 'cnbc.com', 'thehindu.com', 'indianexpress.com',
+    'ndtv.com', 'hindustantimes.com', 'timesofindia.indiatimes.com', 'techcrunch.com', 'theverge.com',
+    'arstechnica.com', 'stackoverflow.com', 'gsmarena.com',
+)
+
+_MEM_CACHE_LOCK = threading.Lock()
+_MEM_CACHE: dict[str, tuple[float, Any]] = {}
+_CACHE_STATS_LOCK = threading.Lock()
+_CACHE_STATS = {'hits': 0, 'misses': 0}
+
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT_EVENTS: dict[str, threading.Event] = {}
+_INFLIGHT_RESULTS: dict[str, Any] = {}
+
+_SHARED_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix='nexus-web')
+
+
+def get_cache_stats() -> dict[str, Any]:
+    with _CACHE_STATS_LOCK:
+        hits = _CACHE_STATS['hits']
+        misses = _CACHE_STATS['misses']
+        tot = hits + misses
+        return {
+            'hits': hits,
+            'misses': misses,
+            'hit_rate_pct': round((hits / tot) * 100.0, 1) if tot else 0.0,
+        }
+
+
+def _cache_get(key: str):
+    now = time.time()
+    with _MEM_CACHE_LOCK:
+        entry = _MEM_CACHE.get(key)
+        if entry and entry[0] > now:
+            with _CACHE_STATS_LOCK:
+                _CACHE_STATS['hits'] += 1
+            return entry[1]
+        elif entry:
+            _MEM_CACHE.pop(key, None)
+    try:
+        val = cache.get(key)
+        if val is not None:
+            with _CACHE_STATS_LOCK:
+                _CACHE_STATS['hits'] += 1
+            return val
+    except Exception:
+        pass
+    with _CACHE_STATS_LOCK:
+        _CACHE_STATS['misses'] += 1
+    return None
+
+
+def _cache_set(key: str, value: Any, ttl_seconds: int):
+    exp = time.time() + max(15, ttl_seconds)
+    with _MEM_CACHE_LOCK:
+        if len(_MEM_CACHE) > 200:
+            # Prune expired entries first for Render RAM bounds
+            now = time.time()
+            for k in [kk for kk, (ts, _) in list(_MEM_CACHE.items()) if ts <= now]:
+                _MEM_CACHE.pop(k, None)
+            if len(_MEM_CACHE) > 200:
+                _MEM_CACHE.clear()
+        _MEM_CACHE[key] = (exp, value)
+    try:
+        cache.set(key, value, timeout=max(15, ttl_seconds))
+    except Exception:
+        pass
+
+
+def _canonical_url(raw_url: str) -> str:
+    try:
+        p = urlparse(str(raw_url or '').strip())
+        host = (p.hostname or '').lower()
+        if host.startswith('www.'):
+            host = host[4:]
+        path = p.path.rstrip('/') or '/'
+        return urlunparse((p.scheme.lower(), host, path, '', p.query, ''))
+    except Exception:
+        return str(raw_url or '').strip()
+
+
+def _domain_of(url: str) -> str:
+    try:
+        host = (urlparse(url).hostname or '').lower()
+        return host[4:] if host.startswith('www.') else host
+    except Exception:
+        return ''
+
+
+def _credibility_score(domain: str) -> tuple[str, float]:
+    dom = (domain or '').lower()
+    if any(dom == d.lstrip('.') or dom.endswith('.' + d.lstrip('.')) or dom.endswith(d) for d in HIGH_CREDIBILITY_DOMAINS):
+        return 'high', 1.0
+    if any(dom == d or dom.endswith('.' + d) for d in MEDIUM_CREDIBILITY_DOMAINS):
+        return 'medium', 0.78
+    return 'standard', 0.55
+
+
+def _extract_city_for_weather(query: str) -> str:
+    q = ' '.join(str(query or '').split()).strip()
+    m = re.search(r'\b(?:in|at|for|of)\s+([A-Za-z][A-Za-z\s\-]{1,36})(?:\?|$|\b(?:today|now|tomorrow|this week|forecast|weather|aqi|temperature))', q, re.I)
+    if m:
+        city = re.sub(r'\b(today|now|tomorrow|weather|forecast|temperature|aqi|right now)\b', '', m.group(1), flags=re.I).strip(' ,.?')
+        if city:
+            return city
+    m2 = re.sub(r'\b(what|is|the|current|live|weather|temperature|forecast|rain|humidity|aqi|air quality|today|now|tomorrow|in|at|of|for)\b', '', q, flags=re.I)
+    city = ' '.join(m2.split()).strip(' ,.?')
+    return city[:40] if 2 <= len(city) <= 40 else ''
+
+
+def fetch_open_meteo_weather(query: str, timeout_s: float = 8.0) -> dict[str, Any] | None:
+    if is_circuit_open('open_meteo'):
+        return None
+    city = _extract_city_for_weather(query)
+    if not city:
+        return None
+    try:
+        with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+            geo = client.get(
+                'https://geocoding-api.open-meteo.com/v1/search',
+                params={'name': city, 'count': 1, 'language': 'en', 'format': 'json'},
+            )
+            if geo.status_code != 200:
+                record_provider_outcome('open_meteo', False, f'Geo HTTP {geo.status_code}')
+                return None
+            results = (geo.json() or {}).get('results') or []
+            if not results:
+                return None
+            loc = results[0]
+            lat, lon = loc['latitude'], loc['longitude']
+            wx = client.get(
+                'https://api.open-meteo.com/v1/forecast',
+                params={
+                    'latitude': lat,
+                    'longitude': lon,
+                    'current': 'temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code',
+                    'daily': 'temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+                    'timezone': 'auto',
+                    'forecast_days': 3,
+                },
+            )
+            if wx.status_code != 200:
+                record_provider_outcome('open_meteo', False, f'Forecast HTTP {wx.status_code}')
+                return None
+            wdata = wx.json() or {}
+            curr = wdata.get('current') or {}
+            daily = wdata.get('daily') or {}
+            record_provider_outcome('open_meteo', True)
+            place = ', '.join(x for x in [loc.get('name'), loc.get('admin1'), loc.get('country')] if x)
+            return {
+                'place': place,
+                'latitude': lat,
+                'longitude': lon,
+                'timezone': wdata.get('timezone', ''),
+                'observed_at': curr.get('time', ''),
+                'temperature_c': curr.get('temperature_2m'),
+                'feels_like_c': curr.get('apparent_temperature'),
+                'humidity_pct': curr.get('relative_humidity_2m'),
+                'wind_kmh': curr.get('wind_speed_10m'),
+                'weather_code': curr.get('weather_code'),
+                'daily_dates': daily.get('time', [])[:3],
+                'daily_max_c': daily.get('temperature_2m_max', [])[:3],
+                'daily_min_c': daily.get('temperature_2m_min', [])[:3],
+                'rain_prob_pct': daily.get('precipitation_probability_max', [])[:3],
+                'source_url': f'https://open-meteo.com/en/docs#latitude={lat}&longitude={lon}',
+                'retrieved_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+    except Exception as exc:
+        record_provider_outcome('open_meteo', False, str(exc))
+        return None
+
+
+def fetch_fx_or_crypto_snapshot(query: str, timeout_s: float = 8.0) -> dict[str, Any] | None:
+    q = (query or '').lower()
+    out: dict[str, Any] = {'fx': None, 'crypto': None}
+
+    # Check Forex pairs (free Frankfurter ECB API, zero keys)
+    fx_match = re.search(r'\b(usd|eur|gbp|inr|jpy|aud|cad|aed|sgd)\s*(?:to|in|vs|/)\s*(usd|eur|gbp|inr|jpy|aud|cad|aed|sgd)\b', q, re.I)
+    if fx_match and not is_circuit_open('frankfurter'):
+        base_c = fx_match.group(1).upper()
+        quote_c = fx_match.group(2).upper()
+        if base_c != quote_c:
+            try:
+                with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+                    r = client.get('https://api.frankfurter.dev/v1/latest', params={'from': base_c, 'to': quote_c})
+                    if r.status_code == 200:
+                        d = r.json() or {}
+                        rate = (d.get('rates') or {}).get(quote_c)
+                        if rate is not None:
+                            out['fx'] = {
+                                'pair': f'{base_c}/{quote_c}',
+                                'rate': rate,
+                                'date': d.get('date', ''),
+                                'source_url': 'https://www.frankfurter.dev/',
+                            }
+                            record_provider_outcome('frankfurter', True)
+            except Exception as exc:
+                record_provider_outcome('frankfurter', False, str(exc))
+
+    # Check major crypto rates via CoinGecko free public simple/price API
+    coin_map = {
+        'bitcoin': 'bitcoin', 'btc': 'bitcoin',
+        'ethereum': 'ethereum', 'eth': 'ethereum',
+        'solana': 'solana', 'sol': 'solana',
+        'dogecoin': 'dogecoin', 'doge': 'dogecoin',
+        'ripple': 'ripple', 'xrp': 'ripple',
+    }
+    matched_coins = sorted({cid for tok, cid in coin_map.items() if re.search(rf'\b{tok}\b', q)})
+    if matched_coins and not is_circuit_open('coingecko'):
+        try:
+            with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+                r = client.get(
+                    'https://api.coingecko.com/api/v3/simple/price',
+                    params={
+                        'ids': ','.join(matched_coins[:4]),
+                        'vs_currencies': 'usd,inr',
+                        'include_24hr_change': 'true',
+                        'include_last_updated_at': 'true',
+                    },
+                )
+                if r.status_code == 200:
+                    data = r.json() or {}
+                    if data:
+                        out['crypto'] = {
+                            'prices': data,
+                            'source_url': 'https://www.coingecko.com/',
+                        }
+                        record_provider_outcome('coingecko', True)
+                elif r.status_code == 429:
+                    record_provider_outcome('coingecko', False, 'HTTP 429 rate limited')
+        except Exception as exc:
+            record_provider_outcome('coingecko', False, str(exc))
+
+    return out if (out['fx'] or out['crypto']) else None
+
+
+def search_ddgs(queries: list[str], max_results: int = 8, include_news: bool = True) -> list[dict[str, Any]]:
+    if not queries or is_circuit_open('ddgs'):
+        return []
+    from ddgs import DDGS
+
+    results: list[dict[str, Any]] = []
+    per_query = max(3, min(6, max_results))
+    t_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    any_ok = False
+    last_err = ''
+
+    def _run_one(q: str, news: bool):
+        with DDGS() as ddgs:
+            if news:
+                return list(ddgs.news(q, max_results=per_query))
+            return list(ddgs.text(q, max_results=per_query))
+
+    futures = []
+    for idx, q in enumerate(queries[:3]):
+        futures.append((_SHARED_EXECUTOR.submit(_run_one, q, False), 'text', q))
+        if include_news and idx == 0:
+            futures.append((_SHARED_EXECUTOR.submit(_run_one, q, True), 'news', q))
+
+    for fut, kind, q in futures:
+        try:
+            rows = fut.result(timeout=10)
+            any_ok = True
+            for row in rows or []:
+                url = row.get('href') or row.get('url') or ''
+                ok_url, clean_url, _ = validate_public_url(url)
+                if not ok_url:
+                    continue
+                dom = _domain_of(clean_url)
+                cred_label, cred_score = _credibility_score(dom)
+                pub = row.get('date') or ''
+                snippet = row.get('body') or row.get('snippet') or ''
+                results.append({
+                    'title': str(row.get('title') or dom)[:200],
+                    'url': clean_url,
+                    'canonical_url': _canonical_url(clean_url),
+                    'domain': dom,
+                    'snippet': sanitize_untrusted_web_text(snippet, max_chars=500),
+                    'published_at': str(pub)[:64],
+                    'retrieved_at': t_now,
+                    'provider': f'ddgs_{kind}',
+                    'credibility': cred_label,
+                    'credibility_score': cred_score,
+                    'query': q,
+                })
+        except Exception as exc:
+            last_err = str(exc)
+
+    record_provider_outcome('ddgs', any_ok, last_err if not any_ok else '')
+    return results
+
+
+def search_tavily(queries: list[str], max_results: int = 6, timeout_s: float = 10.0) -> list[dict[str, Any]]:
+    cfg = get_search_config()
+    key = os.getenv('TAVILY_API_KEY', '').strip()
+    if not key or cfg['enable_paid_apis'] or not queries or is_circuit_open('tavily'):
+        return []
+    t_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    out = []
+    try:
+        with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+            resp = client.post(
+                'https://api.tavily.com/search',
+                json={
+                    'api_key': key,
+                    'query': queries[0],
+                    'search_depth': 'basic',
+                    'max_results': min(8, max_results),
+                    'include_answer': False,
+                },
+            )
+            if resp.status_code != 200:
+                record_provider_outcome('tavily', False, f'HTTP {resp.status_code}')
+                return []
+            data = resp.json() or {}
+            record_provider_outcome('tavily', True)
+            for row in data.get('results') or []:
+                ok_url, clean_url, _ = validate_public_url(row.get('url', ''))
+                if not ok_url:
+                    continue
+                dom = _domain_of(clean_url)
+                cred_label, cred_score = _credibility_score(dom)
+                out.append({
+                    'title': str(row.get('title') or dom)[:200],
+                    'url': clean_url,
+                    'canonical_url': _canonical_url(clean_url),
+                    'domain': dom,
+                    'snippet': sanitize_untrusted_web_text(row.get('content', ''), max_chars=700),
+                    'published_at': str(row.get('published_date') or '')[:64],
+                    'retrieved_at': t_now,
+                    'provider': 'tavily',
+                    'credibility': cred_label,
+                    'credibility_score': cred_score,
+                    'query': queries[0],
+                })
+    except Exception as exc:
+        record_provider_outcome('tavily', False, str(exc))
+    return out
+
+
+def search_gemini_google_grounding(query: str, timeout_s: float = 12.0) -> dict[str, Any] | None:
+    """
+    Executes Gemini Google Search Grounding (`types.Tool(google_search=types.GoogleSearch())`)
+    within the free-tier limits to obtain Google-verified live URLs, titles, and a factual brief.
+    """
+    cfg = get_search_config()
+    key = os.getenv('GEMINI_API_KEY', '').strip()
+    if not key or not cfg['enable_google_grounding'] or is_circuit_open('google_grounding'):
+        return None
+    try:
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=key)
+        model_id = 'gemini-2.5-flash'
+        prompt = (
+            f"Search the web for accurate, verifiable, up-to-date facts to help answer:\n{query}\n\n"
+            "Return concise factual bullet points with dates and numbers observed from search results. "
+            "If live data is unavailable, say so clearly."
+        )
+        resp = client.models.generate_content(
+            model=model_id,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())],
+                temperature=0.1,
+                max_output_tokens=900,
+            ),
+        )
+        t_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        text_summary = str(getattr(resp, 'text', '') or '').strip()
+        sources: list[dict[str, Any]] = []
+        web_queries: list[str] = []
+
+        cands = getattr(resp, 'candidates', None) or []
+        if cands:
+            gm = getattr(cands[0], 'grounding_metadata', None)
+            if gm:
+                web_queries = list(getattr(gm, 'web_search_queries', None) or [])
+                for chunk in (getattr(gm, 'grounding_chunks', None) or []):
+                    web = getattr(chunk, 'web', None)
+                    if not web:
+                        continue
+                    uri = str(getattr(web, 'uri', '') or '').strip()
+                    title = str(getattr(web, 'title', '') or '').strip()
+                    if not uri:
+                        continue
+                    dom = _domain_of(uri) or title.lower()
+                    cred_label, cred_score = _credibility_score(dom)
+                    sources.append({
+                        'title': (title or dom)[:200],
+                        'url': uri,
+                        'canonical_url': _canonical_url(uri),
+                        'domain': dom,
+                        'snippet': '',
+                        'published_at': '',
+                        'retrieved_at': t_now,
+                        'provider': 'google_grounding',
+                        'credibility': cred_label,
+                        'credibility_score': min(1.0, cred_score + 0.1),
+                        'query': ', '.join(web_queries[:2]) or query,
+                    })
+
+        record_provider_outcome('google_grounding', True)
+        return {
+            'summary': sanitize_untrusted_web_text(text_summary, max_chars=2000),
+            'sources': sources,
+            'web_queries': web_queries,
+            'retrieved_at': t_now,
+        }
+    except Exception as exc:
+        record_provider_outcome('google_grounding', False, str(exc))
+        return None
+
+
+def _extract_html_content(url: str, html_text: str, ctype: str) -> dict[str, str]:
+    title = ''
+    published_at = ''
+    extracted = ''
+
+    if 'json' in ctype or 'text/plain' in ctype:
+        extracted = sanitize_untrusted_web_text(html_text, max_chars=2200)
+        return {'title': _domain_of(url), 'published_at': '', 'extracted_text': extracted}
+
+    # Try Trafilatura first for clean article body + metadata
+    try:
+        bare = trafilatura.bare_extraction(html_text, url=url, include_comments=False, include_tables=True, with_metadata=True)
+        if bare:
+            if isinstance(bare, dict):
+                title = str(bare.get('title') or '')
+                published_at = str(bare.get('date') or '')
+                extracted = str(bare.get('text') or '')
+            else:
+                title = str(getattr(bare, 'title', '') or '')
+                published_at = str(getattr(bare, 'date', '') or '')
+                extracted = str(getattr(bare, 'text', '') or '')
+    except Exception:
+        extracted = ''
+
+    # Fallback / title enrichment via BeautifulSoup
+    if not extracted or not title:
+        try:
+            soup = BeautifulSoup(html_text[:300_000], 'lxml')
+            if not title and soup.title and soup.title.string:
+                title = soup.title.string.strip()
+            if not published_at:
+                meta_pub = soup.find('meta', attrs={'property': 'article:published_time'}) or soup.find('meta', attrs={'name': 'date'})
+                if meta_pub and meta_pub.get('content'):
+                    published_at = str(meta_pub.get('content'))[:64]
+            if not extracted:
+                for tag in soup(['script', 'style', 'noscript', 'nav', 'footer', 'aside']):
+                    tag.decompose()
+                blocks = [p.get_text(' ', strip=True) for p in soup.find_all(['h1', 'h2', 'h3', 'p', 'li', 'td', 'th'])]
+                extracted = '\n'.join(b for b in blocks if len(b) > 20)
+        except Exception:
+            pass
+
+    return {
+        'title': ' '.join(title.split())[:200],
+        'published_at': published_at[:64],
+        'extracted_text': sanitize_untrusted_web_text(extracted, max_chars=2200),
+    }
+
+
+async def _fetch_many_pages_async(urls: list[str], timeout_s: float) -> dict[str, dict[str, str]]:
+    async def _one(u: str):
+        try:
+            final_url, status, ctype, body = await safe_async_fetch(u, timeout_seconds=min(8.5, timeout_s))
+            if status >= 400 or not body:
+                return u, {}
+            parsed = _extract_html_content(final_url, body, ctype)
+            parsed['final_url'] = final_url
+            return u, parsed
+        except Exception:
+            return u, {}
+
+    tasks = [_one(u) for u in urls]
+    pairs = await asyncio.gather(*tasks, return_exceptions=False)
+    return {u: info for u, info in pairs if info and (info.get('extracted_text') or info.get('title'))}
+
+
+def fetch_and_extract_pages(urls: list[str], timeout_s: float = 10.0) -> dict[str, dict[str, str]]:
+    clean_urls = []
+    seen = set()
+    for u in urls:
+        ok, norm_u, _ = validate_public_url(u)
+        if ok and norm_u not in seen:
+            seen.add(norm_u)
+            clean_urls.append(norm_u)
+    if not clean_urls:
+        return {}
+
+    def _runner():
+        return asyncio.run(_fetch_many_pages_async(clean_urls[:5], timeout_s))
+
+    try:
+        return _SHARED_EXECUTOR.submit(_runner).result(timeout=min(14.0, timeout_s + 2.0))
+    except Exception:
+        return {}
+
+
+def rank_and_deduplicate_sources(sources: list[dict[str, Any]], query: str, max_results: int = 8) -> list[dict[str, Any]]:
+    terms = [t for t in re.findall(r'[a-z0-9\u0900-\u0d7f]+', (query or '').lower()) if len(t) >= 3]
+    by_canon: dict[str, dict[str, Any]] = {}
+
+    for src in sources:
+        canon = src.get('canonical_url') or _canonical_url(src.get('url', ''))
+        if not canon:
+            continue
+        blob = f"{src.get('title', '')} {src.get('snippet', '')} {src.get('extracted_text', '')}".lower()
+        overlap = sum(1 for t in terms if t in blob) / max(1, len(terms)) if terms else 0.3
+        freshness_bonus = 0.15 if src.get('published_at') else 0.0
+        content_bonus = 0.25 if src.get('extracted_text') else 0.0
+        provider_bonus = 0.12 if src.get('provider') == 'google_grounding' else (0.10 if src.get('provider') == 'url_direct' else 0.0)
+        score = (src.get('credibility_score', 0.55) * 0.45) + (overlap * 0.40) + freshness_bonus + content_bonus + provider_bonus
+        enriched = {**src, 'canonical_url': canon, 'relevance_score': round(score, 3)}
+
+        existing = by_canon.get(canon)
+        if not existing:
+            by_canon[canon] = enriched
+        else:
+            # Merge richer text/metadata when duplicate URL appears across providers
+            if len(enriched.get('extracted_text', '')) > len(existing.get('extracted_text', '')):
+                existing['extracted_text'] = enriched['extracted_text']
+            if len(enriched.get('snippet', '')) > len(existing.get('snippet', '')):
+                existing['snippet'] = enriched['snippet']
+            if enriched.get('published_at') and not existing.get('published_at'):
+                existing['published_at'] = enriched['published_at']
+            if enriched.get('relevance_score', 0) > existing.get('relevance_score', 0):
+                existing['relevance_score'] = enriched['relevance_score']
+            existing['multi_provider_confirmed'] = True
+
+    ranked = sorted(by_canon.values(), key=lambda x: x.get('relevance_score', 0), reverse=True)
+    # Assign 1-based citation indexes & content deduplication via snippet prefix fingerprint
+    final: list[dict[str, Any]] = []
+    seen_fingerprints = set()
+    for item in ranked:
+        fp_src = (item.get('extracted_text') or item.get('snippet') or item.get('title') or '')[:140].lower()
+        fp = hashlib.sha256(fp_src.encode('utf-8', errors='ignore')).hexdigest()[:16] if len(fp_src) > 40 else item['canonical_url']
+        if fp in seen_fingerprints:
+            continue
+        seen_fingerprints.add(fp)
+        item['index'] = len(final) + 1
+        final.append(item)
+        if len(final) >= max_results:
+            break
+    return final
+
+
+def deduplicated_cached_search(cache_key: str, ttl_seconds: int, fn):
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return {**cached, 'cache_hit': True}
+
+    leader = False
+    with _INFLIGHT_LOCK:
+        evt = _INFLIGHT_EVENTS.get(cache_key)
+        if evt is None:
+            evt = threading.Event()
+            _INFLIGHT_EVENTS[cache_key] = evt
+            leader = True
+
+    if not leader:
+        evt.wait(timeout=18.0)
+        with _INFLIGHT_LOCK:
+            res = _INFLIGHT_RESULTS.get(cache_key)
+        if res is not None:
+            return {**res, 'cache_hit': True}
+        return fn()
+
+    try:
+        res = fn()
+        _cache_set(cache_key, res, ttl_seconds)
+        with _INFLIGHT_LOCK:
+            _INFLIGHT_RESULTS[cache_key] = res
+        return {**res, 'cache_hit': False}
+    finally:
+        with _INFLIGHT_LOCK:
+            _INFLIGHT_EVENTS.pop(cache_key, None)
+            # Clean up old shared inflight result gently after waking waiters
+            if len(_INFLIGHT_RESULTS) > 32:
+                _INFLIGHT_RESULTS.clear()
+        evt.set()

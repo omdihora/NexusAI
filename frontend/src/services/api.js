@@ -273,6 +273,7 @@ export async function streamConversationMessage(conversationId, payload, handler
       if (!dataLine) continue;
       try {
         const evt = JSON.parse(dataLine.slice(6));
+        if (evt.type === 'status' && handlers.onStatus) handlers.onStatus(evt);
         if (evt.type === 'meta' && handlers.onMeta) handlers.onMeta(evt);
         if (evt.type === 'delta' && handlers.onDelta) handlers.onDelta(evt.delta);
         if (evt.type === 'done' && handlers.onDone) handlers.onDone(evt);
