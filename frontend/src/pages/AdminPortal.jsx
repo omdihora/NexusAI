@@ -228,6 +228,11 @@ export default function AdminPortal() {
 
   const handleToggleSetting = async (field) => {
     if (!settingsData) return;
+    if (field === 'maintenance_mode' && !settingsData.maintenance_mode) {
+      if (!window.confirm('Enable Maintenance Mode? This will block all non-admin users with HTTP 503 until turned off.')) {
+        return;
+      }
+    }
     setError('');
     setNotice('');
     try {
@@ -1127,21 +1132,27 @@ export default function AdminPortal() {
                     ['feature_registration', 'New Registrations'],
                     ['require_admin_2fa', 'Recommend/Enforce 2FA Policy'],
                     ['maintenance_mode', 'Maintenance Mode'],
-                  ].map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => handleToggleSetting(key)}
-                      className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between transition ${
-                        settingsData[key]
-                          ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
-                          : 'nexus-surface border-[var(--border-color)] nexus-muted'
-                      }`}
-                    >
-                      <span>{label}</span>
-                      <span className="font-semibold">{settingsData[key] ? 'ON' : 'OFF'}</span>
-                    </button>
-                  ))}
+                  ].map(([key, label]) => {
+                    const active = Boolean(settingsData[key]);
+                    const isDanger = key === 'maintenance_mode';
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => handleToggleSetting(key)}
+                        className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between transition ${
+                          active
+                            ? (isDanger
+                                ? 'bg-rose-500/15 border-rose-500/45 text-rose-200'
+                                : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200')
+                            : 'nexus-surface border-[var(--border-color)] nexus-muted'
+                        }`}
+                      >
+                        <span>{isDanger ? `${label} (Blocks Users)` : label}</span>
+                        <span className="font-semibold">{active ? 'ON' : 'OFF'}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
