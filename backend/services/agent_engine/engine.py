@@ -5,7 +5,7 @@ from services.ai_providers.providers import reply
 from services.model_router.router import select_candidate_models
 from services.multilingual import resolve_language_context, build_multilingual_instruction
 from services.rag_engine.rag import retrieve_chunks, build_rag_prompt
-from services.web_search import UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS, run_web_search_sync
+from services.web_search import UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS, clean_llm_output_markup, run_web_search_sync
 
 PREDEFINED_AGENTS = [
     {
@@ -365,7 +365,7 @@ def _complete_agent_execution(
             },
         )
         execution.status = 'completed'
-        execution.final_response = result['content']
+        execution.final_response = clean_llm_output_markup(result['content'])
         execution.duration_ms = int((time.monotonic() - t0) * 1000)
         execution.save(update_fields=['status', 'final_response', 'duration_ms', 'updated_at'])
     except Exception as exc:

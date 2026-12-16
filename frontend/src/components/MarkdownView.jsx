@@ -149,8 +149,37 @@ function extractText(node) {
   return '';
 }
 
+function sanitizeMarkdownText(raw) {
+  const input = String(raw || '');
+  if (!input) return '';
+  // Preserve fenced code blocks untouched; clean only prose segments
+  const parts = input.split(/(```[\s\S]*?```)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      let s = part;
+      // Strip leaked internal search / grounding XML tags
+      s = s.replace(/<search>[\s\S]*?<\/search>/gi, '');
+      s = s.replace(/<(?:untrusted_web_source|untrusted_web_info|live_verified_data|tool_code|tool_output)[^>]*>[\s\S]*?<\/(?:untrusted_web_source|untrusted_web_info|live_verified_data|tool_code|tool_output)>/gi, '');
+      s = s.replace(/<\/?(?:untrusted_web_source|untrusted_web_info|live_verified_data|search)[^>]*>/gi, '');
+      // Convert accidental HTML markup into clean Markdown
+      s = s.replace(/<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)');
+      s = s.replace(/<(?:strong|b)>([\s\S]*?)<\/(?:strong|b)>/gi, '**$1**');
+      s = s.replace(/<(?:em|i)>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*');
+      s = s.replace(/<li[^>]*>/gi, '\n- ');
+      s = s.replace(/<\/li>/gi, '');
+      s = s.replace(/<\/?(?:ul|ol)[^>]*>/gi, '\n');
+      s = s.replace(/<br\s*\/?>/gi, '\n');
+      s = s.replace(/<p[^>]*>/gi, '\n\n');
+      s = s.replace(/<\/p>/gi, '');
+      return s.replace(/\n{3,}/g, '\n\n').trimStart();
+    })
+    .join('');
+}
+
 export default function MarkdownView({ content, dir: explicitDir = '', lang = '' }) {
-  const resolvedDir = explicitDir || detectTextDirection(content, lang);
+  const cleanedContent = sanitizeMarkdownText(content);
+  const resolvedDir = explicitDir || detectTextDirection(cleanedContent, lang);
   return (
     <div
       dir={resolvedDir}
@@ -161,6 +190,19 @@ export default function MarkdownView({ content, dir: explicitDir = '', lang = ''
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex, rehypeHighlight]}
         components={{
+          a({ href, children, ...props }) {
+            return (
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-cyan-400 underline underline-offset-2 hover:text-cyan-300"
+                {...props}
+              >
+                {children}
+              </a>
+            );
+          },
           pre({ children }) {
             const codeChild = React.Children.toArray(children)[0];
             const cls = codeChild?.props?.className || '';
@@ -203,7 +245,7 @@ export default function MarkdownView({ content, dir: explicitDir = '', lang = ''
           },
         }}
       >
-        {content || ''}
+        {cleanedContent}
       </Markdown>
     </div>
   );

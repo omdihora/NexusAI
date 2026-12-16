@@ -9,7 +9,7 @@ from services.ai_providers.providers import reply
 from services.model_router.router import select_candidate_models
 from services.multilingual import build_multilingual_instruction, resolve_language_context
 from services.rag_engine.rag import retrieve_chunks
-from services.web_search import UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS, run_web_search_sync
+from services.web_search import UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS, clean_llm_output_markup, run_web_search_sync
 
 PROMPT_CATEGORIES = [
     'Programming',
@@ -385,7 +385,7 @@ def research_run(r):
         if res is None:
             raise last_err or ValueError('All configured free AI providers failed.')
         return Response({
-            'report': res['content'],
+            'report': clean_llm_output_markup(res['content']),
             'provider': res['provider'],
             'model': res['model'],
             'duration_ms': res['duration_ms'],

@@ -85,6 +85,7 @@ from services.face_engine.face import (
 from services.model_router.router import resolve_companion_text_model, select_best_model, select_candidate_models
 from services.web_search import (
     UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS,
+    clean_llm_output_markup,
     get_search_config,
     run_web_search_sync,
     stream_web_search_pipeline,
@@ -1613,10 +1614,13 @@ def _repair_mojibake(text: str) -> str:
 
 
 def _serialize_msg(m: Message) -> dict:
+    txt = _repair_mojibake(m.content)
+    if m.role == 'assistant':
+        txt = clean_llm_output_markup(txt)
     return {
         'id': m.id,
         'role': m.role,
-        'content': _repair_mojibake(m.content),
+        'content': txt,
         'model': m.model,
         'feedback': m.feedback,
         'duration_ms': m.duration_ms,
@@ -1979,7 +1983,7 @@ def chat(r, pk):
         asst_msg = Message.objects.create(
             conversation=c,
             role='assistant',
-            content=res['content'],
+            content=clean_llm_output_markup(res['content']),
             model=f"{res['provider']} · {res['model']}",
             duration_ms=res['duration_ms'],
             token_count=res['token_count'],
@@ -2173,7 +2177,7 @@ def chat_stream(r, pk):
                             break
                         continue
 
-            final_text = ''.join(full_chunks)
+            final_text = clean_llm_output_markup(''.join(full_chunks))
             if not final_text.strip():
                 raise last_exc or ValueError('AI provider returned an empty response. Please retry.')
             display_user_text = text or f'Analyze {len(attachment_ids)} attached file(s).'
@@ -2292,7 +2296,7 @@ def message_action(r, pk, msg_id):
     a_msg = Message.objects.create(
         conversation=c,
         role='assistant',
-        content=res['content'],
+        content=clean_llm_output_markup(res['content']),
         model=f"{res['provider']} · {res['model']}",
         duration_ms=res['duration_ms'],
         token_count=res['token_count'],

@@ -85,20 +85,27 @@ def _build_optimized_queries(
 ) -> list[str]:
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     year = now_utc.year
-    month_year = now_utc.strftime('%B %Y')
+    day_month_year = now_utc.strftime('%d %b %Y')
 
-    # Remove explicit raw URLs and conversational prefixes from search keywords
-    clean = URL_RE.sub('', str(raw_query or ''))
-    clean = re.sub(
-        r'^(?:please\s+|can you\s+|could you\s+|tell me\s+|what is\s+|who is\s+|search\s+(?:the\s+web\s+)?(?:for\s+)?|find\s+(?:out\s+)?|check\s+)',
-        '',
-        clean.strip(),
-        flags=re.I,
+    # Remove explicit raw URLs and conversational filler prefixes iteratively
+    clean = URL_RE.sub('', str(raw_query or '')).strip()
+    filler_prefix = re.compile(
+        r'^(?:hey\b|hi\b|hello\b|bro\b|please\b|can\s+you(?:\s+please)?\b|could\s+you(?:\s+please)?\b|would\s+you\b|'
+        r'i\s+want(?:\s+to\s+(?:know|see|find|check|get))?\b|i\s+need(?:\s+to\s+(?:know|check|find))?\b|'
+        r'tell\s+me(?:\s+about)?\b|give\s+me(?:\s+the)?\b|show\s+me(?:\s+the)?\b|find(?:\s+out)?\b|'
+        r'what(?:\'s|\s+is|\s+are)(?:\s+the)?\b|who(?:\'s|\s+is|\s+are)(?:\s+the)?\b|'
+        r'search(?:\s+the\s+web)?(?:\s+for)?\b|check(?:\s+the)?\b|look\s+up\b)\s*[,:-]*\s*',
+        re.I,
     )
-    clean = scrub_sensitive_from_query(clean)
+    for _ in range(4):
+        updated = filler_prefix.sub('', clean).strip()
+        if updated == clean:
+            break
+        clean = updated
+    clean = scrub_sensitive_from_query(clean.rstrip('? '))
 
     # Resolve vague follow-up pronouns using previous user topic
-    if history and (len(clean.split()) <= 6 or FOLLOWUP_HINT_RE.search(clean)):
+    if history and (len(clean.split()) <= 5 or FOLLOWUP_HINT_RE.search(clean)):
         prior = _extract_prior_context_topic(history)
         if prior and prior.lower() not in clean.lower():
             clean = scrub_sensitive_from_query(f'{prior} {clean}')
@@ -109,11 +116,13 @@ def _build_optimized_queries(
 
     queries = []
     if clean:
-        if intent in ('news_politics', 'sports', 'career_edu', 'tech_software', 'shopping_travel') and str(year) not in clean:
-            queries.append(f'{clean} {month_year}')
+        if intent in ('sports', 'news_politics') and str(year) not in clean:
+            queries.append(f'{clean} {day_month_year}')
+        elif intent in ('career_edu', 'tech_software', 'shopping_travel') and str(year) not in clean:
+            queries.append(f'{clean} {year}')
         queries.append(clean)
-        if intent == 'sports' and 'score' not in clean.lower():
-            queries.append(f'{clean} live score result {year}')
+        if intent == 'sports' and 'live score' not in clean.lower():
+            queries.append(f'{clean} live score {year}')
         elif intent == 'finance_crypto' and 'price' not in clean.lower() and 'rate' not in clean.lower():
             queries.append(f'{clean} live price market')
         elif intent == 'news_politics' and 'news' not in clean.lower():

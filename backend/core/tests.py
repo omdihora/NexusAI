@@ -1588,6 +1588,20 @@ class UniversalWebSearchAndGroundingTests(TestCase):
         self.assertNotIn('user@example.com', scrubbed)
         self.assertIn('Delhi', scrubbed)
 
+        # Leaked XML/HTML cleanup while keeping fenced code blocks intact
+        from services.web_search.security import clean_llm_output_markup
+        leaked = (
+            '<search>india vs sri lanka</search><untrusted_web_source id="[1]">raw</untrusted_web_source>'
+            '<p>India scored 357/5.</p><ul><li><a href="https://cricinfo.com">Cricinfo</a> [1]</li></ul>'
+            '\n```html\n<p>keep inside code block</p>\n```'
+        )
+        cleaned_out = clean_llm_output_markup(leaked)
+        self.assertNotIn('<search>', cleaned_out)
+        self.assertNotIn('<untrusted_web_source', cleaned_out)
+        self.assertNotIn('<p>India', cleaned_out)
+        self.assertIn('[Cricinfo](https://cricinfo.com)', cleaned_out)
+        self.assertIn('<p>keep inside code block</p>', cleaned_out)
+
     def test_semantic_intent_classifier_and_context_followup(self):
         from services.web_search.classifier import classify_search_need
 
@@ -1608,6 +1622,19 @@ class UniversalWebSearchAndGroundingTests(TestCase):
         followup = classify_search_need('what about their next match?', search_mode='auto', history=hist)
         self.assertTrue(followup['should_search'])
         self.assertIn('India vs Australia', followup['queries'][0])
+
+        # Conversational opener "i want" is stripped cleanly & dictionary noise filtered out
+        from services.web_search.providers import rank_and_deduplicate_sources
+        cricket_cls = classify_search_need('i want india vs sri lanka match score', search_mode='auto')
+        self.assertEqual(cricket_cls['intent'], 'sports')
+        self.assertFalse(cricket_cls['queries'][0].lower().startswith('i want'))
+        ranked = rank_and_deduplicate_sources([
+            {'title': 'Want - Wikipedia', 'url': 'https://en.wikipedia.org/wiki/Want', 'domain': 'en.wikipedia.org', 'snippet': 'Desire or wish.', 'provider': 'ddgs_text', 'credibility': 'medium', 'credibility_score': 0.78},
+            {'title': 'Want - definition by The Free Dictionary', 'url': 'https://www.thefreedictionary.com/want', 'domain': 'thefreedictionary.com', 'snippet': 'Dictionary entry.', 'provider': 'ddgs_text', 'credibility': 'standard', 'credibility_score': 0.55},
+            {'title': 'IND vs SL 2nd ODI Live Score', 'url': 'https://www.cricbuzz.com/live-cricket-scores/123', 'domain': 'cricbuzz.com', 'snippet': 'India vs Sri Lanka live match scorecard.', 'provider': 'ddgs_news', 'credibility': 'high', 'credibility_score': 1.0},
+        ], query='india vs sri lanka match score')
+        self.assertEqual(len(ranked), 1)
+        self.assertEqual(ranked[0]['domain'], 'cricbuzz.com')
 
     def test_universal_streaming_adapters_all_models_agents_research_and_admin_monitor(self):
         import json as _json
@@ -1724,7 +1751,8 @@ class UniversalWebSearchAndGroundingTests(TestCase):
 
         self.assertGreaterEqual(len(seen_prompts), 3)
         for _, _, prompt_content in seen_prompts:
-            self.assertIn('<untrusted_web_source', prompt_content)
+            self.assertIn('=== LIVE VERIFIED CONTEXT', prompt_content)
+            self.assertIn('[Source 1]', prompt_content)
             self.assertIn('Frankfurter Verified FX Rate', prompt_content)
 
         # Verify persisted citations & rich cards on last assistant message

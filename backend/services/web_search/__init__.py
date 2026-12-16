@@ -6,11 +6,12 @@ from .orchestrator import (
     stream_web_search_pipeline,
 )
 from .providers import get_cache_stats
-from .security import validate_public_url
+from .security import clean_llm_output_markup, validate_public_url
 
 __all__ = [
     'UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS',
     'classify_search_need',
+    'clean_llm_output_markup',
     'extract_urls_from_text',
     'get_cache_stats',
     'get_circuit_snapshots',

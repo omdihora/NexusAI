@@ -19,17 +19,27 @@ from .security import safe_async_fetch, sanitize_untrusted_web_text, validate_pu
 
 HIGH_CREDIBILITY_DOMAINS = (
     '.gov', '.edu', '.ac.uk', '.ac.in', 'who.int', 'un.org', 'reuters.com', 'apnews.com',
-    'bbc.com', 'bbc.co.uk', 'espncricinfo.com', 'cricbuzz.com', 'icc-cricket.com', 'fifa.com',
-    'nba.com', 'formula1.com', 'arxiv.org', 'nature.com', 'sciencedirect.com', 'pubmed.ncbi.nlm.nih.gov',
+    'bbc.com', 'bbc.co.uk', 'espncricinfo.com', 'cricinfo.com', 'cricbuzz.com', 'bcci.tv', 'espn.com',
+    'icc-cricket.com', 'fifa.com', 'nba.com', 'formula1.com', 'thesportstak.com',
+    'arxiv.org', 'nature.com', 'sciencedirect.com', 'pubmed.ncbi.nlm.nih.gov',
     'python.org', 'docs.djangoproject.com', 'react.dev', 'developer.mozilla.org', 'github.com',
     'pypi.org', 'npmjs.com', 'sec.gov', 'nseindia.com', 'bseindia.com', 'rbi.org.in',
-    'imf.org', 'worldbank.org', 'open-meteo.com', 'frankfurter.app', 'coingecko.com',
+    'imf.org', 'worldbank.org', 'open-meteo.com', 'frankfurter.app', 'frankfurter.dev', 'coingecko.com',
 )
 MEDIUM_CREDIBILITY_DOMAINS = (
     'wikipedia.org', 'forbes.com', 'bloomberg.com', 'cnbc.com', 'thehindu.com', 'indianexpress.com',
-    'ndtv.com', 'hindustantimes.com', 'timesofindia.indiatimes.com', 'techcrunch.com', 'theverge.com',
-    'arstechnica.com', 'stackoverflow.com', 'gsmarena.com',
+    'ndtv.com', 'hindustantimes.com', 'timesofindia.indiatimes.com', 'outlookindia.com', 'indiatoday.in',
+    'techcrunch.com', 'theverge.com', 'arstechnica.com', 'stackoverflow.com', 'gsmarena.com',
 )
+DICTIONARY_DOMAINS = (
+    'thefreedictionary.com', 'dictionary.com', 'merriam-webster.com', 'vocabulary.com',
+    'urbandictionary.com', 'wiktionary.org', 'collinsdictionary.com', 'oxfordlearnersdictionaries.com',
+)
+STOPWORDS = {
+    'want', 'need', 'give', 'show', 'tell', 'find', 'what', 'who', 'when', 'where', 'which', 'why', 'how',
+    'the', 'and', 'for', 'with', 'from', 'this', 'that', 'are', 'was', 'were', 'has', 'have', 'had',
+    'today', 'now', 'right', 'current', 'currently', 'latest', 'live', 'about', 'into', 'please', 'can', 'you',
+}
 
 _MEM_CACHE_LOCK = threading.Lock()
 _MEM_CACHE: dict[str, tuple[float, Any]] = {}
@@ -528,19 +538,32 @@ def fetch_and_extract_pages(urls: list[str], timeout_s: float = 10.0) -> dict[st
 
 
 def rank_and_deduplicate_sources(sources: list[dict[str, Any]], query: str, max_results: int = 8) -> list[dict[str, Any]]:
-    terms = [t for t in re.findall(r'[a-z0-9\u0900-\u0d7f]+', (query or '').lower()) if len(t) >= 3]
+    raw_terms = [t for t in re.findall(r'[a-z0-9\u0900-\u0d7f]+', (query or '').lower()) if len(t) >= 2]
+    terms = [t for t in raw_terms if t not in STOPWORDS] or raw_terms
+    wants_definition = bool(re.search(r'\b(define|definition|meaning\s+of|synonyms?|antonyms?)\b', query or '', re.I))
     by_canon: dict[str, dict[str, Any]] = {}
 
     for src in sources:
         canon = src.get('canonical_url') or _canonical_url(src.get('url', ''))
         if not canon:
             continue
+        dom = (src.get('domain') or _domain_of(canon)).lower()
+        is_dict = any(dom == d or dom.endswith('.' + d) for d in DICTIONARY_DOMAINS)
+        if is_dict and not wants_definition:
+            continue
+
         blob = f"{src.get('title', '')} {src.get('snippet', '')} {src.get('extracted_text', '')}".lower()
-        overlap = sum(1 for t in terms if t in blob) / max(1, len(terms)) if terms else 0.3
-        freshness_bonus = 0.15 if src.get('published_at') else 0.0
-        content_bonus = 0.25 if src.get('extracted_text') else 0.0
+        matched_count = sum(1 for t in terms if t in blob)
+        # Drop completely off-topic hits (like generic dictionary/disambiguation articles) when domain entity terms don't appear
+        if len(terms) >= 2 and matched_count == 0 and src.get('provider') not in ('url_direct', 'open_meteo', 'frankfurter', 'coingecko', 'google_grounding'):
+            continue
+
+        overlap = matched_count / max(1, len(terms)) if terms else 0.3
+        freshness_bonus = 0.18 if src.get('published_at') else 0.0
+        content_bonus = 0.22 if src.get('extracted_text') else 0.0
         provider_bonus = 0.12 if src.get('provider') == 'google_grounding' else (0.10 if src.get('provider') == 'url_direct' else 0.0)
-        score = (src.get('credibility_score', 0.55) * 0.45) + (overlap * 0.40) + freshness_bonus + content_bonus + provider_bonus
+        dict_penalty = -0.6 if (is_dict and not wants_definition) else 0.0
+        score = (src.get('credibility_score', 0.55) * 0.35) + (overlap * 0.50) + freshness_bonus + content_bonus + provider_bonus + dict_penalty
         enriched = {**src, 'canonical_url': canon, 'relevance_score': round(score, 3)}
 
         existing = by_canon.get(canon)

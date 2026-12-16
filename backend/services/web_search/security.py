@@ -124,6 +124,44 @@ def sanitize_untrusted_web_text(text: str, max_chars: int = 2400) -> str:
     return joined
 
 
+_LEAKED_BLOCK_RE = re.compile(
+    r'<(?:search|untrusted_web_source|untrusted_web_info|live_verified_data|tool_code|tool_output)[^>]*>[\s\S]*?</(?:search|untrusted_web_source|untrusted_web_info|live_verified_data|tool_code|tool_output)>',
+    re.I,
+)
+_LEAKED_TAG_RE = re.compile(r'</?(?:search|untrusted_web_source|untrusted_web_info|live_verified_data)[^>]*>', re.I)
+_HTML_LINK_RE = re.compile(r'<a\s+[^>]*href=["\']([^"\']+)["\'][^>]*>([\s\S]*?)</a>', re.I)
+
+
+def clean_llm_output_markup(text: str) -> str:
+    """
+    Removes accidental leaked search/grounding XML wrappers and converts accidental prose HTML
+    tags (<p>, <ul>, <li>, <a>, <strong>) into clean Markdown while preserving fenced code blocks.
+    """
+    raw = str(text or '')
+    if not raw:
+        return ''
+    parts = re.split(r'(```[\s\S]*?```)', raw)
+    cleaned_parts = []
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            cleaned_parts.append(part)
+            continue
+        s = _LEAKED_BLOCK_RE.sub('', part)
+        s = _LEAKED_TAG_RE.sub('', s)
+        s = _HTML_LINK_RE.sub(r'[\2](\1)', s)
+        s = re.sub(r'</?(?:strong|b)>', '**', s, flags=re.I)
+        s = re.sub(r'</?(?:em|i)>', '*', s, flags=re.I)
+        s = re.sub(r'<li[^>]*>', '\n- ', s, flags=re.I)
+        s = re.sub(r'</li>', '', s, flags=re.I)
+        s = re.sub(r'</?(?:ul|ol)[^>]*>', '\n', s, flags=re.I)
+        s = re.sub(r'<br\s*/?>', '\n', s, flags=re.I)
+        s = re.sub(r'<p[^>]*>', '\n\n', s, flags=re.I)
+        s = re.sub(r'</p>', '', s, flags=re.I)
+        s = re.sub(r'\n{3,}', '\n\n', s)
+        cleaned_parts.append(s)
+    return ''.join(cleaned_parts).strip()
+
+
 async def safe_async_fetch(url: str, timeout_seconds: float = 10.0) -> tuple[str, int, str, str]:
     """
     Fetches a public webpage using httpx.AsyncClient with manual hop-by-hop redirect SSRF validation
