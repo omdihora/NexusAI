@@ -6,6 +6,7 @@ import logging
 import os
 import time
 from datetime import timedelta
+import requests
 import resend
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives, get_connection
@@ -304,6 +305,67 @@ def send_nexus_email(
         msg = str(exc)
         low = msg.lower()
         if 'testing emails' in low or 'verify a domain' in low or 'own email address' in low:
+            # 1. Free HTTPS fallback via Brevo HTTP API (port 443 works on Render Free Tier; allows single verified Gmail sender)
+            brevo_key = os.getenv('BREVO_API_KEY', '').strip()
+            brevo_sender = (os.getenv('BREVO_SENDER_EMAIL', '') or os.getenv('EMAIL_HOST_USER', '')).strip()
+            if brevo_key and brevo_sender:
+                try:
+                    b_resp = requests.post(
+                        'https://api.brevo.com/v3/smtp/email',
+                        headers={'api-key': brevo_key, 'Content-Type': 'application/json', 'Accept': 'application/json'},
+                        json={
+                            'sender': {'name': from_name, 'email': brevo_sender},
+                            'to': [{'email': to_email}],
+                            'subject': subject,
+                            'htmlContent': html_body,
+                            'textContent': text_body,
+                        },
+                        timeout=15,
+                    )
+                    if b_resp.status_code < 400:
+                        b_id = ''
+                        try:
+                            b_id = str(b_resp.json().get('messageId', '') or '')
+                        except Exception:
+                            pass
+                        return {
+                            'delivered': True,
+                            'provider': 'brevo_fallback',
+                            'mode': 'production',
+                            'resend_email_id': b_id,
+                            'from_email': brevo_sender,
+                            'credits_used': 0,
+                        }
+                except Exception:
+                    pass
+
+            # 2. Free HTTPS Email Webhook fallback (port 443; e.g., Google Apps Script Gmail relay)
+            webhook_url = os.getenv('EMAIL_WEBHOOK_URL', '').strip()
+            if webhook_url:
+                try:
+                    w_headers = {'Content-Type': 'application/json'}
+                    w_tok = os.getenv('EMAIL_WEBHOOK_TOKEN', '').strip()
+                    if w_tok:
+                        w_headers['Authorization'] = f'Bearer {w_tok}'
+                    w_resp = requests.post(
+                        webhook_url,
+                        headers=w_headers,
+                        json={'to': to_email, 'subject': subject, 'html': html_body, 'text': text_body, 'from_name': from_name},
+                        timeout=15,
+                    )
+                    if w_resp.status_code < 400:
+                        return {
+                            'delivered': True,
+                            'provider': 'webhook_fallback',
+                            'mode': 'production',
+                            'resend_email_id': '',
+                            'from_email': os.getenv('EMAIL_HOST_USER', '') or 'webhook',
+                            'credits_used': 0,
+                        }
+                except Exception:
+                    pass
+
+            # 3. Traditional SMTP fallback (works locally or on paid Render plans; Render Free Tier blocks ports 25/465/587)
             smtp_user = (os.getenv('EMAIL_HOST_USER', '') or getattr(settings, 'EMAIL_HOST_USER', '')).strip()
             smtp_pass = (os.getenv('EMAIL_HOST_PASSWORD', '') or getattr(settings, 'EMAIL_HOST_PASSWORD', '')).strip()
             smtp_host = (os.getenv('EMAIL_HOST', '') or getattr(settings, 'EMAIL_HOST', 'smtp.gmail.com')).strip()
@@ -338,15 +400,21 @@ def send_nexus_email(
                         'credits_used': 0,
                     }
                 except Exception as smtp_exc:
+                    err_txt = str(smtp_exc)
+                    if '101' in err_txt or 'unreachable' in err_txt.lower():
+                        raise EmailDeliveryError(
+                            'Resend testing mode (onboarding@resend.dev) can only email your own Resend account address, '
+                            'and Render Free Tier blocks outbound SMTP ports (465/587). Either register using your own Resend '
+                            'account email, verify a custom domain in Resend, OR set free BREVO_API_KEY / EMAIL_WEBHOOK_URL '
+                            '(HTTPS port 443) in Render environment variables.'
+                        ) from smtp_exc
                     raise EmailDeliveryError(
                         'Resend testing mode (onboarding@resend.dev) only emails your own Resend address, and Gmail SMTP '
-                        f'fallback failed ({str(smtp_exc)[:120]}). Verify a custom domain in Resend OR set a valid 16-character '
-                        'Gmail App Password in EMAIL_HOST_USER / EMAIL_HOST_PASSWORD.'
+                        f'fallback failed ({err_txt[:120]}).'
                     ) from smtp_exc
             raise EmailDeliveryError(
                 'Resend restricted testing mode (onboarding@resend.dev) can only email your own verified Resend account address. '
-                'To email any user for free, either verify a custom domain in Resend or add EMAIL_HOST_USER + EMAIL_HOST_PASSWORD '
-                '(16-char Gmail App Password) in Render environment variables.'
+                'Register using your Resend account email, verify a custom domain in Resend, or add BREVO_API_KEY (HTTPS port 443) on Render.'
             ) from exc
         if 'quota' in low or 'limit' in low or 'rate' in low or 'exceeded' in low:
             raise EmailQuotaExceededError(f'Resend free-tier rate/quota limit reached: {msg[:180]}') from exc

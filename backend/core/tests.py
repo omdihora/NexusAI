@@ -256,6 +256,42 @@ class NexusPlatformTests(TestCase):
         self.assertEqual(smtp_res.json()['provider'], 'smtp_fallback')
         self.assertEqual(smtp_res.json()['delivery_mode'], 'production')
 
+        # 7. Brevo HTTP API fallback (HTTPS port 443) works when configured on Render Free Tier
+        c_brv = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost', REMOTE_ADDR='10.0.0.92')
+        brv_csrf = c_brv.get('/api/v1/auth/bootstrap/').json()['csrf']
+        with patch.dict(
+            os.environ,
+            {
+                'RESEND_API_KEY': 're_secret_test_12345',
+                'RESEND_FROM_EMAIL': 'onboarding@resend.dev',
+                'BREVO_API_KEY': 'xkeysib-test-key',
+                'BREVO_SENDER_EMAIL': 'owner@gmail.com',
+                'RESEND_FREE_DAILY_LIMIT': '100',
+            },
+        ):
+            with patch(
+                'services.email_service.resend.Emails.send',
+                side_effect=Exception('You can only send testing emails to your own email address'),
+            ):
+                with patch('services.email_service.requests.post') as mock_post:
+                    mock_post.return_value.status_code = 201
+                    mock_post.return_value.json.return_value = {'messageId': '<brevo-1>'}
+                    brv_res = c_brv.post(
+                        '/api/v1/auth/register/',
+                        {
+                            'name': 'Brevo HTTPS User',
+                            'email': 'brevo@example.com',
+                            'password': 'StrongPassword123!',
+                            'confirm_password': 'StrongPassword123!',
+                            'accept_terms': True,
+                        },
+                        format='json',
+                        HTTP_X_CSRFTOKEN=brv_csrf,
+                    )
+        self.assertEqual(brv_res.status_code, 201)
+        self.assertEqual(brv_res.json()['provider'], 'brevo_fallback')
+        self.assertEqual(brv_res.json()['delivery_mode'], 'production')
+
         # Google OAuth Registration + Login
         gc = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
         g_csrf = gc.get('/api/v1/auth/bootstrap/').json()['csrf']
