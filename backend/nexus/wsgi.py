@@ -15,4 +15,7 @@ def _bg_warm_face_engine():
 
 
 if os.getenv('PREWARM_FACE_ON_BOOT', 'true').lower() == 'true':
-    threading.Thread(target=_bg_warm_face_engine, daemon=True).start()
+    # Delay warm-up slightly so Gunicorn binds 0.0.0.0:$PORT and passes /health/ immediately on Render
+    t = threading.Timer(4.0, _bg_warm_face_engine)
+    t.daemon = True
+    t.start()
