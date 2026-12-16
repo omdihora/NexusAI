@@ -8,6 +8,7 @@ import time
 from datetime import timedelta
 import resend
 from django.conf import settings
+from django.core.mail import EmailMultiAlternatives, get_connection
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -303,9 +304,49 @@ def send_nexus_email(
         msg = str(exc)
         low = msg.lower()
         if 'testing emails' in low or 'verify a domain' in low or 'own email address' in low:
+            smtp_user = (os.getenv('EMAIL_HOST_USER', '') or getattr(settings, 'EMAIL_HOST_USER', '')).strip()
+            smtp_pass = (os.getenv('EMAIL_HOST_PASSWORD', '') or getattr(settings, 'EMAIL_HOST_PASSWORD', '')).strip()
+            smtp_host = (os.getenv('EMAIL_HOST', '') or getattr(settings, 'EMAIL_HOST', 'smtp.gmail.com')).strip()
+            smtp_port = int(os.getenv('EMAIL_PORT', str(getattr(settings, 'EMAIL_PORT', 587))))
+            smtp_tls = (os.getenv('EMAIL_USE_TLS', str(getattr(settings, 'EMAIL_USE_TLS', True)))).lower() == 'true'
+            if smtp_user and smtp_pass:
+                try:
+                    conn = get_connection(
+                        backend='django.core.mail.backends.smtp.EmailBackend',
+                        host=smtp_host,
+                        port=smtp_port,
+                        username=smtp_user,
+                        password=smtp_pass,
+                        use_tls=smtp_tls,
+                        timeout=15,
+                    )
+                    msg_obj = EmailMultiAlternatives(
+                        subject=subject,
+                        body=text_body,
+                        from_email=f'{from_name} <{smtp_user}>',
+                        to=[to_email],
+                        connection=conn,
+                    )
+                    msg_obj.attach_alternative(html_body, 'text/html')
+                    msg_obj.send(fail_silently=False)
+                    return {
+                        'delivered': True,
+                        'provider': 'smtp_fallback',
+                        'mode': 'production',
+                        'resend_email_id': '',
+                        'from_email': smtp_user,
+                        'credits_used': 0,
+                    }
+                except Exception as smtp_exc:
+                    raise EmailDeliveryError(
+                        'Resend testing mode (onboarding@resend.dev) only emails your own Resend address, and Gmail SMTP '
+                        f'fallback failed ({str(smtp_exc)[:120]}). Verify a custom domain in Resend OR set a valid 16-character '
+                        'Gmail App Password in EMAIL_HOST_USER / EMAIL_HOST_PASSWORD.'
+                    ) from smtp_exc
             raise EmailDeliveryError(
                 'Resend restricted testing mode (onboarding@resend.dev) can only email your own verified Resend account address. '
-                'Verify a custom domain in Resend and set RESEND_FROM_EMAIL to send to any user.'
+                'To email any user for free, either verify a custom domain in Resend or add EMAIL_HOST_USER + EMAIL_HOST_PASSWORD '
+                '(16-char Gmail App Password) in Render environment variables.'
             ) from exc
         if 'quota' in low or 'limit' in low or 'rate' in low or 'exceeded' in low:
             raise EmailQuotaExceededError(f'Resend free-tier rate/quota limit reached: {msg[:180]}') from exc

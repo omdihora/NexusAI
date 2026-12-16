@@ -548,7 +548,7 @@ def register(r):
     masked = mask_email(email)
     msg = (
         f'We sent a 6-digit verification code to {masked}. Valid for {otp_expiry_minutes()} minutes.'
-        if mail_res['provider'] == 'resend'
+        if mail_res['provider'] in ('resend', 'smtp_fallback')
         else f'Testing console mode: verification email logged locally for {masked}.'
     )
     return Response(

@@ -221,6 +221,41 @@ class NexusPlatformTests(TestCase):
             )
         self.assertEqual(quota_hit.status_code, 429)
 
+        # 6. Resend restricted testing mode auto-falls back to free Gmail SMTP when configured
+        c_smtp = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost', REMOTE_ADDR='10.0.0.91')
+        smtp_csrf = c_smtp.get('/api/v1/auth/bootstrap/').json()['csrf']
+        with patch.dict(
+            os.environ,
+            {
+                'RESEND_API_KEY': 're_secret_test_12345',
+                'RESEND_FROM_EMAIL': 'onboarding@resend.dev',
+                'EMAIL_HOST_USER': 'sender@gmail.com',
+                'EMAIL_HOST_PASSWORD': 'app-password-16ch',
+                'RESEND_FREE_DAILY_LIMIT': '100',
+            },
+        ):
+            with patch(
+                'services.email_service.resend.Emails.send',
+                side_effect=Exception('You can only send testing emails to your own email address'),
+            ):
+                with patch('services.email_service.get_connection') as mock_conn:
+                    mock_conn.return_value.send_messages.return_value = 1
+                    smtp_res = c_smtp.post(
+                        '/api/v1/auth/register/',
+                        {
+                            'name': 'SMTP Fallback',
+                            'email': 'anyuser@example.com',
+                            'password': 'StrongPassword123!',
+                            'confirm_password': 'StrongPassword123!',
+                            'accept_terms': True,
+                        },
+                        format='json',
+                        HTTP_X_CSRFTOKEN=smtp_csrf,
+                    )
+        self.assertEqual(smtp_res.status_code, 201)
+        self.assertEqual(smtp_res.json()['provider'], 'smtp_fallback')
+        self.assertEqual(smtp_res.json()['delivery_mode'], 'production')
+
         # Google OAuth Registration + Login
         gc = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
         g_csrf = gc.get('/api/v1/auth/bootstrap/').json()['csrf']

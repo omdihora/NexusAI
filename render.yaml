@@ -58,6 +58,16 @@ services:
         value: "100"
       - key: RESEND_FREE_MONTHLY_LIMIT
         value: "3000"
+      - key: EMAIL_HOST
+        value: "smtp.gmail.com"
+      - key: EMAIL_PORT
+        value: "587"
+      - key: EMAIL_USE_TLS
+        value: "true"
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
 
   - type: web
     name: nexus-ai-frontend
