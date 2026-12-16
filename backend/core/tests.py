@@ -1359,3 +1359,57 @@ class UniversalMultilingualTests(TestCase):
              patch('services.ai_providers.providers.requests.post', return_value=FakeSSEResponse()):
             out = ''.join(stream_reply('openrouter', [{'role': 'user', 'content': 'hi'}]))
         self.assertEqual(out, 'Hey, I’m good! नमस्ते')
+
+    def test_frontend_i18next_locale_resources_complete_and_valid(self):
+        import json
+        import re
+        from pathlib import Path
+        from services.multilingual.languages import LANGUAGE_CATALOG
+
+        locales_root = Path(__file__).resolve().parent.parent.parent / 'frontend' / 'public' / 'locales'
+        if not locales_root.exists():
+            self.skipTest('Frontend directory not present in isolated backend check')
+
+        en_data = json.loads((locales_root / 'en' / 'translation.json').read_text(encoding='utf-8'))
+        var_re = re.compile(r'\{\{[a-zA-Z0-9_]+\}\}')
+
+        def walk_check(src, dst, code, prefix=''):
+            for k, v in src.items():
+                self.assertIn(k, dst, f'{code}: missing key {prefix}.{k}')
+                if isinstance(v, dict):
+                    self.assertIsInstance(dst[k], dict, f'{code}: expected dict at {prefix}.{k}')
+                    walk_check(v, dst[k], code, f'{prefix}.{k}')
+                else:
+                    self.assertIsInstance(dst[k], str, f'{code}: expected str at {prefix}.{k}')
+                    self.assertTrue(dst[k].strip(), f'{code}: empty string at {prefix}.{k}')
+                    self.assertEqual(
+                        sorted(var_re.findall(v)),
+                        sorted(var_re.findall(dst[k])),
+                        f'{code}: placeholder mismatch at {prefix}.{k}',
+                    )
+
+        expected_codes = [item['code'] for item in LANGUAGE_CATALOG if item['code'] != 'auto']
+        for code in expected_codes:
+            p = locales_root / code / 'translation.json'
+            self.assertTrue(p.exists(), f'Missing locale file for {code}')
+            parsed = json.loads(p.read_text(encoding='utf-8'))
+            walk_check(en_data, parsed, code)
+            if code != 'en':
+                self.assertNotEqual(parsed['sidebar']['newChat'], en_data['sidebar']['newChat'], f'{code} sidebar.newChat untranslated')
+                self.assertNotEqual(parsed['landing']['ctaTitle'], en_data['landing']['ctaTitle'], f'{code} landing.ctaTitle untranslated')
+
+                def count_diff(src, dst):
+                    diff, total = 0, 0
+                    for kk, vv in src.items():
+                        if isinstance(vv, dict):
+                            d, tot = count_diff(vv, dst[kk])
+                            diff += d
+                            total += tot
+                        else:
+                            total += 1
+                            if dst[kk] != vv:
+                                diff += 1
+                    return diff, total
+
+                diff_cnt, tot_cnt = count_diff(en_data, parsed)
+                self.assertGreaterEqual(diff_cnt / tot_cnt, 0.60, f'{code} low translation coverage: {diff_cnt}/{tot_cnt}')

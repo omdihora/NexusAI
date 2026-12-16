@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Bookmark, Check, Copy, Trash2 } from 'lucide-react';
 import MarkdownView from '../components/MarkdownView';
 import { api } from '../services/api';
 
 export default function SavedResponses() {
+  const { t } = useTranslation();
   const [items, setItems] = useState([]);
   const [copiedId, setCopiedId] = useState(null);
   const [error, setError] = useState('');
@@ -28,16 +30,16 @@ export default function SavedResponses() {
       <div className="max-w-4xl mx-auto space-y-6">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Bookmark className="w-6 h-6 text-violet-400" /> Saved Responses
+            <Bookmark className="w-6 h-6 text-violet-400" /> {t('saved.title', 'Saved Responses')}
           </h1>
-          <p className="text-xs nexus-muted mt-1">Your bookmarked AI outputs stored in the database.</p>
+          <p className="text-xs nexus-muted mt-1">{t('saved.subtitle', 'Your bookmarked AI outputs stored in the database.')}</p>
         </div>
 
         {error && <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">{error}</div>}
 
         {items.length === 0 ? (
           <div className="p-8 rounded-2xl nexus-card border text-center text-sm nexus-muted">
-            No saved responses yet. Click "Save" on any assistant message in AI Chat.
+            {t('saved.empty', 'No saved responses yet. Click "Save" on any assistant message in AI Chat.')}
           </div>
         ) : (
           <div className="space-y-4">

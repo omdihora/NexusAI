@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -14,7 +15,9 @@ import {
 import { AIOrb, NexusLogo } from '../components/Brand';
 import FaceCamera, { preloadFaceLandmarker } from '../components/FaceCamera';
 import GoogleSignInButton from '../components/GoogleSignInButton';
+import LanguageSelector from '../components/LanguageSelector';
 import { useAuth } from '../context/AuthContext';
+import { getUiLanguageMode, setUiLanguagePreference } from '../i18n';
 import { api, rootHttp, setCsrfToken } from '../services/api';
 import {
   formatPasskeyError,
@@ -34,9 +37,11 @@ function passwordStrength(pw) {
 }
 
 export default function AuthPage() {
+  const { t } = useTranslation();
   const [params, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user, setUser, refreshMe } = useAuth();
+  const [uiLang, setUiLang] = useState(() => getUiLanguageMode());
 
   const [mode, setMode] = useState(params.get('mode') === 'register' ? 'register' : 'login'); // login | register | enroll_face | reset_req | reset_confirm
   const [pendingUser, setPendingUser] = useState(null);
@@ -477,12 +482,25 @@ export default function AuthPage() {
           animate={{ opacity: 1, y: 0 }}
           className="w-full max-w-md space-y-6"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <Link to="/" className="text-xs text-slate-400 hover:text-violet-400 inline-flex items-center gap-1">
-              <ArrowLeft className="w-3.5 h-3.5" /> Back to Home
+              <ArrowLeft className="w-3.5 h-3.5" /> {t('nav.home', 'Back to Home')}
             </Link>
-            <div className="lg:hidden">
-              <NexusLogo compact />
+            <div className="flex items-center gap-2">
+              <LanguageSelector
+                compact
+                variant="ui"
+                align="right"
+                value={uiLang}
+                onChange={(code) => {
+                  setUiLang(code);
+                  setUiLanguagePreference(code);
+                }}
+                label={t('language.uiLanguageLabel', 'Website interface language')}
+              />
+              <div className="lg:hidden">
+                <NexusLogo compact />
+              </div>
             </div>
           </div>
 
@@ -493,7 +511,7 @@ export default function AuthPage() {
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
                     Step 3 of 3 · Compulsory Camera Face Setup
                   </span>
-                  <h2 className="text-2xl font-bold mt-1">Enroll your face (Required)</h2>
+                  <h2 className="text-2xl font-bold mt-1">{t('auth.enrollFaceTitle', 'Enroll Your Face ID')}</h2>
                   <p className="text-xs text-slate-400 mt-1">
                     Camera face scan is compulsory to finish registration and secure your Nexus AI account for instant Face ID login.
                   </p>
@@ -532,18 +550,18 @@ export default function AuthPage() {
               <>
                 <div>
                   <h2 className="text-2xl font-bold">
-                    {mode === 'register' && 'Create your account'}
-                    {mode === 'verify_otp' && (otpMeta.purpose === 'login' ? 'Enter sign-in OTP' : 'Verify your email')}
-                    {mode === 'login' && 'Welcome back'}
-                    {mode === 'reset_req' && 'Reset your password'}
-                    {mode === 'reset_confirm' && 'Enter reset code'}
+                    {mode === 'register' && t('auth.createAccount', 'Create your account')}
+                    {mode === 'verify_otp' && (otpMeta.purpose === 'login' ? t('auth.enterLoginOtp', 'Enter sign-in OTP') : t('auth.verifyEmail', 'Verify your email'))}
+                    {mode === 'login' && t('auth.welcomeBack', 'Welcome back')}
+                    {mode === 'reset_req' && t('auth.resetPassword', 'Reset your password')}
+                    {mode === 'reset_confirm' && t('auth.enterResetCode', 'Enter reset code')}
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
                     {mode === 'register'
-                      ? 'Register with Google or verify your email via Resend 6-digit OTP.'
+                      ? t('auth.registerSubtitle', 'Register with Google or verify your email via 6-digit OTP.')
                       : mode === 'verify_otp'
-                      ? `Enter the 6-digit code sent to ${otpMeta.maskedEmail || email}.`
-                      : 'Your intelligent workspace awaits.'}
+                      ? t('auth.verifyOtpSubtitle', 'Enter the 6-digit code sent to {{target}}.', { target: otpMeta.maskedEmail || email })
+                      : t('auth.loginSubtitle', 'Your intelligent workspace awaits.')}
                   </p>
                 </div>
 
@@ -592,10 +610,10 @@ export default function AuthPage() {
                           }}
                           className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-600 hover:from-violet-500 hover:to-cyan-500 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-lg shadow-violet-600/20 transition"
                         >
-                          <Camera className="w-4 h-4" /> Start Hands-Free Face ID
+                          <Camera className="w-4 h-4" /> {t('auth.startFaceId', 'Start Hands-Free Face ID')}
                         </button>
                         <p className="text-[11px] text-slate-500 leading-relaxed">
-                          MediaPipe Face Mesh + InsightFace ArcFace with multi-frame liveness & anti-spoofing (password and passkey fallback always available).
+                          {t('auth.faceNote', 'MediaPipe Face Mesh + InsightFace ArcFace with multi-frame liveness & anti-spoofing (password and passkey fallback always available).')}
                         </p>
                       </div>
                     )}
@@ -613,7 +631,7 @@ export default function AuthPage() {
                     />
                     <div className="flex items-center gap-3 text-[11px] text-slate-500">
                       <span className="h-px flex-1 bg-[#252833]" />
-                      <span>{mode === 'register' ? 'OR REGISTER WITH EMAIL OTP' : 'OR SIGN IN WITH EMAIL'}</span>
+                      <span>{mode === 'register' ? t('auth.orRegisterOtp', 'OR REGISTER WITH EMAIL OTP') : t('auth.orSignInEmail', 'OR SIGN IN WITH EMAIL')}</span>
                       <span className="h-px flex-1 bg-[#252833]" />
                     </div>
                   </div>
@@ -673,7 +691,9 @@ export default function AuthPage() {
                           className="text-cyan-400 hover:underline disabled:opacity-50 inline-flex items-center gap-1"
                         >
                           <RefreshCw className="w-3 h-3" />
-                          {resendCooldown > 0 ? `Resend OTP in ${resendCooldown}s` : 'Resend OTP'}
+                          {resendCooldown > 0
+                            ? t('auth.resendIn', 'Resend OTP in {{seconds}}s', { seconds: resendCooldown })
+                            : t('auth.resendOtp', 'Resend OTP')}
                         </button>
                         <button
                           type="button"
@@ -685,7 +705,7 @@ export default function AuthPage() {
                           }}
                           className="text-slate-400 hover:text-white"
                         >
-                          ← Back
+                          ← {t('common.back', 'Back')}
                         </button>
                       </div>
                     </div>
@@ -693,7 +713,7 @@ export default function AuthPage() {
 
                   {mode === 'register' && (
                     <label className="block space-y-1.5 text-xs font-medium">
-                      <span>Full name</span>
+                      <span>{t('auth.fullName', 'Full name')}</span>
                       <input
                         required
                         value={name}
@@ -706,7 +726,7 @@ export default function AuthPage() {
 
                   {mode !== 'verify_otp' && (
                     <label className="block space-y-1.5 text-xs font-medium">
-                      <span>Email address</span>
+                      <span>{t('auth.emailAddress', 'Email address')}</span>
                       <input
                         type="email"
                         name="email"
@@ -714,7 +734,7 @@ export default function AuthPage() {
                         autoComplete="email"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        placeholder="Enter your email"
+                        placeholder={t('auth.emailPlaceholder', 'Enter your email')}
                         className="w-full px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
                       />
                     </label>
@@ -722,7 +742,7 @@ export default function AuthPage() {
 
                   {mode === 'reset_confirm' && (
                     <label className="block space-y-1.5 text-xs font-medium">
-                      <span>6-digit reset code</span>
+                      <span>{t('auth.resetCode', '6-digit reset code')}</span>
                       <input
                         required
                         value={resetCode}
@@ -735,7 +755,7 @@ export default function AuthPage() {
 
                   {(mode === 'login' || mode === 'register' || mode === 'reset_confirm') && (
                     <label className="block space-y-1.5 text-xs font-medium">
-                      <span>{mode === 'reset_confirm' ? 'New password' : 'Password'}</span>
+                      <span>{mode === 'reset_confirm' ? t('auth.newPassword', 'New password') : t('auth.password', 'Password')}</span>
                       <input
                         type="password"
                         required
@@ -743,7 +763,7 @@ export default function AuthPage() {
                         autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Minimum 8 characters"
+                        placeholder={t('auth.passwordMinPlaceholder', 'Minimum 8 characters')}
                         className="w-full px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
                       />
                       {(mode === 'register' || mode === 'reset_confirm') && password && (
@@ -754,7 +774,9 @@ export default function AuthPage() {
                               style={{ width: `${(strength.score / 4) * 100}%` }}
                             />
                           </div>
-                          <div className="text-[11px] text-slate-400">Strength: {strength.label}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {t('auth.strengthLabel', 'Strength')}: {strength.label}
+                          </div>
                         </div>
                       )}
                     </label>
@@ -763,14 +785,14 @@ export default function AuthPage() {
                   {mode === 'register' && (
                     <>
                       <label className="block space-y-1.5 text-xs font-medium">
-                        <span>Confirm password</span>
+                        <span>{t('auth.confirmPassword', 'Confirm password')}</span>
                         <input
                           type="password"
                           required
                           minLength={8}
                           value={confirmPassword}
                           onChange={(e) => setConfirmPassword(e.target.value)}
-                          placeholder="Re-enter password"
+                          placeholder={t('auth.reenterPassword', 'Re-enter password')}
                           className="w-full px-3.5 py-2.5 rounded-xl bg-[#171922] border border-[#252833] focus:outline-none focus:border-violet-500 text-sm"
                         />
                       </label>
@@ -781,7 +803,7 @@ export default function AuthPage() {
                           onChange={(e) => setAcceptTerms(e.target.checked)}
                           className="mt-0.5 accent-violet-500"
                         />
-                        <span>I accept the Nexus AI Terms of Service and Privacy Policy.</span>
+                        <span>{t('auth.acceptTerms', 'I accept the Nexus AI Terms of Service and Privacy Policy.')}</span>
                       </label>
                       <label className="flex items-start gap-2 text-xs text-slate-400 cursor-pointer">
                         <input
@@ -790,7 +812,7 @@ export default function AuthPage() {
                           onChange={(e) => setSearchConsent(e.target.checked)}
                           className="mt-0.5 accent-violet-500"
                         />
-                        <span>Allow administrator activity &amp; search/prompt history visibility (disclosed in Privacy Policy; can be changed anytime in Settings → Data &amp; Privacy).</span>
+                        <span>{t('auth.allowActivityConsent', 'Allow administrator activity & search/prompt history visibility (disclosed in Privacy Policy; changeable anytime in Settings).')}</span>
                       </label>
                     </>
                   )}
@@ -804,7 +826,7 @@ export default function AuthPage() {
                           onChange={(e) => setRememberMe(e.target.checked)}
                           className="accent-violet-500"
                         />
-                        Remember me
+                        {t('auth.rememberMe', 'Remember me')}
                       </label>
                       <button
                         type="button"
@@ -815,7 +837,7 @@ export default function AuthPage() {
                         }}
                         className="text-violet-400 hover:underline"
                       >
-                        Forgot password?
+                        {t('auth.forgotPassword', 'Forgot password?')}
                       </button>
                     </div>
                   )}
@@ -826,16 +848,16 @@ export default function AuthPage() {
                     className="w-full py-2.5 rounded-xl font-semibold text-sm bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white shadow-lg shadow-violet-600/20 disabled:opacity-50 transition"
                   >
                     {busy
-                      ? 'Please wait…'
+                      ? t('common.pleaseWait', 'Please wait…')
                       : mode === 'register'
-                      ? 'Send Email OTP & Continue'
+                      ? t('auth.sendOtpContinue', 'Send Email OTP & Continue')
                       : mode === 'verify_otp'
-                      ? 'Verify 6-Digit Code'
+                      ? t('auth.verifyCodeBtn', 'Verify 6-Digit Code')
                       : mode === 'reset_req'
-                      ? 'Send reset code'
+                      ? t('auth.sendResetBtn', 'Send reset code')
                       : mode === 'reset_confirm'
-                      ? 'Update password'
-                      : 'Sign in'}
+                      ? t('auth.updatePasswordBtn', 'Update password')
+                      : t('auth.signInBtn', 'Sign in')}
                   </button>
                 </form>
 
@@ -846,7 +868,7 @@ export default function AuthPage() {
                     onClick={handleRequestLoginOtp}
                     className="w-full py-2 px-3 rounded-xl bg-[#171922] border border-[#252833] hover:border-cyan-500/50 text-xs text-cyan-300 flex items-center justify-center gap-2 transition"
                   >
-                    <Mail className="w-3.5 h-3.5" /> Sign in with Email OTP (Passwordless)
+                    <Mail className="w-3.5 h-3.5" /> {t('auth.signInWithOtp', 'Sign in with Email OTP (Passwordless)')}
                   </button>
                 )}
 
@@ -857,7 +879,7 @@ export default function AuthPage() {
                     onClick={handlePasskeyLogin}
                     className="w-full py-2 px-3 rounded-xl bg-[#171922] border border-[#252833] hover:border-violet-500/50 text-xs text-slate-300 flex items-center justify-center gap-2 transition"
                   >
-                    <ScanFace className="w-3.5 h-3.5 text-violet-400" /> Use Device Passkey (if Windows Hello is enabled)
+                    <ScanFace className="w-3.5 h-3.5 text-violet-400" /> {t('auth.usePasskey', 'Use Device Passkey (if enabled)')}
                   </button>
                 )}
 
@@ -868,7 +890,7 @@ export default function AuthPage() {
                       onClick={() => switchMode('register')}
                       className="text-violet-400 hover:underline"
                     >
-                      New to Nexus? Create an account
+                      {t('auth.newToNexus', 'New to Nexus? Create an account')}
                     </button>
                   ) : (
                     <button
@@ -876,7 +898,7 @@ export default function AuthPage() {
                       onClick={() => switchMode('login')}
                       className="text-violet-400 hover:underline inline-flex items-center gap-1"
                     >
-                      <KeyRound className="w-3 h-3" /> Already have an account? Sign in
+                      <KeyRound className="w-3 h-3" /> {t('auth.alreadyHaveAccount', 'Already have an account? Sign in')}
                     </button>
                   )}
                 </div>

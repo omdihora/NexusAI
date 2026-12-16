@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import {
   Activity,
@@ -40,21 +41,23 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import LanguageSelector from '../components/LanguageSelector';
 import { useAuth } from '../context/AuthContext';
+import { getUiLanguageMode, setUiLanguagePreference } from '../i18n';
 import { api, rootHttp } from '../services/api';
 import AdminAuthGate from './admin/AdminAuthGate';
 import AdminUserDrawer from './admin/AdminUserDrawer';
 
 const NAV = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'users', label: 'User Management', icon: Users },
-  { id: 'activity', label: 'Live Activity', icon: Activity },
-  { id: 'security', label: 'Auth & Security', icon: ShieldAlert },
-  { id: 'ai', label: 'AI Analytics', icon: Sparkles },
-  { id: 'files', label: 'File Uploads', icon: FileText },
-  { id: 'sessions', label: 'Active Sessions', icon: Laptop },
-  { id: 'audit', label: 'System & Audit Trail', icon: ShieldCheck },
-  { id: 'settings', label: 'Platform Settings & 2FA', icon: Settings },
+  { id: 'overview', labelKey: 'admin.nav.overview', defaultLabel: 'Overview', icon: LayoutDashboard },
+  { id: 'users', labelKey: 'admin.nav.users', defaultLabel: 'User Management', icon: Users },
+  { id: 'activity', labelKey: 'admin.nav.live', defaultLabel: 'Live Activity', icon: Activity },
+  { id: 'security', labelKey: 'admin.nav.security', defaultLabel: 'Auth & Security', icon: ShieldAlert },
+  { id: 'ai', labelKey: 'admin.nav.ai', defaultLabel: 'AI Analytics', icon: Sparkles },
+  { id: 'files', labelKey: 'admin.nav.files', defaultLabel: 'File Uploads', icon: FileText },
+  { id: 'sessions', labelKey: 'admin.nav.sessions', defaultLabel: 'Active Sessions', icon: Laptop },
+  { id: 'audit', labelKey: 'admin.nav.audit', defaultLabel: 'System & Audit Trail', icon: ShieldCheck },
+  { id: 'settings', labelKey: 'admin.nav.settings', defaultLabel: 'Platform Settings & 2FA', icon: Settings },
 ];
 
 const PIE_COLORS = ['#8b5cf6', '#22d3ee', '#6366f1', '#10b981', '#f59e0b'];
@@ -72,7 +75,9 @@ function fmtBytes(bytes) {
 }
 
 export default function AdminPortal() {
+  const { t } = useTranslation();
   const { user, refreshMe } = useAuth();
+  const [uiLang, setUiLang] = useState(() => getUiLanguageMode());
   const [authState, setAuthState] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [section, setSection] = useState('overview');
@@ -314,7 +319,7 @@ export default function AdminPortal() {
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#08090D] text-slate-300 text-sm gap-2">
-        <Sparkles className="w-5 h-5 text-violet-400 animate-spin" /> Verifying administrator authorization…
+        <Sparkles className="w-5 h-5 text-violet-400 animate-spin" /> {t('admin.verifying', 'Verifying administrator authorization…')}
       </div>
     );
   }
@@ -355,8 +360,8 @@ export default function AdminPortal() {
               <Shield className="w-5 h-5 text-white" />
             </div>
             <div>
-              <div className="text-sm font-bold tracking-tight">Nexus Admin</div>
-              <div className="text-[10px] text-cyan-400 uppercase font-semibold">{authState.role} Portal</div>
+              <div className="text-sm font-bold tracking-tight">{t('admin.portalTitle', 'Nexus Admin')}</div>
+              <div className="text-[10px] text-cyan-400 uppercase font-semibold">{t('admin.portalSub', '{{role}} Portal', { role: authState.role })}</div>
             </div>
           </div>
           <button type="button" onClick={() => setSidebarOpen(false)} className="lg:hidden p-1.5 rounded-lg">
@@ -383,7 +388,7 @@ export default function AdminPortal() {
                 }`}
               >
                 <Icon className={`w-4 h-4 ${active ? 'text-violet-400' : ''}`} />
-                {item.label}
+                {t(item.labelKey, item.defaultLabel)}
               </button>
             );
           })}
@@ -394,14 +399,14 @@ export default function AdminPortal() {
             to="/app/chat"
             className="w-full px-3 py-2 rounded-xl border border-[var(--border-color)] hover:border-violet-500 flex items-center gap-2 nexus-muted hover:text-white"
           >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to User Workspace
+            <ArrowLeft className="w-3.5 h-3.5" /> {t('admin.backWorkspace', 'Back to User Workspace')}
           </Link>
           <button
             type="button"
             onClick={handleAdminLogout}
             className="w-full px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 flex items-center justify-center gap-1.5 font-medium"
           >
-            <Lock className="w-3.5 h-3.5" /> Lock Admin Session
+            <Lock className="w-3.5 h-3.5" /> {t('admin.lockSession', 'Lock Admin Session')}
           </button>
         </div>
       </aside>
@@ -413,16 +418,30 @@ export default function AdminPortal() {
               type="button"
               onClick={() => setSidebarOpen((v) => !v)}
               className="p-2 rounded-lg border border-[var(--border-color)] hover:border-violet-500"
-              aria-label="Toggle admin sidebar"
+              aria-label={t('topbar.toggleSidebar', 'Toggle admin sidebar')}
             >
               <Menu className="w-4 h-4" />
             </button>
             <h1 className="text-sm font-semibold">
-              {NAV.find((n) => n.id === section)?.label}
+              {(() => {
+                const activeNav = NAV.find((n) => n.id === section);
+                return activeNav ? t(activeNav.labelKey, activeNav.defaultLabel) : '';
+              })()}
             </h1>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <LanguageSelector
+              compact
+              variant="ui"
+              align="right"
+              value={uiLang}
+              onChange={(code) => {
+                setUiLang(code);
+                setUiLanguagePreference(code);
+              }}
+              label={t('language.uiLanguageLabel', 'Website interface language')}
+            />
             {(section === 'overview' || section === 'activity') && (
               <button
                 type="button"
@@ -1063,9 +1082,9 @@ export default function AdminPortal() {
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {[
-                      ['Language-Tracked Calls', aiData.multilingual_analytics.total_tracked || 0],
-                      ['Non-English Outputs', aiData.multilingual_analytics.non_english_requests || 0],
-                      ['Translation Requests', aiData.multilingual_analytics.translation_requests || 0],
+                      [t('admin.trackedCalls', 'Language-Tracked Calls'), aiData.multilingual_analytics.total_tracked || 0],
+                      [t('admin.nonEnglish', 'Non-English Outputs'), aiData.multilingual_analytics.non_english_requests || 0],
+                      [t('admin.translations', 'Translation Requests'), aiData.multilingual_analytics.translation_requests || 0],
                     ].map(([lbl, val]) => (
                       <div key={lbl} className="p-4 rounded-2xl nexus-card border border-[var(--border-color)]">
                         <div className="text-[11px] nexus-muted">{lbl}</div>
@@ -1076,7 +1095,7 @@ export default function AdminPortal() {
 
                   <div className="grid lg:grid-cols-2 gap-6">
                     <div className="p-5 rounded-2xl nexus-card border border-[var(--border-color)] space-y-3">
-                      <h2 className="text-sm font-semibold">Requested Output Languages</h2>
+                      <h2 className="text-sm font-semibold">{t('admin.requestedLanguages', 'Requested Output Languages')}</h2>
                       {aiData.multilingual_analytics.target_languages?.length ? (
                         <div className="h-56">
                           <ResponsiveContainer width="100%" height="100%">
@@ -1096,7 +1115,7 @@ export default function AdminPortal() {
                     </div>
 
                     <div className="p-5 rounded-2xl nexus-card border border-[var(--border-color)] overflow-x-auto">
-                      <h2 className="text-sm font-semibold mb-3">Detected Input Languages &amp; Model Performance</h2>
+                      <h2 className="text-sm font-semibold mb-3">{t('admin.detectedLanguages', 'Detected Input Languages & Model Performance')}</h2>
                       <div className="flex flex-wrap gap-1.5 mb-3">
                         {(aiData.multilingual_analytics.detected_languages || []).map((dl) => (
                           <span key={dl.detected_language} className="px-2 py-0.5 rounded-full text-[11px] bg-violet-500/15 text-violet-300 border border-violet-500/25">

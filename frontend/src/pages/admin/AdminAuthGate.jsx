@@ -1,9 +1,14 @@
 import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, KeyRound, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
+import LanguageSelector from '../../components/LanguageSelector';
+import { getUiLanguageMode, setUiLanguagePreference } from '../../i18n';
 import { api, setCsrfToken } from '../../services/api';
 
 export default function AdminAuthGate({ authState, user, onVerified }) {
+  const { t } = useTranslation();
+  const [uiLang, setUiLang] = useState(() => getUiLanguageMode());
   const [email, setEmail] = useState(user?.email || '');
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
@@ -19,15 +24,15 @@ export default function AdminAuthGate({ authState, user, onVerified }) {
           <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
             <ShieldAlert className="w-7 h-7 text-rose-400" />
           </div>
-          <h1 className="text-xl font-bold">403 · Restricted Access</h1>
+          <h1 className="text-xl font-bold">{t('admin.restrictedTitle', '403 · Restricted Access')}</h1>
           <p className="text-sm nexus-muted">
-            This portal is exclusively reserved for verified Nexus AI administrators. Regular user accounts cannot view platform analytics, user logs, or administrative controls.
+            {t('admin.restrictedBody', 'Regular user accounts cannot access administrator dashboards, telemetry, or controls.')}
           </p>
           <Link
             to="/app/chat"
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-semibold transition"
           >
-            <ArrowLeft className="w-4 h-4" /> Return to Workspace
+            <ArrowLeft className="w-4 h-4" /> {t('admin.returnChat', 'Return to Chat')}
           </Link>
         </div>
       </div>
@@ -74,9 +79,22 @@ export default function AdminAuthGate({ authState, user, onVerified }) {
               <p className="text-xs nexus-muted">Separate server-verified RBAC authentication</p>
             </div>
           </div>
-          <Link to="/app/chat" className="text-xs nexus-muted hover:text-violet-400">
-            Workspace
-          </Link>
+          <div className="flex items-center gap-2">
+            <LanguageSelector
+              compact
+              variant="ui"
+              align="right"
+              value={uiLang}
+              onChange={(code) => {
+                setUiLang(code);
+                setUiLanguagePreference(code);
+              }}
+              label={t('language.uiLanguageLabel', 'Website interface language')}
+            />
+            <Link to="/app/chat" className="text-xs nexus-muted hover:text-violet-400">
+              {t('common.back', 'Back')}
+            </Link>
+          </div>
         </div>
 
         {error && (

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -20,7 +21,9 @@ import {
   Zap,
 } from 'lucide-react';
 import { AIOrb, NexusLogo, ParticleField } from '../components/Brand';
+import LanguageSelector from '../components/LanguageSelector';
 import { useTheme } from '../context/ThemeContext';
+import { getUiLanguageMode, setUiLanguagePreference } from '../i18n';
 
 const DEMO_TABS = [
   {
@@ -66,9 +69,11 @@ const FAQS = [
 ];
 
 export default function LandingPage() {
+  const { t } = useTranslation();
   const { theme, toggleTheme } = useTheme();
   const [activeDemo, setActiveDemo] = useState(DEMO_TABS[0]);
   const [openFaq, setOpenFaq] = useState(0);
+  const [uiLang, setUiLang] = useState(() => getUiLanguageMode());
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -80,18 +85,29 @@ export default function LandingPage() {
           </a>
 
           <nav className="hidden md:flex items-center gap-6 text-sm nexus-muted">
-            <a href="#home" className="hover:text-violet-400 transition">Home</a>
-            <a href="#features" className="hover:text-violet-400 transition">Features</a>
-            <a href="#models" className="hover:text-violet-400 transition">AI Models</a>
-            <a href="#agents" className="hover:text-violet-400 transition">AI Agents</a>
-            <a href="#security" className="hover:text-violet-400 transition">About</a>
+            <a href="#home" className="hover:text-violet-400 transition">{t('nav.home', 'Home')}</a>
+            <a href="#features" className="hover:text-violet-400 transition">{t('nav.features', 'Features')}</a>
+            <a href="#models" className="hover:text-violet-400 transition">{t('nav.aiModels', 'AI Models')}</a>
+            <a href="#agents" className="hover:text-violet-400 transition">{t('nav.aiAgents', 'AI Agents')}</a>
+            <a href="#security" className="hover:text-violet-400 transition">{t('nav.about', 'About')}</a>
           </nav>
 
           <div className="flex items-center gap-2.5">
+            <LanguageSelector
+              compact
+              variant="ui"
+              align="right"
+              value={uiLang}
+              onChange={(code) => {
+                setUiLang(code);
+                setUiLanguagePreference(code);
+              }}
+              label={t('language.uiLanguageLabel', 'Website interface language')}
+            />
             <button
               type="button"
               onClick={toggleTheme}
-              aria-label="Toggle theme"
+              aria-label={t('topbar.switchTheme', 'Toggle theme')}
               className="p-2 rounded-xl border border-[var(--border-color)] hover:border-violet-500 transition"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4 text-violet-600" />}
@@ -100,13 +116,13 @@ export default function LandingPage() {
               to="/auth?mode=login"
               className="px-4 py-2 rounded-xl text-sm font-medium border border-[var(--border-color)] hover:border-violet-500 transition"
             >
-              Login
+              {t('nav.login', 'Login')}
             </Link>
             <Link
               to="/auth?mode=register"
               className="px-4 py-2 rounded-xl text-sm font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white shadow-lg shadow-violet-600/25 transition"
             >
-              Get Started
+              {t('nav.getStarted', 'Get Started')}
             </Link>
           </div>
         </div>
@@ -124,29 +140,29 @@ export default function LandingPage() {
           >
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-violet-500/10 text-violet-400 border border-violet-500/25">
               <Sparkles className="w-3.5 h-3.5" />
-              Zero-Cost Multi-Model AI Workspace
+              {t('landing.badge', 'Zero-Cost Multi-Model AI Workspace')}
             </div>
             <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight leading-[1.05]">
-              One Intelligence.{' '}
+              {t('landing.heroTitle1', 'One Intelligence.')}{' '}
               <span className="bg-gradient-to-r from-violet-400 via-indigo-400 to-cyan-400 bg-clip-text text-transparent">
-                Infinite Possibilities.
+                {t('landing.heroTitle2', 'Infinite Possibilities.')}
               </span>
             </h1>
             <p className="text-base sm:text-lg nexus-muted max-w-xl leading-relaxed">
-              Experience the power of multiple AI models, intelligent agents and seamless productivity — all in one unified workspace.
+              {t('landing.heroSubtitle', 'Experience the power of multiple AI models, intelligent agents and seamless productivity — all in one unified workspace.')}
             </p>
             <div className="flex flex-wrap gap-3 pt-2">
               <Link
                 to="/auth?mode=register"
                 className="px-6 py-3 rounded-xl font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white inline-flex items-center gap-2 shadow-xl shadow-violet-600/25 transition"
               >
-                Start Chatting <ArrowRight className="w-4 h-4" />
+                {t('landing.startChatting', 'Start Chatting')} <ArrowRight className="w-4 h-4" />
               </Link>
               <a
                 href="#models"
                 className="px-6 py-3 rounded-xl font-semibold border border-[var(--border-color)] nexus-card hover:border-violet-500 transition"
               >
-                Explore Models
+                {t('landing.exploreModels', 'Explore Models')}
               </a>
             </div>
           </motion.div>
@@ -176,8 +192,8 @@ export default function LandingPage() {
             {/* Interactive chat interface preview */}
             <div className="w-full max-w-md rounded-2xl nexus-card border p-4 shadow-2xl space-y-3">
               <div className="flex items-center justify-between text-xs nexus-muted">
-                <span className="font-medium text-violet-400">Live Workspace Preview</span>
-                <span>Auto Select · Free Mode</span>
+                <span className="font-medium text-violet-400">{t('landing.previewTitle', 'Live Workspace Preview')}</span>
+                <span>{t('landing.previewMode', 'Auto Select · Free Mode')}</span>
               </div>
               <div className="flex gap-1.5">
                 {DEMO_TABS.map((t) => (
@@ -208,9 +224,9 @@ export default function LandingPage() {
       <section id="models" className="py-16 border-y border-[var(--border-color)] nexus-surface">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 space-y-8">
           <div className="text-center max-w-2xl mx-auto space-y-2">
-            <h2 className="text-2xl sm:text-3xl font-bold">Supported Free-Tier AI Providers</h2>
+            <h2 className="text-2xl sm:text-3xl font-bold">{t('landing.providersHeading', 'Supported Free-Tier AI Providers')}</h2>
             <p className="text-sm nexus-muted">
-              Unified provider abstraction with automatic task-based routing and zero paid fallback.
+              {t('landing.providersSub', 'Unified provider abstraction with automatic task-based routing and zero paid fallback.')}
             </p>
           </div>
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -233,9 +249,9 @@ export default function LandingPage() {
       {/* Platform Features & Agents */}
       <section id="features" className="py-20 max-w-7xl mx-auto px-4 sm:px-6 space-y-12">
         <div className="text-center max-w-2xl mx-auto space-y-2">
-          <h2 className="text-3xl font-bold">Everything Built Into One Platform</h2>
+          <h2 className="text-3xl font-bold">{t('landing.featuresHeading', 'Everything Built Into One Platform')}</h2>
           <p className="text-sm nexus-muted">
-            Every workspace module is backed by real Django ORM persistence, CSRF protection, and strict ownership isolation.
+            {t('landing.featuresSub', 'Every workspace module is backed by real Django ORM persistence, CSRF protection, and strict ownership isolation.')}
           </p>
         </div>
 
@@ -266,7 +282,7 @@ export default function LandingPage() {
       <section className="py-16 nexus-surface border-y border-[var(--border-color)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 grid lg:grid-cols-2 gap-10 items-start">
           <div className="space-y-4">
-            <h2 className="text-2xl font-bold">How Nexus AI Works</h2>
+            <h2 className="text-2xl font-bold">{t('landing.howItWorks', 'How Nexus AI Works')}</h2>
             <div className="space-y-3">
               {[
                 ['1. Verify & Authenticate', 'Create an account with 6-digit email OTP, Google Sign-In, or enroll a hardware passkey.'],
@@ -286,7 +302,7 @@ export default function LandingPage() {
 
           <div id="security" className="space-y-4">
             <h2 className="text-2xl font-bold flex items-center gap-2">
-              <ShieldCheck className="w-6 h-6 text-emerald-400" /> Security & Privacy Architecture
+              <ShieldCheck className="w-6 h-6 text-emerald-400" /> {t('landing.securityHeading', 'Security & Privacy Architecture')}
             </h2>
             <div className="p-6 rounded-2xl nexus-card border space-y-3 text-sm nexus-muted">
               <p className="flex items-start gap-2"><Layers className="w-4 h-4 text-violet-400 shrink-0 mt-1" /> Django HTTP-only session cookies, CSRF token enforcement, and CORS origin restriction.</p>
@@ -299,7 +315,7 @@ export default function LandingPage() {
 
       {/* FAQ */}
       <section className="py-16 max-w-3xl mx-auto px-4 sm:px-6 w-full space-y-6">
-        <h2 className="text-2xl sm:text-3xl font-bold text-center">Frequently Asked Questions</h2>
+        <h2 className="text-2xl sm:text-3xl font-bold text-center">{t('landing.faqHeading', 'Frequently Asked Questions')}</h2>
         <div className="space-y-3">
           {FAQS.map((item, idx) => (
             <div key={item.q} className="rounded-2xl nexus-card border overflow-hidden">
@@ -324,22 +340,22 @@ export default function LandingPage() {
       {/* CTA */}
       <section className="py-16 px-4 sm:px-6">
         <div className="max-w-4xl mx-auto rounded-3xl p-8 sm:p-12 bg-gradient-to-r from-violet-600/20 via-indigo-600/20 to-cyan-500/20 border border-violet-500/30 text-center space-y-5">
-          <h2 className="text-3xl font-bold">Ready to launch your Nexus AI workspace?</h2>
+          <h2 className="text-3xl font-bold">{t('landing.ctaTitle', 'Ready to launch your Nexus AI workspace?')}</h2>
           <p className="text-sm nexus-muted max-w-xl mx-auto">
-            Register locally, verify via the Django console or Gmail SMTP, and explore every AI capability in one place.
+            {t('landing.ctaSub', 'Register locally, verify via the Django console or email OTP, and explore every AI capability in one place.')}
           </p>
           <div className="flex justify-center gap-3">
             <Link
               to="/auth?mode=register"
               className="px-6 py-3 rounded-xl font-semibold bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-lg shadow-violet-600/25"
             >
-              Create Free Account
+              {t('landing.createFreeAccount', 'Create Free Account')}
             </Link>
             <Link
               to="/auth?mode=login"
               className="px-6 py-3 rounded-xl font-semibold nexus-card border hover:border-violet-500"
             >
-              Sign In
+              {t('landing.signIn', 'Sign In')}
             </Link>
           </div>
         </div>
@@ -348,7 +364,7 @@ export default function LandingPage() {
       <footer className="mt-auto py-8 border-t border-[var(--border-color)] nexus-surface">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs nexus-muted">
           <NexusLogo />
-          <p>Nexus AI — Built with React, Vite, Tailwind CSS, Django REST Framework, and SQLite / Supabase PostgreSQL.</p>
+          <p>{t('landing.footerText', 'Nexus AI — Built with React, Vite, Tailwind CSS, Django REST Framework, and SQLite / Supabase PostgreSQL.')}</p>
         </div>
       </footer>
     </div>

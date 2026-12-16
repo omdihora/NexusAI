@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowUp,
@@ -78,21 +79,15 @@ function attachmentIcon(kind) {
 }
 
 const SUGGESTIONS = [
-  { icon: PenLine, text: 'Write something creative' },
-  { icon: Brain, text: 'Explain a complex topic' },
-  { icon: Code2, text: 'Generate Python code' },
-  { icon: FileText, text: 'Analyze a document' },
-  { icon: Globe, text: 'Research a topic' },
-  { icon: FolderKanban, text: 'Build a project' },
-  { icon: Bot, text: 'Create an AI agent' },
-  { icon: BookOpen, text: 'Help me study' },
+  { icon: PenLine, key: 'creative', text: 'Write something creative' },
+  { icon: Brain, key: 'explain', text: 'Explain a complex topic' },
+  { icon: Code2, key: 'python', text: 'Generate Python code' },
+  { icon: FileText, key: 'document', text: 'Analyze a document' },
+  { icon: Globe, key: 'research', text: 'Research a topic' },
+  { icon: FolderKanban, key: 'project', text: 'Build a project' },
+  { icon: Bot, key: 'agent', text: 'Create an AI agent' },
+  { icon: BookOpen, key: 'study', text: 'Help me study' },
 ];
-
-function getGreeting(name) {
-  const hour = new Date().getHours();
-  const part = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
-  return `${part}, ${name || 'there'}. What would you like to explore today?`;
-}
 
 export default function ChatWorkspace({
   activeConvId,
@@ -105,7 +100,13 @@ export default function ChatWorkspace({
   prefillPrompt,
   onClearPrefill,
 }) {
+  const { t } = useTranslation();
   const { user } = useAuth();
+  const hour = new Date().getHours();
+  const greetingKey = hour < 12 ? 'chat.greetingMorning' : hour < 18 ? 'chat.greetingAfternoon' : 'chat.greetingEvening';
+  const greeting = t(greetingKey, {
+    name: user?.name || user?.email?.split('@')[0] || t('chat.defaultName', 'there'),
+  });
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -138,8 +139,6 @@ export default function ChatWorkspace({
   const dragDepthRef = useRef(0);
   const lastFailedFilesRef = useRef(null);
   const lastFailedPromptRef = useRef(null);
-
-  const greeting = useMemo(() => getGreeting(user?.name || user?.email?.split('@')[0]), [user]);
 
   useEffect(() => {
     if (prefillPrompt) {
@@ -467,7 +466,7 @@ export default function ChatWorkspace({
   const toggleVoiceInput = () => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
-      setError('Speech recognition is not supported in this browser.');
+      setError(t('chat.voiceUnsupported', 'Speech recognition is not supported in this browser.'));
       return;
     }
     if (recording) {
@@ -475,7 +474,7 @@ export default function ChatWorkspace({
       setRecording(false);
       return;
     }
-    setNotice('Browser speech recognition may send audio to your browser vendor speech service.');
+    setNotice(t('chat.voiceNotice', 'Browser speech recognition may send audio to your browser vendor speech service.'));
     const rec = new SR();
     const detectedRecLang = detectSpeechLang(text, responseLanguage, user?.preferences?.language || 'en');
     rec.lang = detectedRecLang;
@@ -608,7 +607,7 @@ export default function ChatWorkspace({
         content: msg.content,
         model: msg.model || '',
       });
-      setNotice('Response saved to Saved Responses.');
+      setNotice(t('chat.savedNotice', 'Response saved to Saved Responses.'));
     } catch (e) {
       setError(e.message);
     }
@@ -655,9 +654,9 @@ export default function ChatWorkspace({
       {dragActive && (
         <div className="absolute inset-3 z-40 rounded-3xl border-2 border-dashed border-violet-400 bg-violet-950/75 backdrop-blur-md flex flex-col items-center justify-center text-center p-6 pointer-events-none">
           <UploadCloud className="w-12 h-12 text-cyan-300 mb-3 animate-bounce" />
-          <div className="text-lg font-semibold text-white">Drop files to analyze with Nexus Multimodal AI</div>
+          <div className="text-lg font-semibold text-white">{t('chat.dropTitle', 'Drop files to analyze with Nexus Multimodal AI')}</div>
           <div className="text-xs text-slate-300 mt-1 max-w-md">
-            Images (JPG, PNG, WEBP, HEIC, GIF), PDFs (including scanned), Word, PowerPoint, Excel, CSV, JSON, and Code files.
+            {t('chat.dropSubtitle', 'Images (JPG, PNG, WEBP, HEIC, GIF), PDFs (including scanned), Word, PowerPoint, Excel, CSV, JSON, and Code files.')}
           </div>
         </div>
       )}
@@ -676,24 +675,25 @@ export default function ChatWorkspace({
               <div className="space-y-2">
                 <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">{greeting}</h1>
                 <p className="text-sm nexus-muted">
-                  Choose a verified free model or let Auto Select route your request automatically.
+                  {t('chat.welcomeSub', 'Choose a verified free model or let Auto Select route your request automatically.')}
                 </p>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-left">
                 {SUGGESTIONS.map((s) => {
                   const Icon = s.icon;
+                  const labelText = t(`chat.suggestions.${s.key}`, s.text);
                   return (
                     <button
-                      key={s.text}
+                      key={s.key}
                       type="button"
                       onClick={() => {
-                        setText(s.text);
+                        setText(labelText);
                         textareaRef.current?.focus();
                       }}
                       className="p-3.5 rounded-2xl nexus-card border hover:border-violet-500/60 hover:-translate-y-0.5 transition space-y-2"
                     >
                       <Icon className="w-4 h-4 text-violet-400" />
-                      <div className="text-xs font-medium">{s.text}</div>
+                      <div className="text-xs font-medium">{labelText}</div>
                     </button>
                   );
                 })}
@@ -707,7 +707,7 @@ export default function ChatWorkspace({
                   onClick={handleExportMarkdown}
                   className="text-xs nexus-muted hover:text-violet-400 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border-color)]"
                 >
-                  <Download className="w-3.5 h-3.5" /> Export Markdown
+                  <Download className="w-3.5 h-3.5" /> {t('chat.exportMarkdown', 'Export Markdown')}
                 </button>
               </div>
 
@@ -722,7 +722,7 @@ export default function ChatWorkspace({
                 >
                   <div className="flex items-center justify-between gap-2 mb-2 text-[11px] nexus-muted">
                     <span className="font-semibold uppercase tracking-wider">
-                      {m.role === 'user' ? 'You' : `Nexus AI · ${m.model || 'Free'}`}
+                      {m.role === 'user' ? t('chat.you', 'You') : `Nexus AI · ${m.model || 'Free'}`}
                     </span>
                     <div className="flex items-center gap-1.5 flex-wrap justify-end">
                       {m.routing_info?.target_language_name && m.routing_info?.target_language !== 'en' && (
@@ -732,7 +732,7 @@ export default function ChatWorkspace({
                       )}
                       {m.routing_info?.reason && (
                         <span className="px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 truncate max-w-[260px]" title={m.routing_info.reason}>
-                          Routed: {m.routing_info.category}
+                          {t('chat.routed', 'Routed: {{category}}', { category: m.routing_info.category })}
                         </span>
                       )}
                     </div>
@@ -858,7 +858,7 @@ export default function ChatWorkspace({
                       className="inline-flex items-center gap-1 hover:text-violet-400"
                     >
                       {copiedId === m.id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      Copy
+                      {copiedId === m.id ? t('common.copied', 'Copied') : t('common.copy', 'Copy')}
                     </button>
 
                     {m.role === 'user' && typeof m.id === 'number' && (
@@ -870,14 +870,14 @@ export default function ChatWorkspace({
                         }}
                         className="inline-flex items-center gap-1 hover:text-violet-400"
                       >
-                        <Edit3 className="w-3.5 h-3.5" /> Edit
+                        <Edit3 className="w-3.5 h-3.5" /> {t('common.edit', 'Edit')}
                       </button>
                     )}
 
                     {m.role === 'assistant' && typeof m.id === 'number' && (
                       <>
                         <button type="button" onClick={() => handleRegenerate(m)} className="inline-flex items-center gap-1 hover:text-violet-400">
-                          <RefreshCw className="w-3.5 h-3.5" /> Regenerate
+                          <RefreshCw className="w-3.5 h-3.5" /> {t('chat.regenerate', 'Regenerate')}
                         </button>
                         <button
                           type="button"
@@ -894,11 +894,11 @@ export default function ChatWorkspace({
                           <ThumbsDown className="w-3.5 h-3.5" />
                         </button>
                         <button type="button" onClick={() => handleSaveResponse(m)} className="inline-flex items-center gap-1 hover:text-violet-400">
-                          <Bookmark className="w-3.5 h-3.5" /> Save
+                          <Bookmark className="w-3.5 h-3.5" /> {t('common.save', 'Save')}
                         </button>
                         <button type="button" onClick={() => toggleSpeak(m)} className="inline-flex items-center gap-1 hover:text-cyan-400">
                           {speakingId === m.id ? <VolumeX className="w-3.5 h-3.5 text-cyan-400" /> : <Volume2 className="w-3.5 h-3.5" />}
-                          {speakingId === m.id ? 'Stop' : 'Speak'}
+                          {speakingId === m.id ? t('common.stop', 'Stop') : t('chat.speak', 'Speak')}
                         </button>
                         <div className="relative inline-flex items-center gap-1">
                           {translationsByMsg[m.id] && !translationsByMsg[m.id].active ? (
@@ -912,7 +912,7 @@ export default function ChatWorkspace({
                               }
                               className="inline-flex items-center gap-1 text-cyan-400 hover:underline"
                             >
-                              <Languages className="w-3.5 h-3.5" /> View {translationsByMsg[m.id].langName}
+                              <Languages className="w-3.5 h-3.5" /> {t('chat.viewTranslation', 'View {{lang}}', { lang: translationsByMsg[m.id].langName })}
                             </button>
                           ) : (
                             <button
@@ -926,12 +926,12 @@ export default function ChatWorkspace({
                               ) : (
                                 <Languages className="w-3.5 h-3.5" />
                               )}
-                              {translatingId === m.id ? 'Translating…' : 'Translate'}
+                              {translatingId === m.id ? t('chat.translating', 'Translating…') : t('chat.translate', 'Translate')}
                             </button>
                           )}
                           {translatePickerId === m.id && (
                             <div className="absolute bottom-full left-0 mb-2 z-50 w-72 p-2.5 rounded-2xl nexus-card border border-[var(--border-color)] shadow-2xl space-y-2">
-                              <div className="text-[11px] font-semibold">Translate response to:</div>
+                              <div className="text-[11px] font-semibold">{t('chat.translateTo', 'Translate response to:')}</div>
                               <div className="flex flex-wrap gap-1">
                                 {[
                                   ['hi', 'हिन्दी'],
@@ -1115,15 +1115,15 @@ export default function ChatWorkspace({
               }}
               placeholder={
                 readyStaged.length > 0
-                  ? 'Ask about your attached file(s) or press Enter for automatic full analysis…'
-                  : 'Ask Nexus anything, paste screenshots, or drop files… (Enter to send, Shift+Enter for new line)'
+                  ? t('chat.promptAttachedPlaceholder', 'Ask about your attached file(s) or press Enter for automatic full analysis…')
+                  : t('chat.promptPlaceholder', 'Ask Nexus anything, paste screenshots, or drop files… (Enter to send, Shift+Enter for new line)')
               }
               rows={2}
               className="w-full bg-transparent resize-none focus:outline-none text-sm px-2 py-1 max-h-44"
             />
 
             <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-color)]/60">
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <input
                   id="chat-file-upload"
                   name="files"
@@ -1138,8 +1138,8 @@ export default function ChatWorkspace({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="p-2 rounded-xl hover:bg-violet-500/10 nexus-muted hover:text-violet-400 transition"
-                  title="Attach images, PDFs, Word, PowerPoint, Excel, CSV, or code files"
-                  aria-label="Attach files"
+                  title={t('chat.attachTooltip', 'Attach images, PDFs, Word, PowerPoint, Excel, CSV, or code files')}
+                  aria-label={t('chat.attachTooltip', 'Attach files')}
                 >
                   <Paperclip className="w-4 h-4" />
                 </button>
@@ -1147,8 +1147,8 @@ export default function ChatWorkspace({
                   type="button"
                   onClick={toggleVoiceInput}
                   className={`p-2 rounded-xl transition ${recording ? 'bg-rose-500/20 text-rose-400' : 'hover:bg-violet-500/10 nexus-muted hover:text-violet-400'}`}
-                  title="Voice input"
-                  aria-label="Voice input"
+                  title={t('chat.voiceTooltip', 'Voice input')}
+                  aria-label={t('chat.voiceTooltip', 'Voice input')}
                 >
                   {recording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                 </button>
@@ -1171,16 +1171,17 @@ export default function ChatWorkspace({
                   className="text-xs px-2 py-1 rounded-lg nexus-surface border"
                   aria-label="AI response mode"
                 >
-                  <option value="chat">Standard</option>
-                  <option value="concise">Concise</option>
-                  <option value="deep">Deep Reasoning</option>
+                  <option value="chat">{t('chat.modes.chat', 'Standard')}</option>
+                  <option value="concise">{t('chat.modes.concise', 'Concise')}</option>
+                  <option value="deep">{t('chat.modes.deep', 'Deep Reasoning')}</option>
                 </select>
                 {onChangeResponseLanguage && (
                   <LanguageSelector
                     compact
+                    variant="ai"
                     value={responseLanguage}
                     onChange={onChangeResponseLanguage}
-                    label="Output language"
+                    label={t('language.aiLanguageLabel', 'AI response language')}
                   />
                 )}
               </div>
@@ -1191,7 +1192,7 @@ export default function ChatWorkspace({
                   onClick={handleStop}
                   className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium inline-flex items-center gap-1.5"
                 >
-                  <Square className="w-3.5 h-3.5" /> Stop
+                  <Square className="w-3.5 h-3.5" /> {t('common.stop', 'Stop')}
                 </button>
               ) : (
                 <button
@@ -1199,7 +1200,7 @@ export default function ChatWorkspace({
                   disabled={(!text.trim() && readyStaged.length === 0) || uploadingAny}
                   onClick={() => sendPrompt()}
                   className="p-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white disabled:opacity-40 transition"
-                  aria-label="Send message"
+                  aria-label={t('chat.sendAria', 'Send message')}
                 >
                   <ArrowUp className="w-4 h-4" />
                 </button>
@@ -1208,7 +1209,7 @@ export default function ChatWorkspace({
           </div>
 
           <p className="text-[11px] text-center nexus-muted">
-            Universal Multilingual AI (30+ languages · Indic · RTL · Hinglish) &amp; Multimodal Vision/OCR · Zero-cost strict policy active.
+            {t('chat.footerNote', 'Universal Multilingual AI (30+ languages · Indic · RTL · Hinglish) & Multimodal Vision/OCR · Zero-cost strict policy active.')}
           </p>
         </div>
       </div>

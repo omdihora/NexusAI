@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Globe, Info, Plus, Search, Trash2 } from 'lucide-react';
 import MarkdownView from '../components/MarkdownView';
 import { api } from '../services/api';
 
 export default function ResearchWorkspace({ selectedProvider, selectedModel, responseLanguage = 'auto' }) {
+  const { t } = useTranslation();
   const [topic, setTopic] = useState('');
   const [sources, setSources] = useState([{ title: '', url: '', notes: '' }]);
   const [useKb, setUseKb] = useState(true);
@@ -43,17 +45,17 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
       <div className="max-w-5xl mx-auto space-y-6">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Globe className="w-6 h-6 text-cyan-400" /> Research Workspace
+            <Globe className="w-6 h-6 text-cyan-400" /> {t('research.title', 'Research Workspace')}
           </h1>
           <p className="text-xs nexus-muted mt-1">
-            Structured topic synthesis grounded strictly in your provided sources and Knowledge Base documents.
+            {t('research.subtitle', 'Structured topic synthesis grounded strictly in your provided sources and Knowledge Base documents.')}
           </p>
         </div>
 
         <div className="p-3.5 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs flex items-start gap-2.5">
           <Info className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            Live external web search is not enabled locally. Nexus AI never fabricates citations or URLs — attach your own source notes or enable Knowledge Base retrieval below.
+            {t('research.liveNotice', 'Live external web search is not enabled locally. Nexus AI never fabricates citations or URLs — attach your own source notes or enable Knowledge Base retrieval below.')}
           </span>
         </div>
 
@@ -61,34 +63,34 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
 
         <form onSubmit={runResearch} className="p-5 rounded-2xl nexus-card border space-y-4">
           <label className="block space-y-1.5 text-xs font-medium">
-            <span>Research question or topic</span>
+            <span>{t('research.topicLabel', 'Research question or topic')}</span>
             <input
               required
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
-              placeholder="e.g. Compare WebAuthn passkeys vs OAuth2 session flows for local web apps"
+              placeholder={t('research.topicPlaceholder', 'e.g. Compare WebAuthn passkeys vs OAuth2 session flows for local web apps')}
               className="w-full px-3.5 py-2.5 rounded-xl nexus-surface border text-sm focus:outline-none focus:border-violet-500"
             />
           </label>
 
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold">Provided Sources & Notes</span>
+              <span className="text-xs font-semibold">{t('research.sourcesHeading', 'Provided Sources & Notes')}</span>
               <button type="button" onClick={addSource} className="text-xs text-violet-400 hover:underline inline-flex items-center gap-1">
-                <Plus className="w-3.5 h-3.5" /> Add source
+                <Plus className="w-3.5 h-3.5" /> {t('research.addSource', 'Add source')}
               </button>
             </div>
             {sources.map((s, idx) => (
               <div key={idx} className="p-3 rounded-xl nexus-surface border space-y-2">
                 <div className="flex gap-2">
                   <input
-                    placeholder="Source title"
+                    placeholder={t('research.sourceTitle', 'Source title')}
                     value={s.title}
                     onChange={(e) => updateSource(idx, 'title', e.target.value)}
                     className="flex-1 px-2.5 py-1.5 rounded-lg nexus-card border text-xs"
                   />
                   <input
-                    placeholder="Reference URL (optional)"
+                    placeholder={t('research.sourceUrl', 'Reference URL (optional)')}
                     value={s.url}
                     onChange={(e) => updateSource(idx, 'url', e.target.value)}
                     className="flex-1 px-2.5 py-1.5 rounded-lg nexus-card border text-xs"
@@ -101,7 +103,7 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
                 </div>
                 <textarea
                   rows={2}
-                  placeholder="Key excerpts or research notes from this source"
+                  placeholder={t('research.sourceNotes', 'Source excerpt or notes')}
                   value={s.notes}
                   onChange={(e) => updateSource(idx, 'notes', e.target.value)}
                   className="w-full px-2.5 py-1.5 rounded-lg nexus-card border text-xs"
@@ -113,14 +115,14 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
           <div className="flex flex-wrap items-center justify-between gap-3">
             <label className="inline-flex items-center gap-2 text-xs nexus-muted cursor-pointer">
               <input type="checkbox" checked={useKb} onChange={(e) => setUseKb(e.target.checked)} className="accent-violet-500" />
-              Include consented Knowledge Base documents
+              {t('research.useKb', 'Include Knowledge Base RAG retrieval')}
             </label>
             <button
               type="submit"
               disabled={busy || !topic.trim()}
               className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-2 disabled:opacity-50"
             >
-              <Search className="w-4 h-4" /> {busy ? 'Synthesizing Report…' : 'Generate Structured Report'}
+              <Search className="w-4 h-4" /> {busy ? t('research.generating', 'Synthesizing…') : t('research.generateReport', 'Generate Research Report')}
             </button>
           </div>
         </form>

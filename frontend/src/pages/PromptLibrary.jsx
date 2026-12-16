@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { BookOpen, Check, Copy, Edit3, Heart, Play, Plus, Search, Trash2 } from 'lucide-react';
 import { api } from '../services/api';
 
 export default function PromptLibrary({ onUsePrompt }) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [data, setData] = useState({ categories: [], prompts: [] });
   const [q, setQ] = useState('');
@@ -70,10 +72,10 @@ export default function PromptLibrary({ onUsePrompt }) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold flex items-center gap-2">
-              <BookOpen className="w-6 h-6 text-violet-400" /> Prompt Library
+              <BookOpen className="w-6 h-6 text-violet-400" /> {t('prompts.title', 'Prompt Library')}
             </h1>
             <p className="text-xs nexus-muted mt-1">
-              Searchable prompt templates across 11 categories. Favorite, customize, copy, or launch directly in Chat.
+              {t('prompts.subtitle', 'Searchable prompt templates across 11 categories. Favorite, customize, copy, or launch directly in Chat.')}
             </p>
           </div>
           <button
@@ -85,7 +87,7 @@ export default function PromptLibrary({ onUsePrompt }) {
             }}
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-1.5"
           >
-            <Plus className="w-4 h-4" /> {showForm ? 'Close' : 'New Custom Prompt'}
+            <Plus className="w-4 h-4" /> {showForm ? t('common.close', 'Close') : t('prompts.newCustom', 'New Custom Prompt')}
           </button>
         </div>
 
@@ -93,11 +95,11 @@ export default function PromptLibrary({ onUsePrompt }) {
 
         {showForm && (
           <form onSubmit={handleSave} className="p-5 rounded-2xl nexus-card border space-y-3">
-            <h2 className="font-semibold text-sm">{editingId ? 'Edit Custom Prompt' : 'Create Custom Prompt'}</h2>
+            <h2 className="font-semibold text-sm">{editingId ? t('prompts.editTitle', 'Edit Custom Prompt') : t('prompts.createTitle', 'Create Custom Prompt')}</h2>
             <div className="grid sm:grid-cols-2 gap-3">
               <input
                 required
-                placeholder="Prompt title"
+                placeholder={t('prompts.titlePlaceholder', 'Prompt title')}
                 value={form.title}
                 onChange={(e) => setForm({ ...form, title: e.target.value })}
                 className="px-3 py-2 rounded-xl nexus-surface border text-sm"
@@ -113,7 +115,7 @@ export default function PromptLibrary({ onUsePrompt }) {
               </select>
             </div>
             <input
-              placeholder="Short description"
+              placeholder={t('prompts.descPlaceholder', 'Short description')}
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
               className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
@@ -121,13 +123,13 @@ export default function PromptLibrary({ onUsePrompt }) {
             <textarea
               required
               rows={4}
-              placeholder="Prompt template content…"
+              placeholder={t('prompts.contentPlaceholder', 'Prompt template content…')}
               value={form.content}
               onChange={(e) => setForm({ ...form, content: e.target.value })}
               className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
             />
             <button type="submit" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
-              {editingId ? 'Save Changes' : 'Save Prompt'}
+              {t('common.save', 'Save')}
             </button>
           </form>
         )}
@@ -138,7 +140,7 @@ export default function PromptLibrary({ onUsePrompt }) {
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Search prompts…"
+              placeholder={t('prompts.searchPlaceholder', 'Search prompts…')}
               className="w-full pl-9 pr-3 py-2 rounded-xl nexus-card border text-sm focus:outline-none focus:border-violet-500"
             />
           </div>
@@ -147,7 +149,7 @@ export default function PromptLibrary({ onUsePrompt }) {
             onChange={(e) => setCategory(e.target.value)}
             className="px-3 py-2 rounded-xl nexus-card border text-sm"
           >
-            <option value="All">All Categories</option>
+            <option value="All">{t('common.all', 'All')}</option>
             {data.categories.map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
@@ -159,7 +161,7 @@ export default function PromptLibrary({ onUsePrompt }) {
               favOnly ? 'bg-rose-500/15 border-rose-500/40 text-rose-300' : 'nexus-card'
             }`}
           >
-            <Heart className="w-3.5 h-3.5" /> Favorites
+            <Heart className="w-3.5 h-3.5" /> {t('prompts.favoritesOnly', 'Favorites')}
           </button>
         </div>
 
@@ -191,7 +193,7 @@ export default function PromptLibrary({ onUsePrompt }) {
                   }}
                   className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-medium inline-flex items-center gap-1"
                 >
-                  <Play className="w-3 h-3" /> Use
+                  <Play className="w-3 h-3" /> {t('prompts.useInChat', 'Use in Chat')}
                 </button>
                 <div className="flex items-center gap-2 nexus-muted">
                   <button

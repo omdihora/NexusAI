@@ -1,26 +1,30 @@
 import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Camera, Check, Download, Edit3, KeyRound, Laptop, Palette, ScanFace, Settings, Shield, Sliders, Trash2, User } from 'lucide-react';
 import FaceCamera from '../components/FaceCamera';
 import LanguageSelector from '../components/LanguageSelector';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { getUiLanguageMode, setUiLanguagePreference } from '../i18n';
 import { api, rootHttp, setCsrfToken } from '../services/api';
 import { deletePasskey, formatPasskeyError, listPasskeys, registerPasskey, renamePasskey } from '../services/passkey';
 
 const TABS = [
-  { id: 'general', label: 'General', icon: User },
-  { id: 'appearance', label: 'Appearance', icon: Palette },
-  { id: 'ai', label: 'AI Preferences', icon: Sliders },
-  { id: 'security', label: 'Security', icon: Shield },
-  { id: 'privacy', label: 'Data & Privacy', icon: Settings },
+  { id: 'general', labelKey: 'settings.tabs.general', defaultLabel: 'General', icon: User },
+  { id: 'appearance', labelKey: 'settings.tabs.appearance', defaultLabel: 'Appearance', icon: Palette },
+  { id: 'ai', labelKey: 'settings.tabs.ai', defaultLabel: 'AI Preferences', icon: Sliders },
+  { id: 'security', labelKey: 'settings.tabs.security', defaultLabel: 'Security', icon: Shield },
+  { id: 'privacy', labelKey: 'settings.tabs.privacy', defaultLabel: 'Data & Privacy', icon: Settings },
 ];
 
 export default function SettingsPage({ onConversationsRefresh }) {
+  const { t } = useTranslation();
   const { user, setUser, refreshProfile } = useAuth();
   const { theme, setTheme, fontSize, setFontSize, reducedMotion, setReducedMotion } = useTheme();
   const [tab, setTab] = useState('general');
   const [name, setName] = useState(user?.name || '');
   const [prefs, setPrefs] = useState(user?.preferences || {});
+  const [uiLang, setUiLang] = useState(() => getUiLanguageMode());
   const [passkeys, setPasskeys] = useState([]);
   const [faceStatus, setFaceStatus] = useState({ enrolled: false, allow_login: false });
   const [showFaceCam, setShowFaceCam] = useState(false);
@@ -75,7 +79,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
         preferences: { ...prefs, theme, font_size: fontSize, reduced_motion: reducedMotion },
       });
       setUser(updated);
-      setNotice('Preferences saved.');
+      setNotice(t('settings.savedNotice', 'Preferences saved.'));
     } catch (err) {
       setError(err.message);
     }
@@ -252,27 +256,27 @@ export default function SettingsPage({ onConversationsRefresh }) {
     <div className="flex-1 overflow-y-auto p-4 sm:p-6">
       <div className="max-w-5xl mx-auto space-y-6">
         <div>
-          <h1 className="text-2xl font-bold">Profile & Settings</h1>
-          <p className="text-xs nexus-muted mt-1">Manage account preferences, appearance, WebAuthn passkeys, active sessions, and privacy.</p>
+          <h1 className="text-2xl font-bold">{t('settings.title', 'Profile & Settings')}</h1>
+          <p className="text-xs nexus-muted mt-1">{t('settings.subtitle', 'Manage account preferences, appearance, WebAuthn passkeys, active sessions, and privacy.')}</p>
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {TABS.map((t) => {
-            const Icon = t.icon;
+          {TABS.map((tb) => {
+            const Icon = tb.icon;
             return (
               <button
-                key={t.id}
+                key={tb.id}
                 type="button"
                 onClick={() => {
-                  setTab(t.id);
+                  setTab(tb.id);
                   setError('');
                   setNotice('');
                 }}
                 className={`px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-2 border transition ${
-                  tab === t.id ? 'bg-violet-500/20 border-violet-500 text-violet-300' : 'nexus-card hover:border-violet-500/40'
+                  tab === tb.id ? 'bg-violet-500/20 border-violet-500 text-violet-300' : 'nexus-card hover:border-violet-500/40'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" /> {t.label}
+                <Icon className="w-3.5 h-3.5" /> {t(tb.labelKey, tb.defaultLabel)}
               </button>
             );
           })}
@@ -283,18 +287,18 @@ export default function SettingsPage({ onConversationsRefresh }) {
 
         {tab === 'general' && (
           <form onSubmit={saveProfile} className="p-6 rounded-2xl nexus-card border space-y-4">
-            <h2 className="font-semibold text-base">General Profile</h2>
+            <h2 className="font-semibold text-base">{t('settings.generalTitle', 'General Profile')}</h2>
             <div className="grid sm:grid-cols-2 gap-4 text-xs">
               <label className="space-y-1.5">
-                <span>Full name</span>
+                <span>{t('settings.fullName', 'Full name')}</span>
                 <input value={name} onChange={(e) => setName(e.target.value)} className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm" />
               </label>
               <label className="space-y-1.5">
-                <span>Email address</span>
+                <span>{t('settings.emailAddress', 'Email address')}</span>
                 <input disabled value={user?.email || ''} className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm opacity-60" />
               </label>
               <label className="space-y-1.5">
-                <span>Avatar URL</span>
+                <span>{t('settings.avatarUrl', 'Avatar URL')}</span>
                 <input
                   value={prefs.avatar_url || ''}
                   onChange={(e) => setPrefs({ ...prefs, avatar_url: e.target.value })}
@@ -303,16 +307,30 @@ export default function SettingsPage({ onConversationsRefresh }) {
                 />
               </label>
               <div className="space-y-1.5">
-                <span>Preferred AI &amp; Workspace Language</span>
+                <span>{t('settings.interfaceLanguage', 'Website Interface Language')}</span>
                 <LanguageSelector
+                  variant="ui"
+                  includeAuto={true}
+                  value={uiLang}
+                  onChange={(code) => {
+                    setUiLang(code);
+                    setUiLanguagePreference(code);
+                  }}
+                  label={t('language.uiLanguageLabel', 'Website interface language')}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <span>{t('settings.preferredLanguage', 'Default AI Fallback Language')}</span>
+                <LanguageSelector
+                  variant="ai"
                   includeAuto={false}
                   value={prefs.language || 'en'}
                   onChange={(code) => setPrefs({ ...prefs, language: code })}
-                  label="Preferred workspace language"
+                  label={t('language.aiLanguageLabel', 'Preferred AI language')}
                 />
               </div>
               <label className="space-y-1.5">
-                <span>Time zone</span>
+                <span>{t('settings.timezone', 'Time zone')}</span>
                 <input
                   value={prefs.timezone || 'UTC'}
                   onChange={(e) => setPrefs({ ...prefs, timezone: e.target.value })}
@@ -321,14 +339,14 @@ export default function SettingsPage({ onConversationsRefresh }) {
               </label>
             </div>
             <button type="submit" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
-              Save General Settings
+              {t('settings.saveGeneral', 'Save General Settings')}
             </button>
           </form>
         )}
 
         {tab === 'appearance' && (
           <form onSubmit={saveProfile} className="p-6 rounded-2xl nexus-card border space-y-4">
-            <h2 className="font-semibold text-base">Appearance & Accessibility</h2>
+            <h2 className="font-semibold text-base">{t('settings.appearanceTitle', 'Appearance & Accessibility')}</h2>
             <div className="grid sm:grid-cols-2 gap-4 text-xs">
               <label className="space-y-1.5">
                 <span>Theme</span>

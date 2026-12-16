@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Database, FileText, Search, ShieldAlert, Trash2, Upload } from 'lucide-react';
 import MarkdownView from '../components/MarkdownView';
 import { api, uploadFile } from '../services/api';
 
 export default function KnowledgeBase({ selectedProvider, selectedModel, responseLanguage = 'auto' }) {
+  const { t } = useTranslation();
   const [docs, setDocs] = useState([]);
   const [consentOnUpload, setConsentOnUpload] = useState(false);
   const [query, setQuery] = useState('');
@@ -89,17 +91,17 @@ export default function KnowledgeBase({ selectedProvider, selectedModel, respons
       <div className="max-w-6xl mx-auto space-y-6">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Database className="w-6 h-6 text-violet-400" /> Knowledge Base & RAG
+            <Database className="w-6 h-6 text-violet-400" /> {t('knowledge.title', 'Knowledge Base & RAG')}
           </h1>
           <p className="text-xs nexus-muted mt-1">
-            Upload PDF, DOCX, TXT, CSV, JSON, or Markdown files. Strict per-user isolation and untrusted-document prompt protection enabled.
+            {t('knowledge.subtitle', 'Upload PDF, DOCX, TXT, CSV, JSON, or Markdown files. Strict per-user isolation and untrusted-document prompt protection enabled.')}
           </p>
         </div>
 
         <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2.5">
           <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            Privacy notice: Local indexing & excerpt search never leave your server. Grant "External AI Consent" on a document only if you want retrieved excerpts sent to an external free AI provider for answer synthesis.
+            {t('knowledge.securityBanner', 'Uploaded documents are stored per user, treated as untrusted data (not system instructions), and never sent to external AI APIs without your consent toggle.')}
           </span>
         </div>
 
@@ -109,7 +111,7 @@ export default function KnowledgeBase({ selectedProvider, selectedModel, respons
         <div className="grid lg:grid-cols-3 gap-6">
           <div className="space-y-4">
             <div className="p-5 rounded-2xl nexus-card border space-y-3">
-              <h2 className="font-semibold text-sm">Upload Document</h2>
+              <h2 className="font-semibold text-sm">{t('knowledge.uploadLabel', 'Upload Document')}</h2>
               <label className="flex items-start gap-2 text-xs nexus-muted cursor-pointer">
                 <input
                   type="checkbox"
@@ -117,7 +119,7 @@ export default function KnowledgeBase({ selectedProvider, selectedModel, respons
                   onChange={(e) => setConsentOnUpload(e.target.checked)}
                   className="mt-0.5 accent-violet-500"
                 />
-                <span>Allow sending retrieved excerpts from this file to external AI providers</span>
+                <span>{t('knowledge.consentCheckbox', 'Allow external AI synthesis on uploaded document')}</span>
               </label>
               <label className="block border-2 border-dashed border-[var(--border-color)] hover:border-violet-500 rounded-2xl p-6 text-center cursor-pointer transition">
                 <Upload className="w-6 h-6 mx-auto text-violet-400 mb-2" />
@@ -130,7 +132,7 @@ export default function KnowledgeBase({ selectedProvider, selectedModel, respons
             <div className="p-4 rounded-2xl nexus-card border space-y-2.5">
               <h3 className="font-semibold text-xs uppercase tracking-wider nexus-muted">Your Indexed Documents ({docs.length})</h3>
               {docs.length === 0 ? (
-                <p className="text-xs nexus-muted">No documents uploaded yet.</p>
+                <p className="text-xs nexus-muted">{t('knowledge.noDocs', 'No documents uploaded yet.')}</p>
               ) : (
                 docs.map((d) => (
                   <div key={d.id} className="p-3 rounded-xl nexus-surface border space-y-2 text-xs">
@@ -165,13 +167,13 @@ export default function KnowledgeBase({ selectedProvider, selectedModel, respons
 
           <div className="lg:col-span-2 space-y-4">
             <form onSubmit={runQuery} className="p-5 rounded-2xl nexus-card border space-y-3">
-              <h2 className="font-semibold text-sm">Query Your Knowledge Base</h2>
+              <h2 className="font-semibold text-sm">{t('knowledge.askTitle', 'Ask Your Documents')}</h2>
               <div className="flex gap-2">
                 <input
                   required
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Ask a question about your uploaded documents…"
+                  placeholder={t('knowledge.queryPlaceholder', 'Ask a question across your uploaded Knowledge Base…')}
                   className="flex-1 px-3.5 py-2.5 rounded-xl nexus-surface border text-sm focus:outline-none focus:border-violet-500"
                 />
                 <button
@@ -179,7 +181,7 @@ export default function KnowledgeBase({ selectedProvider, selectedModel, respons
                   disabled={busy || !query.trim()}
                   className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
                 >
-                  <Search className="w-4 h-4" /> Search
+                  <Search className="w-4 h-4" /> {t('common.search', 'Search')}
                 </button>
               </div>
               <label className="inline-flex items-center gap-2 text-xs nexus-muted cursor-pointer">

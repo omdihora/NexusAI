@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { NavLink } from 'react-router-dom';
 import {
   Archive,
@@ -68,6 +69,7 @@ export default function Sidebar({
   onToggleArchived,
   onLogout,
 }) {
+  const { t } = useTranslation();
   const [editingId, setEditingId] = useState(null);
   const [draftTitle, setDraftTitle] = useState('');
 
@@ -78,15 +80,15 @@ export default function Sidebar({
   );
 
   const navItems = [
-    { to: '/app/chat', label: 'AI Chat', icon: MessageSquare },
-    { to: '/app/agents', label: 'AI Agents', icon: Bot },
-    { to: '/app/arena', label: 'Model Arena', icon: Swords },
-    { to: '/app/research', label: 'Research', icon: Globe },
-    { to: '/app/knowledge', label: 'Knowledge Base', icon: Database },
-    { to: '/app/prompts', label: 'Prompt Library', icon: BookOpen },
-    { to: '/app/saved', label: 'Saved Responses', icon: Bookmark },
-    ...(isAdmin ? [{ to: '/admin', label: 'Admin Console', icon: ShieldAlert }] : []),
-    { to: '/app/settings', label: 'Settings', icon: Settings },
+    { to: '/app/chat', label: t('nav.aiChat', 'AI Chat'), icon: MessageSquare },
+    { to: '/app/agents', label: t('nav.aiAgents', 'AI Agents'), icon: Bot },
+    { to: '/app/arena', label: t('nav.modelArena', 'Model Arena'), icon: Swords },
+    { to: '/app/research', label: t('nav.research', 'Research'), icon: Globe },
+    { to: '/app/knowledge', label: t('nav.knowledgeBase', 'Knowledge Base'), icon: Database },
+    { to: '/app/prompts', label: t('nav.promptLibrary', 'Prompt Library'), icon: BookOpen },
+    { to: '/app/saved', label: t('nav.savedResponses', 'Saved Responses'), icon: Bookmark },
+    ...(isAdmin ? [{ to: '/admin', label: t('nav.adminConsole', 'Admin Console'), icon: ShieldAlert }] : []),
+    { to: '/app/settings', label: t('nav.settings', 'Settings'), icon: Settings },
   ];
 
   return (
@@ -109,7 +111,7 @@ export default function Sidebar({
             type="button"
             onClick={onClose}
             className="lg:hidden p-1.5 rounded-lg hover:bg-violet-500/10"
-            aria-label="Close sidebar"
+            aria-label={t('sidebar.closeSidebar', 'Close sidebar')}
           >
             <X className="w-4 h-4" />
           </button>
@@ -124,7 +126,7 @@ export default function Sidebar({
             }}
             className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white font-medium text-sm flex items-center justify-center gap-2 shadow-lg shadow-violet-600/20 transition"
           >
-            <Plus className="w-4 h-4" /> New Chat
+            <Plus className="w-4 h-4" /> {t('sidebar.newChat', 'New Chat')}
           </button>
 
           <div className="relative">
@@ -135,7 +137,7 @@ export default function Sidebar({
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search conversations…"
+              placeholder={t('sidebar.searchConversations', 'Search conversations…')}
               className="w-full pl-8 pr-3 py-1.5 rounded-lg text-xs nexus-card border focus:outline-none focus:border-violet-500"
             />
           </div>
@@ -167,25 +169,25 @@ export default function Sidebar({
         </nav>
 
         <div className="px-3 pt-3 pb-1 flex items-center justify-between text-[11px] uppercase tracking-wider nexus-muted">
-          <span>{showArchived ? 'Archived Chats' : 'Chat History'}</span>
+          <span>{showArchived ? t('sidebar.archivedChats', 'Archived Chats') : t('sidebar.chatHistory', 'Chat History')}</span>
           <button
             type="button"
             onClick={onToggleArchived}
             className="hover:text-violet-400 inline-flex items-center gap-1"
-            title="Toggle archived conversations"
+            title={t('sidebar.toggleArchived', 'Toggle archived conversations')}
           >
             <Archive className="w-3 h-3" />
-            {showArchived ? 'Active' : 'Archived'}
+            {showArchived ? t('common.active', 'Active') : t('common.archived', 'Archived')}
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-3">
           {grouped.length === 0 ? (
-            <p className="text-xs nexus-muted px-3 py-2">No conversations yet.</p>
+            <p className="text-xs nexus-muted px-3 py-2">{t('sidebar.noConversations', 'No conversations yet.')}</p>
           ) : (
             grouped.map(([label, list]) => (
               <div key={label} className="space-y-1">
-                <div className="px-2 text-[11px] font-medium nexus-muted">{label}</div>
+                <div className="px-2 text-[11px] font-medium nexus-muted">{t(`sidebar.groups.${label}`, label)}</div>
                 {list.map((c) => (
                   <div
                     key={c.id}
@@ -235,7 +237,8 @@ export default function Sidebar({
                               setEditingId(c.id);
                               setDraftTitle(c.title);
                             }}
-                            aria-label="Rename"
+                            aria-label={t('sidebar.rename', 'Rename')}
+                            title={t('sidebar.rename', 'Rename')}
                             className="p-0.5 hover:text-violet-400"
                           >
                             <Edit3 className="w-3 h-3" />
@@ -243,7 +246,8 @@ export default function Sidebar({
                           <button
                             type="button"
                             onClick={() => onPatchConv(c.id, { is_pinned: !c.is_pinned })}
-                            aria-label="Pin"
+                            aria-label={t('sidebar.pin', 'Pin')}
+                            title={t('sidebar.pin', 'Pin')}
                             className="p-0.5 hover:text-violet-400"
                           >
                             <Pin className="w-3 h-3" />
@@ -251,7 +255,8 @@ export default function Sidebar({
                           <button
                             type="button"
                             onClick={() => onPatchConv(c.id, { is_archived: !c.is_archived })}
-                            aria-label="Archive"
+                            aria-label={t('sidebar.archive', 'Archive')}
+                            title={t('sidebar.archive', 'Archive')}
                             className="p-0.5 hover:text-cyan-400"
                           >
                             <Archive className="w-3 h-3" />
@@ -259,8 +264,8 @@ export default function Sidebar({
                           <button
                             type="button"
                             onClick={() => onPatchConv(c.id, { shared_with_admin: !c.shared_with_admin })}
-                            aria-label="Share with Support"
-                            title={c.shared_with_admin ? 'Shared with admin support (click to revoke)' : 'Share conversation for admin support review'}
+                            aria-label={t('sidebar.shareSupport', 'Share with Support')}
+                            title={c.shared_with_admin ? t('sidebar.stopSharing', 'Stop sharing') : t('sidebar.shareSupport', 'Share with Admin Support')}
                             className={`p-0.5 ${c.shared_with_admin ? 'text-emerald-400' : 'hover:text-emerald-400'}`}
                           >
                             <Share2 className="w-3 h-3" />
@@ -268,7 +273,8 @@ export default function Sidebar({
                           <button
                             type="button"
                             onClick={() => onDeleteConv(c.id)}
-                            aria-label="Delete"
+                            aria-label={t('sidebar.deleteConv', 'Delete')}
+                            title={t('sidebar.deleteConv', 'Delete')}
                             className="p-0.5 hover:text-rose-400"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -298,7 +304,7 @@ export default function Sidebar({
             onClick={onLogout}
             className="w-full py-2 px-3 rounded-xl border border-[var(--border-color)] hover:border-rose-500/50 hover:text-rose-400 text-xs flex items-center justify-center gap-2 transition"
           >
-            <LogOut className="w-3.5 h-3.5" /> Sign out
+            <LogOut className="w-3.5 h-3.5" /> {t('nav.logout', 'Sign out')}
           </button>
         </div>
       </aside>

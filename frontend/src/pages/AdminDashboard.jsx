@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ShieldAlert } from 'lucide-react';
 import { api } from '../services/api';
 
 export default function AdminDashboard() {
+  const { t } = useTranslation();
   const [stats, setStats] = useState(null);
   const [error, setError] = useState('');
 
@@ -22,16 +24,16 @@ export default function AdminDashboard() {
   }
 
   if (!stats) {
-    return <div className="p-6 text-sm nexus-muted">Loading administrator telemetry…</div>;
+    return <div className="p-6 text-sm nexus-muted">{t('common.loading', 'Loading…')}</div>;
   }
 
   const cards = [
-    ['Total Users', stats.summary.total_users],
-    ['Verified Users', stats.summary.verified_users],
-    ['Conversations', stats.summary.total_conversations],
-    ['Messages', stats.summary.total_messages],
-    ['Documents', stats.summary.total_documents],
-    ['API Errors', stats.summary.total_api_errors],
+    [t('admin.nav.users', 'Users'), stats.summary.total_users],
+    [t('common.active', 'Active'), stats.summary.verified_users],
+    [t('sidebar.chatHistory', 'Chat History'), stats.summary.total_conversations],
+    [t('nav.aiChat', 'Messages'), stats.summary.total_messages],
+    [t('nav.knowledgeBase', 'Knowledge Base'), stats.summary.total_documents],
+    [t('admin.nav.ai', 'AI Errors'), stats.summary.total_api_errors],
   ];
 
   return (
@@ -39,7 +41,7 @@ export default function AdminDashboard() {
       <div className="max-w-6xl mx-auto space-y-6">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
-            <ShieldAlert className="w-6 h-6 text-violet-400" /> Administrator Analytics
+            <ShieldAlert className="w-6 h-6 text-violet-400" /> {t('admin.portalTitle', 'Nexus Admin')}
           </h1>
           <p className="text-xs nexus-muted mt-1">Real-time metrics queried directly from Django ORM records.</p>
         </div>

@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Award, Check, Copy, Play, Swords, Trash2 } from 'lucide-react';
 import MarkdownView from '../components/MarkdownView';
 import { api } from '../services/api';
 
 export default function ModelArena({ modelsCatalog, responseLanguage = 'auto' }) {
+  const { t } = useTranslation();
   const availableModels = useMemo(
     () => (modelsCatalog?.models || []).filter((m) => m.available),
     [modelsCatalog]
@@ -84,10 +86,10 @@ export default function ModelArena({ modelsCatalog, responseLanguage = 'auto' })
       <div className="max-w-6xl mx-auto space-y-6">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Swords className="w-6 h-6 text-violet-400" /> Model Arena
+            <Swords className="w-6 h-6 text-violet-400" /> {t('arena.title', 'Model Arena')}
           </h1>
           <p className="text-xs nexus-muted mt-1">
-            Compare 2 or 3 configured models with active API keys in parallel, inspect latency and token counts, and vote for the best answer.
+            {t('arena.subtitle', 'Compare 2 or 3 configured models with active API keys in parallel, inspect latency and token counts, and vote for the best answer.')}
           </p>
         </div>
 
@@ -96,11 +98,11 @@ export default function ModelArena({ modelsCatalog, responseLanguage = 'auto' })
         <form onSubmit={runArena} className="p-5 rounded-2xl nexus-card border space-y-4">
           <div className="space-y-2">
             <div className="text-xs font-semibold">
-              Select 2–3 configured models ({selected.length}/3 selected)
+              {t('arena.selectModels', 'Select 2–3 configured models ({{count}}/3 selected)', { count: selected.length })}
             </div>
             {availableModels.length === 0 ? (
               <p className="text-xs nexus-muted">
-                No models are currently active. Add an API key in backend/.env (or enable CONFIRM_*_FREE=true for Groq, Gemini, SambaNova, or NVIDIA).
+                {t('arena.noActiveModels', 'No models are currently active. Add an API key in backend/.env.')}
               </p>
             ) : (
               <div className="flex flex-wrap gap-2">
@@ -131,7 +133,7 @@ export default function ModelArena({ modelsCatalog, responseLanguage = 'auto' })
             required
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Enter a shared prompt to benchmark across selected models…"
+            placeholder={t('arena.promptPlaceholder', 'Enter a shared prompt to benchmark across selected models…')}
             className="w-full p-3 rounded-xl nexus-surface border text-sm focus:outline-none focus:border-violet-500"
           />
 
@@ -140,7 +142,7 @@ export default function ModelArena({ modelsCatalog, responseLanguage = 'auto' })
             disabled={busy || selected.length < 2 || !prompt.trim()}
             className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-2 disabled:opacity-50"
           >
-            <Play className="w-4 h-4" /> {busy ? 'Running Parallel Comparison…' : 'Compare Models'}
+            <Play className="w-4 h-4" /> {busy ? t('arena.running', 'Comparing models…') : t('arena.runComparison', 'Run Comparison')}
           </button>
         </form>
 

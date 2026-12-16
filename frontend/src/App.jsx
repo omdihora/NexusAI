@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldAlert, Sparkles } from 'lucide-react';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { getUiLanguageMode, setUiLanguagePreference } from './i18n';
 import AdminPortal from './pages/AdminPortal';
 import AgentsWorkspace from './pages/AgentsWorkspace';
 import AuthPage from './pages/AuthPage';
@@ -44,9 +46,16 @@ function WorkspaceShell() {
   const [selectedModel, setSelectedModel] = useState('');
   const [notifications, setNotifications] = useState([]);
   const [prefillPrompt, setPrefillPrompt] = useState('');
+  const [uiLanguage, setUiLanguage] = useState(() => getUiLanguageMode());
   const [responseLanguage, setResponseLanguage] = useState(
     () => localStorage.getItem('nexus_response_language') || 'auto'
   );
+
+  const handleChangeUiLanguage = useCallback((code) => {
+    const next = code || 'auto';
+    setUiLanguage(next);
+    setUiLanguagePreference(next).catch(() => {});
+  }, []);
 
   const handleChangeResponseLanguage = useCallback((code) => {
     setResponseLanguage(code || 'auto');
@@ -128,6 +137,8 @@ function WorkspaceShell() {
           }}
           responseLanguage={responseLanguage}
           onChangeResponseLanguage={handleChangeResponseLanguage}
+          uiLanguage={uiLanguage}
+          onChangeUiLanguage={handleChangeUiLanguage}
           notifications={notifications}
           onRefreshNotifications={refreshNotifications}
           user={user}
@@ -204,11 +215,12 @@ function WorkspaceShell() {
 }
 
 function AdminRoute({ children }) {
+  const { t } = useTranslation();
   const { user, isAdmin, ready, logout } = useAuth();
   if (!ready) {
     return (
       <div className="h-screen flex items-center justify-center gap-2 text-sm nexus-muted">
-        <Sparkles className="w-5 h-5 text-violet-400 animate-spin" /> Verifying authorization…
+        <Sparkles className="w-5 h-5 text-violet-400 animate-spin" /> {t('common.verifyingAuth', 'Verifying authorization…')}
       </div>
     );
   }
@@ -219,20 +231,20 @@ function AdminRoute({ children }) {
           <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
             <ShieldAlert className="w-6 h-6 text-rose-400" />
           </div>
-          <h1 className="text-lg font-bold">403 · Restricted Administrator Console</h1>
+          <h1 className="text-lg font-bold">{t('admin.restrictedTitle', '403 · Restricted Access')}</h1>
           <p className="text-xs nexus-muted">
-            Currently signed in as <span className="text-white font-semibold">{user.email}</span> (Role: {user.role || 'user'}). Regular user accounts cannot access administrator dashboards, telemetry, or controls.
+            {t('admin.restrictedBody', 'Regular user accounts cannot access administrator dashboards, telemetry, or controls.')}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
             <Link to="/app/chat" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
-              Return to Chat
+              {t('admin.returnChat', 'Return to Chat')}
             </Link>
             <button
               type="button"
               onClick={() => logout()}
               className="px-4 py-2 rounded-xl border border-[var(--border-color)] hover:border-cyan-400 text-xs font-semibold text-cyan-300"
             >
-              Sign Out &amp; Switch Account
+              {t('admin.signOutSwitch', 'Sign Out & Switch Account')}
             </button>
           </div>
         </div>

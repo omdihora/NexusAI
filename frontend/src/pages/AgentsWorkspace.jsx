@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Bot, CheckCircle2, Clock, Play, Plus, ShieldCheck, Trash2, XCircle } from 'lucide-react';
 import MarkdownView from '../components/MarkdownView';
 import { api } from '../services/api';
 
 export default function AgentsWorkspace({ selectedProvider, selectedModel, responseLanguage = 'auto' }) {
+  const { t } = useTranslation();
   const [agents, setAgents] = useState({ predefined: [], custom: [] });
   const [executions, setExecutions] = useState([]);
   const [selectedSlug, setSelectedSlug] = useState('coding-agent');
@@ -105,10 +107,10 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold flex items-center gap-2">
-              <Bot className="w-6 h-6 text-violet-400" /> AI Agents Workspace
+              <Bot className="w-6 h-6 text-violet-400" /> {t('agents.title', 'AI Agents Workspace')}
             </h1>
             <p className="text-xs nexus-muted mt-1">
-              10 specialized predefined agents plus custom database-persisted agents with controlled multi-step workflows.
+              {t('agents.subtitle', '10 specialized predefined agents plus custom database-persisted agents with controlled multi-step workflows.')}
             </p>
           </div>
           <button
@@ -116,7 +118,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
             onClick={() => setShowBuilder((v) => !v)}
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-1.5"
           >
-            <Plus className="w-4 h-4" /> {showBuilder ? 'Close Builder' : 'Create Custom Agent'}
+            <Plus className="w-4 h-4" /> {showBuilder ? t('agents.closeBuilder', 'Close Builder') : t('agents.createCustom', 'Create Custom Agent')}
           </button>
         </div>
 
@@ -124,17 +126,17 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
 
         {showBuilder && (
           <form onSubmit={handleCreateCustom} className="p-5 rounded-2xl nexus-card border space-y-4">
-            <h2 className="font-semibold text-sm">Custom Agent Builder</h2>
+            <h2 className="font-semibold text-sm">{t('agents.builderTitle', 'Custom Agent Builder')}</h2>
             <div className="grid sm:grid-cols-2 gap-3">
               <input
                 required
-                placeholder="Agent name"
+                placeholder={t('agents.agentNamePlaceholder', 'Agent name')}
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 className="px-3 py-2 rounded-xl nexus-surface border text-sm"
               />
               <input
-                placeholder="Short description"
+                placeholder={t('agents.descPlaceholder', 'Short description')}
                 value={form.description}
                 onChange={(e) => setForm({ ...form, description: e.target.value })}
                 className="px-3 py-2 rounded-xl nexus-surface border text-sm"
@@ -143,14 +145,14 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
             <textarea
               required
               rows={3}
-              placeholder="System prompt (role, expertise, safety rules)"
+              placeholder={t('agents.sysPromptPlaceholder', 'System prompt (role, expertise, safety rules)')}
               value={form.system_prompt}
               onChange={(e) => setForm({ ...form, system_prompt: e.target.value })}
               className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
             />
             <textarea
               rows={2}
-              placeholder="Additional instructions (optional)"
+              placeholder={t('agents.instructionsPlaceholder', 'Additional instructions (optional)')}
               value={form.instructions}
               onChange={(e) => setForm({ ...form, instructions: e.target.value })}
               className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
@@ -181,7 +183,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
               </label>
             </div>
             <button type="submit" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
-              Save Custom Agent
+              {t('agents.createAgentBtn', 'Create Agent')}
             </button>
           </form>
         )}
@@ -238,18 +240,18 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                   required
                   value={objective}
                   onChange={(e) => setObjective(e.target.value)}
-                  placeholder={`Describe an objective for ${currentAgent.name}…`}
+                  placeholder={t('agents.objectivePlaceholder', 'Describe the task objective for this agent…')}
                   className="w-full p-3 rounded-xl nexus-surface border text-sm focus:outline-none focus:border-violet-500"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap gap-4 text-xs nexus-muted">
                     <label className="inline-flex items-center gap-2 cursor-pointer">
                       <input type="checkbox" checked={useRag} onChange={(e) => setUseRag(e.target.checked)} className="accent-violet-500" />
-                      Ground with Knowledge Base
+                      {t('agents.useRagLabel', 'Ground with Knowledge Base (RAG)')}
                     </label>
                     <label className="inline-flex items-center gap-2 cursor-pointer">
                       <input type="checkbox" checked={requireConfirm} onChange={(e) => setRequireConfirm(e.target.checked)} className="accent-violet-500" />
-                      Require confirmation gate
+                      {t('agents.requireConfirmLabel', 'Require manual confirmation before execution')}
                     </label>
                   </div>
                   <button
@@ -257,7 +259,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                     disabled={busy || !objective.trim()}
                     className="px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
                   >
-                    <Play className="w-3.5 h-3.5" /> {busy ? 'Running…' : 'Execute Workflow'}
+                    <Play className="w-3.5 h-3.5" /> {busy ? t('agents.running', 'Running…') : t('agents.runAgent', 'Run Agent')}
                   </button>
                 </div>
               </form>
@@ -300,7 +302,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                       onClick={() => handleConfirm(ex.id)}
                       className="px-4 py-2 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5"
                     >
-                      <ShieldCheck className="w-4 h-4" /> Confirm & Run AI Synthesis
+                      <ShieldCheck className="w-4 h-4" /> {t('agents.approveConfirm', 'Approve & Execute Step')}
                     </button>
                   )}
 

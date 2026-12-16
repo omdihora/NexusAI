@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, Globe, Search, X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { Check, ChevronDown, Globe, Languages, Search, X } from 'lucide-react';
 import { LANGUAGE_CATALOG, getLanguageInfo } from '../utils/languages';
 
 export default function LanguageSelector({
@@ -9,27 +10,42 @@ export default function LanguageSelector({
   compact = false,
   align = 'left',
   label = 'Response language',
+  autoLabel = '',
+  prefixBadge = '',
+  variant = 'ai', // 'ui' | 'ai'
   className = '',
 }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const rootRef = useRef(null);
   const searchRef = useRef(null);
 
+  const resolvedAutoLabel =
+    autoLabel ||
+    (variant === 'ui' ? t('language.autoDetect', 'Auto Detect (Browser)') : t('language.autoAi', 'Auto Lang'));
+
   const options = useMemo(() => {
     const base = includeAuto ? LANGUAGE_CATALOG : LANGUAGE_CATALOG.filter((l) => l.code !== 'auto');
+    const mapped = base.map((l) =>
+      l.code === 'auto' ? { ...l, name: resolvedAutoLabel, native_name: 'Auto' } : l
+    );
     const q = query.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
+    if (!q) return mapped;
+    return mapped.filter(
       (l) =>
         l.name.toLowerCase().includes(q) ||
         l.native_name.toLowerCase().includes(q) ||
         l.code.toLowerCase().includes(q) ||
         l.group.toLowerCase().includes(q)
     );
-  }, [includeAuto, query]);
+  }, [includeAuto, query, resolvedAutoLabel]);
 
-  const active = getLanguageInfo(value);
+  const rawActive = getLanguageInfo(value);
+  const active =
+    rawActive.code === 'auto'
+      ? { ...rawActive, name: resolvedAutoLabel, native_name: variant === 'ui' ? 'Auto' : t('language.autoAi', 'Auto Lang') }
+      : rawActive;
 
   useEffect(() => {
     const onDocClick = (e) => {
@@ -56,6 +72,8 @@ export default function LanguageSelector({
     }
   }, [open]);
 
+  const Icon = variant === 'ui' ? Languages : Globe;
+
   return (
     <div ref={rootRef} className={`relative inline-block ${className}`}>
       <button
@@ -66,12 +84,17 @@ export default function LanguageSelector({
         className={`inline-flex items-center justify-between gap-1.5 rounded-xl nexus-surface border border-[var(--border-color)] hover:border-violet-500/60 transition text-xs ${
           compact ? 'px-2.5 py-1.5' : 'w-full px-3 py-2 text-sm'
         }`}
-        title={`Output language: ${active.name}`}
+        title={`${label}: ${active.name}`}
       >
         <span className="inline-flex items-center gap-1.5 truncate">
-          <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <Icon className={`w-3.5 h-3.5 shrink-0 ${variant === 'ui' ? 'text-violet-400' : 'text-cyan-400'}`} />
+          {prefixBadge && (
+            <span className="text-[10px] font-semibold uppercase tracking-wider nexus-muted hidden sm:inline">
+              {prefixBadge}:
+            </span>
+          )}
           <span className="truncate font-medium">
-            {compact ? (active.code === 'auto' ? 'Auto Lang' : active.native_name) : `${active.name} (${active.native_name})`}
+            {compact ? (active.code === 'auto' ? resolvedAutoLabel : active.native_name) : `${active.name} (${active.native_name})`}
           </span>
         </span>
         <ChevronDown className={`w-3.5 h-3.5 nexus-muted shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
@@ -90,7 +113,7 @@ export default function LanguageSelector({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search language (Hindi, Arabic, Hinglish…)"
+              placeholder={t('language.searchPlaceholder', 'Search language (Hindi, Arabic, Hinglish…)')}
               className="w-full bg-transparent text-xs focus:outline-none"
             />
             {query && (
@@ -107,7 +130,9 @@ export default function LanguageSelector({
 
           <div className="max-h-64 overflow-y-auto p-1.5 space-y-0.5">
             {options.length === 0 ? (
-              <div className="px-3 py-4 text-xs nexus-muted text-center">No matching languages.</div>
+              <div className="px-3 py-4 text-xs nexus-muted text-center">
+                {t('language.noMatches', 'No matching languages.')}
+              </div>
             ) : (
               options.map((lang) => {
                 const selected = lang.code === active.code;
@@ -128,7 +153,7 @@ export default function LanguageSelector({
                         <span>{lang.name}</span>
                         {lang.rtl && (
                           <span className="text-[9px] px-1 py-0.2 rounded bg-cyan-500/15 text-cyan-400 font-semibold">
-                            RTL
+                            {t('language.rtlTag', 'RTL')}
                           </span>
                         )}
                       </div>
@@ -145,3 +170,4 @@ export default function LanguageSelector({
     </div>
   );
 }
+
