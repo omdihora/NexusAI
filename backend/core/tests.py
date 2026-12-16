@@ -229,6 +229,8 @@ class NexusPlatformTests(TestCase):
             {
                 'RESEND_API_KEY': 're_secret_test_12345',
                 'RESEND_FROM_EMAIL': 'onboarding@resend.dev',
+                'BREVO_API_KEY': '',
+                'EMAIL_WEBHOOK_URL': '',
                 'EMAIL_HOST_USER': 'sender@gmail.com',
                 'EMAIL_HOST_PASSWORD': 'app-password-16ch',
                 'RESEND_FREE_DAILY_LIMIT': '100',

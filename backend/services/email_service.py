@@ -308,6 +308,7 @@ def send_nexus_email(
             # 1. Free HTTPS fallback via Brevo HTTP API (port 443 works on Render Free Tier; allows single verified Gmail sender)
             brevo_key = os.getenv('BREVO_API_KEY', '').strip()
             brevo_sender = (os.getenv('BREVO_SENDER_EMAIL', '') or os.getenv('EMAIL_HOST_USER', '')).strip()
+            brevo_err = ''
             if brevo_key and brevo_sender:
                 try:
                     b_resp = requests.post(
@@ -336,8 +337,9 @@ def send_nexus_email(
                             'from_email': brevo_sender,
                             'credits_used': 0,
                         }
-                except Exception:
-                    pass
+                    brevo_err = f'Brevo HTTP {b_resp.status_code}: {b_resp.text[:140]}'
+                except Exception as exc_b:
+                    brevo_err = f'Brevo error: {str(exc_b)[:140]}'
 
             # 2. Free HTTPS Email Webhook fallback (port 443; e.g., Google Apps Script Gmail relay)
             webhook_url = os.getenv('EMAIL_WEBHOOK_URL', '').strip()
@@ -364,6 +366,11 @@ def send_nexus_email(
                         }
                 except Exception:
                     pass
+
+            if brevo_err:
+                raise EmailDeliveryError(
+                    f'Resend testing mode rejected recipient and {brevo_err}. Check Brevo Senders / Authorized IPs.'
+                )
 
             # 3. Traditional SMTP fallback (works locally or on paid Render plans; Render Free Tier blocks ports 25/465/587)
             smtp_user = (os.getenv('EMAIL_HOST_USER', '') or getattr(settings, 'EMAIL_HOST_USER', '')).strip()
