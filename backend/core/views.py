@@ -1582,11 +1582,24 @@ def _serialize_attachment(att: ConversationAttachment, include_full: bool = Fals
     return out
 
 
+_MOJIBAKE_CUES = ('â\x80', 'à¤', 'à¥', 'àª', 'à«', 'Ø§', 'Ø¨', 'Ù\x8a', 'Ù\x85', 'Ã©', 'Ã¨', 'Ã±', 'Ã¶', 'Ã¼')
+
+
+def _repair_mojibake(text: str) -> str:
+    if not text or not any(c in text for c in _MOJIBAKE_CUES):
+        return text
+    try:
+        fixed = text.encode('latin-1').decode('utf-8')
+        return fixed
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return text
+
+
 def _serialize_msg(m: Message) -> dict:
     return {
         'id': m.id,
         'role': m.role,
-        'content': m.content,
+        'content': _repair_mojibake(m.content),
         'model': m.model,
         'feedback': m.feedback,
         'duration_ms': m.duration_ms,
@@ -1981,6 +1994,8 @@ def chat_stream(r, pk):
             'is_translation': lang_ctx['is_translation'],
             'rtl': lang_ctx['rtl'],
         }
+        # Send an immediate SSE heartbeat so reverse proxies (Render/Cloudflare) keep the stream open while providers initialize
+        yield ": nexus-stream-open\n\n"
         try:
             if visual_parts:
                 gem_candidates = []

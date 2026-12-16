@@ -448,17 +448,18 @@ def reply(provider: str, messages: list[dict], model_id: str | None = None, temp
     url, headers, payload = _build_request(provider, chosen_model, messages, temperature, max_tokens, stream=False)
     t0 = time.monotonic()
     try:
-        r = requests.post(url, headers=headers, json=payload, timeout=45)
+        r = requests.post(url, headers=headers, json=payload, timeout=(10, 45))
     except requests.RequestException as exc:
         dur = int((time.monotonic() - t0) * 1000)
         _log_usage(user, provider, chosen_model, endpoint, 503, dur, False, error_message=str(exc), lang_meta=lang_meta)
         raise ValueError('Network error reaching AI provider. No paid fallback was used.')
     dur = int((time.monotonic() - t0) * 1000)
+    r.encoding = 'utf-8'
     if r.status_code != 200:
         msg = _format_provider_error(r.status_code, r.text)
         _log_usage(user, provider, chosen_model, endpoint, r.status_code, dur, False, error_message=msg, lang_meta=lang_meta)
         raise ValueError(msg)
-    data = r.json()
+    data = json.loads(r.content.decode('utf-8', errors='replace'))
     choices = data.get('choices') or [{}]
     content = _extract_message_text(choices[0].get('message') or {})
     usage = data.get('usage') or {}
@@ -480,17 +481,20 @@ def stream_reply(provider: str, messages: list[dict], model_id: str | None = Non
     emitted_content = False
     reasoning_chunks = []
     try:
-        with requests.post(url, headers=headers, json=payload, stream=True, timeout=60) as r:
+        with requests.post(url, headers=headers, json=payload, stream=True, timeout=(10, 60)) as r:
+            r.encoding = 'utf-8'
             if r.status_code != 200:
                 dur = int((time.monotonic() - t0) * 1000)
                 msg = _format_provider_error(r.status_code, r.text)
                 _log_usage(user, provider, chosen_model, 'chat_stream', r.status_code, dur, False, error_message=msg, lang_meta=lang_meta)
                 raise ValueError(msg)
-            for raw_line in r.iter_lines(decode_unicode=True):
+            # Always decode raw SSE bytes strictly as UTF-8 so Indic/RTL/Unicode never becomes Latin-1 mojibake
+            for raw_line in r.iter_lines(decode_unicode=False):
                 if not raw_line:
                     continue
-                if raw_line.startswith('data: '):
-                    data_str = raw_line[6:].strip()
+                line = raw_line.decode('utf-8', errors='replace') if isinstance(raw_line, (bytes, bytearray)) else str(raw_line)
+                if line.startswith('data:'):
+                    data_str = line[5:].strip()
                     if data_str == '[DONE]':
                         break
                     try:

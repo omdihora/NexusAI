@@ -1326,3 +1326,36 @@ class UniversalMultilingualTests(TestCase):
         self.assertGreaterEqual(ml_stats['non_english_requests'], 4)
         self.assertTrue(any(row['target_language'] == 'ar' for row in ml_stats['target_languages']))
         self.assertNotIn('Welcome to Nexus AI', json.dumps(ml_stats))
+
+    def test_sse_utf8_decoding_without_charset_and_mojibake_repair(self):
+        import json
+        from core.views import _repair_mojibake
+        from services.ai_providers.providers import stream_reply
+
+        # 1. Existing DB mojibake repair heals ISO-8859-1 decoded UTF-8 safely
+        corrupted_hi = 'नमस्ते! मैं आपकी मदद कैसे कर सकता हूँ?'.encode('utf-8').decode('latin-1')
+        self.assertEqual(_repair_mojibake(corrupted_hi), 'नमस्ते! मैं आपकी मदद कैसे कर सकता हूँ?')
+        corrupted_en = 'Hey, I’m doing great!'.encode('utf-8').decode('latin-1')
+        self.assertEqual(_repair_mojibake(corrupted_en), 'Hey, I’m doing great!')
+
+        # 2. Upstream SSE returning text/event-stream without charset=utf-8 must decode cleanly as UTF-8
+        class FakeSSEResponse:
+            status_code = 200
+            encoding = 'ISO-8859-1'
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def iter_lines(self, decode_unicode=False):
+                assert decode_unicode is False
+                chunks = [
+                    b'data: {"choices":[{"delta":{"content":"Hey, I\xe2\x80\x99m good! \xe0\xa4\xa8\xe0\xa4\xae\xe0\xa4\xb8\xe0\xa5\x8d\xe0\xa4\xa4\xe0\xa5\x87"}}]}',
+                    b'data: [DONE]',
+                ]
+                for ch in chunks:
+                    yield ch
+
+        with patch.dict(os.environ, {'OPENROUTER_API_KEY': 'sk-or-test'}, clear=False), \
+             patch('services.ai_providers.providers.requests.post', return_value=FakeSSEResponse()):
+            out = ''.join(stream_reply('openrouter', [{'role': 'user', 'content': 'hi'}]))
+        self.assertEqual(out, 'Hey, I’m good! नमस्ते')

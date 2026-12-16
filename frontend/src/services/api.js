@@ -205,13 +205,44 @@ export async function streamConversationMessage(conversationId, payload, handler
       });
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
-      const target = API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : 'backend');
-      throw new Error(`Cannot reach backend stream (${target}). Wait briefly for Render wake-up and Retry.`);
+      return null;
     }
   };
 
   let tok = getCsrfToken() || (await fetchFreshCsrf());
   let res = await sendStream(tok);
+  if (!res) {
+    // Retry once after waking /health/, then fall back gracefully to non-streaming chat POST
+    await new Promise((r) => setTimeout(r, 1500));
+    await fetch(apiUrl('/health/'), { credentials: 'include', signal }).catch(() => null);
+    tok = getCsrfToken() || (await fetchFreshCsrf().catch(() => tok));
+    res = await sendStream(tok);
+  }
+  if (!res) {
+    try {
+      const data = await api(`conversations/${conversationId}/`, 'POST', payload);
+      if (handlers.onMeta && data?.routing_info) {
+        handlers.onMeta({
+          provider: data.routing_info.provider || 'auto',
+          model: data.routing_info.model_id || data.model || '',
+          routing_info: data.routing_info,
+        });
+      }
+      if (handlers.onDone && data?.user_message && data?.assistant_message) {
+        handlers.onDone({
+          type: 'done',
+          user_message: data.user_message,
+          assistant_message: data.assistant_message,
+        });
+      }
+      return;
+    } catch (fallbackErr) {
+      const target = API_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : 'backend');
+      throw new Error(
+        fallbackErr?.message || `Cannot reach backend stream (${target}). Wait briefly for Render wake-up and Retry.`
+      );
+    }
+  }
   if (res.status === 403) {
     const bodyText = await res.clone().text().catch(() => '');
     if (bodyText.toLowerCase().includes('csrf')) {
