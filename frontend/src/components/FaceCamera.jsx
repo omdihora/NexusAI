@@ -560,22 +560,22 @@ export default function FaceCamera({
   const filledTicks = Math.round((progressPct / 100) * totalTicks);
   const ringColor =
     stage === 'verified'
-      ? '#10B981'
+      ? '#059669'
       : faceTracking.count > 1 || camError
-      ? '#F43F5E'
+      ? '#DC2626'
       : faceTracking.detected
-      ? '#22D3EE'
-      : '#8B5CF6';
+      ? '#7C3AED'
+      : '#6D28D9';
 
   return (
-    <div className="rounded-3xl bg-[#11131d] border border-violet-500/30 p-5 space-y-4 shadow-2xl">
+    <div className="rounded-2xl bg-[#F8F9FC] border border-[#E5E7EB] p-5 space-y-4 shadow-nexus-sm">
       <div className="flex items-center justify-between text-xs">
-        <span className="font-semibold text-white inline-flex items-center gap-1.5">
-          <ScanFace className="w-4 h-4 text-cyan-400" />
+        <span className="font-semibold text-[#111827] inline-flex items-center gap-1.5">
+          <ScanFace className="w-4 h-4 text-[#7C3AED]" />
           {mode === 'enroll' ? 'Automatic Multi-Angle Face Setup' : 'Hands-Free Face ID'}
         </span>
         <div className="flex items-center gap-2">
-          <span className="px-2 py-0.5 rounded-full text-[10px] bg-violet-500/15 text-violet-300 border border-violet-500/25">
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#F5F3FF] text-[#6D28D9] border border-[#DDD6FE]">
             {engineBadge}
           </span>
           {onClose && (
@@ -585,7 +585,7 @@ export default function FaceCamera({
                 stopCamera();
                 onClose();
               }}
-              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10"
+              className="p-1 rounded-lg text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]/60 transition"
               aria-label="Close camera"
             >
               <X className="w-4 h-4" />
@@ -596,7 +596,7 @@ export default function FaceCamera({
 
       {/* Apple Face ID Circular Scanner */}
       <div className="flex flex-col items-center justify-center py-2">
-        <div className="relative w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center">
+        <div className="relative w-60 h-60 sm:w-68 sm:h-68 flex items-center justify-center">
           {/* Animated Radial Ticks Ring */}
           <svg viewBox="0 0 240 240" className="absolute inset-0 w-full h-full pointer-events-none">
             {Array.from({ length: totalTicks }).map((_, idx) => {
@@ -609,7 +609,7 @@ export default function FaceCamera({
                   y1="8"
                   x2="120"
                   y2={active ? '20' : '16'}
-                  stroke={active ? ringColor : 'rgba(148,163,184,0.22)'}
+                  stroke={active ? ringColor : '#D1D5DB'}
                   strokeWidth={active ? '3' : '2'}
                   strokeLinecap="round"
                   transform={`rotate(${angle} 120 120)`}
@@ -619,15 +619,15 @@ export default function FaceCamera({
           </svg>
 
           {/* Circular Video Viewport */}
-          <div className="relative w-52 h-52 sm:w-56 sm:h-56 rounded-full overflow-hidden bg-[#08090d] border border-white/10 shadow-[0_0_40px_rgba(139,92,246,0.2)] flex items-center justify-center">
+          <div className="relative w-48 h-48 sm:w-52 sm:h-52 rounded-full overflow-hidden bg-white border-2 border-[#E5E7EB] shadow-nexus-md flex items-center justify-center">
             {camError ? (
-              <div className="p-5 text-center space-y-3">
-                <AlertTriangle className="w-8 h-8 text-rose-400 mx-auto" />
-                <p className="text-[11px] text-rose-300 leading-snug">{camError}</p>
+              <div className="p-5 text-center space-y-3 bg-white">
+                <AlertTriangle className="w-8 h-8 text-rose-600 mx-auto" />
+                <p className="text-[11px] text-rose-700 leading-snug">{camError}</p>
                 <button
                   type="button"
                   onClick={startCamera}
-                  className="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs inline-flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs inline-flex items-center gap-1.5"
                 >
                   <RefreshCw className="w-3.5 h-3.5" /> Retry Camera
                 </button>
@@ -643,8 +643,8 @@ export default function FaceCamera({
                 />
 
                 {!camReady && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#08090d]/90 text-xs text-slate-300">
-                    <Loader2 className="w-6 h-6 animate-spin text-cyan-400" />
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white/90 text-xs text-[#374151]">
+                    <Loader2 className="w-6 h-6 animate-spin text-[#7C3AED]" />
                     <span>Starting camera…</span>
                   </div>
                 )}
@@ -657,7 +657,7 @@ export default function FaceCamera({
                       top: `${faceTracking.y}%`,
                     }}
                     transition={{ type: 'spring', stiffness: 280, damping: 24 }}
-                    className="absolute -translate-x-1/2 -translate-y-1/2 w-24 h-28 rounded-2xl border-2 border-cyan-400/80 shadow-[0_0_18px_rgba(34,211,238,0.4)] pointer-events-none"
+                    className="absolute -translate-x-1/2 -translate-y-1/2 w-24 h-28 rounded-2xl border-2 border-[#7C3AED] shadow-nexus-sm pointer-events-none"
                   />
                 )}
 
@@ -666,7 +666,7 @@ export default function FaceCamera({
                   <motion.div
                     animate={{ y: [-90, 90, -90] }}
                     transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-                    className="absolute inset-x-4 h-0.5 bg-gradient-to-r from-transparent via-cyan-400 to-transparent shadow-[0_0_12px_#22D3EE] pointer-events-none"
+                    className="absolute inset-x-4 h-0.5 bg-gradient-to-r from-transparent via-[#7C3AED] to-transparent pointer-events-none"
                   />
                 )}
 
@@ -675,9 +675,9 @@ export default function FaceCamera({
                   <motion.div
                     initial={{ scale: 0.7, opacity: 0 }}
                     animate={{ scale: 1, opacity: 1 }}
-                    className="absolute inset-0 bg-emerald-950/80 backdrop-blur-sm flex flex-col items-center justify-center gap-2 text-emerald-300"
+                    className="absolute inset-0 bg-emerald-50/90 backdrop-blur-sm flex flex-col items-center justify-center gap-2 text-emerald-700"
                   >
-                    <CheckCircle2 className="w-14 h-14 text-emerald-400" />
+                    <CheckCircle2 className="w-14 h-14 text-emerald-600" />
                     <span className="text-xs font-semibold">Face ID Verified</span>
                   </motion.div>
                 )}
@@ -694,12 +694,12 @@ export default function FaceCamera({
         <div
           className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-medium border ${
             stage === 'verified'
-              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
               : faceTracking.count > 1 || stage === 'paused'
-              ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+              ? 'bg-rose-50 border-rose-200 text-rose-700'
               : faceTracking.detected
-              ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
-              : 'bg-[#171922] border-[#252833] text-slate-300'
+              ? 'bg-[#F5F3FF] border-[#DDD6FE] text-[#6D28D9]'
+              : 'bg-white border-[#E5E7EB] text-[#374151]'
           }`}
         >
           {stage === 'verifying' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
@@ -708,7 +708,7 @@ export default function FaceCamera({
         </div>
 
         {externalError && stage !== 'verified' && (
-          <p className="text-[11px] text-rose-300">{externalError}</p>
+          <p className="text-[11px] text-rose-700">{externalError}</p>
         )}
 
         {stage === 'paused' && (
@@ -716,15 +716,15 @@ export default function FaceCamera({
             <button
               type="button"
               onClick={startCamera}
-              className="px-4 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium inline-flex items-center gap-1.5"
+              className="px-4 py-1.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-medium inline-flex items-center gap-1.5"
             >
               <RefreshCw className="w-3.5 h-3.5" /> Retry Face Scan
             </button>
           </div>
         )}
 
-        <p className="text-[11px] text-slate-500">
-          Hands-free liveness & anti-spoofing active · No capture button needed.
+        <p className="text-[11px] text-[#6B7280]">
+          Hands-free liveness &amp; anti-spoofing active · No capture button needed.
         </p>
       </div>
     </div>

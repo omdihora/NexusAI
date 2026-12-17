@@ -6,6 +6,7 @@ import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
 import { Check, Copy } from 'lucide-react';
 import { detectTextDirection } from '../utils/languages';
+import { NEXUS_TOKENS } from '../styles/tokens';
 import {
   Area,
   AreaChart,
@@ -21,7 +22,7 @@ import {
   YAxis,
 } from 'recharts';
 
-const DEFAULT_COLORS = ['#8B5CF6', '#22D3EE', '#6366F1', '#10B981', '#F59E0B'];
+const DEFAULT_COLORS = NEXUS_TOKENS.chartPalette;
 
 function NexusChartBlock({ rawJson }) {
   let spec = null;
@@ -43,16 +44,16 @@ function NexusChartBlock({ rawJson }) {
         .map((k, idx) => ({ key: k, color: DEFAULT_COLORS[idx % DEFAULT_COLORS.length] }));
 
   return (
-    <div className="my-4 p-4 rounded-2xl border border-[var(--border-color)] nexus-surface">
-      {spec.title && <div className="text-xs font-semibold mb-3">{spec.title}</div>}
+    <div className="my-4 p-4 rounded-2xl border border-[#E5E7EB] bg-[#F8F9FC]">
+      {spec.title && <div className="text-xs font-semibold text-[#111827] mb-3">{spec.title}</div>}
       <div className="w-full h-64">
         <ResponsiveContainer width="100%" height="100%">
           {type === 'line' ? (
             <LineChart data={spec.data}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
-              <XAxis dataKey={xKey} tick={{ fontSize: 11 }} />
-              <YAxis tick={{ fontSize: 11 }} />
-              <Tooltip />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
+              <XAxis dataKey={xKey} tick={{ fontSize: 11, fill: '#6B7280' }} />
+              <YAxis tick={{ fontSize: 11, fill: '#6B7280' }} />
+              <Tooltip contentStyle={{ backgroundColor: '#FFFFFF', borderColor: '#E5E7EB', borderRadius: 12, fontSize: 12 }} />
               <Legend />
               {series.map((s, idx) => (
                 <Line
@@ -66,10 +67,10 @@ function NexusChartBlock({ rawJson }) {
             </LineChart>
           ) : type === 'area' ? (
             <AreaChart data={spec.data}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
-              <XAxis dataKey={xKey} tick={{ fontSize: 11 }} />
-              <YAxis tick={{ fontSize: 11 }} />
-              <Tooltip />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
+              <XAxis dataKey={xKey} tick={{ fontSize: 11, fill: '#6B7280' }} />
+              <YAxis tick={{ fontSize: 11, fill: '#6B7280' }} />
+              <Tooltip contentStyle={{ backgroundColor: '#FFFFFF', borderColor: '#E5E7EB', borderRadius: 12, fontSize: 12 }} />
               <Legend />
               {series.map((s, idx) => (
                 <Area
@@ -77,16 +78,16 @@ function NexusChartBlock({ rawJson }) {
                   type="monotone"
                   dataKey={s.key}
                   stroke={s.color || DEFAULT_COLORS[idx % DEFAULT_COLORS.length]}
-                  fill={(s.color || DEFAULT_COLORS[idx % DEFAULT_COLORS.length]) + '33'}
+                  fill={(s.color || DEFAULT_COLORS[idx % DEFAULT_COLORS.length]) + '24'}
                 />
               ))}
             </AreaChart>
           ) : (
             <BarChart data={spec.data}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
-              <XAxis dataKey={xKey} tick={{ fontSize: 11 }} />
-              <YAxis tick={{ fontSize: 11 }} />
-              <Tooltip />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
+              <XAxis dataKey={xKey} tick={{ fontSize: 11, fill: '#6B7280' }} />
+              <YAxis tick={{ fontSize: 11, fill: '#6B7280' }} />
+              <Tooltip contentStyle={{ backgroundColor: '#FFFFFF', borderColor: '#E5E7EB', borderRadius: 12, fontSize: 12 }} />
               <Legend />
               {series.map((s, idx) => (
                 <Bar
@@ -123,19 +124,19 @@ function CodeBlock({ children, className, ...props }) {
   };
 
   return (
-    <div className="relative group my-3 rounded-xl overflow-hidden border border-[var(--border-color)] bg-[#0d1117] text-slate-100">
-      <div className="flex items-center justify-between px-3 py-1.5 text-xs text-slate-400 border-b border-slate-800 bg-slate-900/70">
-        <span>{className?.replace('language-', '') || 'code'}</span>
+    <div className="relative group my-3.5 rounded-xl overflow-hidden border border-[#E5E7EB] bg-[#F8F9FC] text-[#111827]">
+      <div className="flex items-center justify-between px-3.5 py-2 text-xs text-[#6B7280] border-b border-[#E5E7EB] bg-white">
+        <span className="font-mono text-[11px] font-medium">{className?.replace('language-', '') || 'code'}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 hover:text-white transition"
+          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md hover:bg-[#F3F4F6] hover:text-[#111827] transition text-[11px] font-medium"
         >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+          {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <pre className="p-3.5 overflow-x-auto text-sm leading-relaxed" {...props}>
+      <pre className="p-3.5 overflow-x-auto text-[13px] leading-relaxed font-mono bg-[#F8F9FC]" {...props}>
         {children}
       </pre>
     </div>
@@ -152,17 +153,14 @@ function extractText(node) {
 function sanitizeMarkdownText(raw) {
   const input = String(raw || '');
   if (!input) return '';
-  // Preserve fenced code blocks untouched; clean only prose segments
   const parts = input.split(/(```[\s\S]*?```)/g);
   return parts
     .map((part, idx) => {
       if (idx % 2 === 1) return part;
       let s = part;
-      // Strip leaked internal search / grounding XML tags
       s = s.replace(/<search>[\s\S]*?<\/search>/gi, '');
       s = s.replace(/<(?:untrusted_web_source|untrusted_web_info|live_verified_data|tool_code|tool_output)[^>]*>[\s\S]*?<\/(?:untrusted_web_source|untrusted_web_info|live_verified_data|tool_code|tool_output)>/gi, '');
       s = s.replace(/<\/?(?:untrusted_web_source|untrusted_web_info|live_verified_data|search)[^>]*>/gi, '');
-      // Convert accidental HTML markup into clean Markdown
       s = s.replace(/<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)');
       s = s.replace(/<(?:strong|b)>([\s\S]*?)<\/(?:strong|b)>/gi, '**$1**');
       s = s.replace(/<(?:em|i)>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*');
@@ -172,7 +170,6 @@ function sanitizeMarkdownText(raw) {
       s = s.replace(/<br\s*\/?>/gi, '\n');
       s = s.replace(/<p[^>]*>/gi, '\n\n');
       s = s.replace(/<\/p>/gi, '');
-      // Strip Sources footer and inline numeric citation clutter like [1], [2], 【1】 outside code blocks
       s = s.replace(/(?:^|\n{1,2})(?:\*\*|__)?(?:Sources?|References?|Source\s+Citations?)(?:\*\*|__)?:[ \t]*(?:\n[\s\S]*|[^\n]*)$/i, '');
       s = s.replace(/(^|[^\w])(?:[ \t]*(?:\[\s*\d{1,2}(?:\s*[,;-]\s*\d{1,2})*\s*\]|【\s*\d{1,2}(?:\s*[,;-]\s*\d{1,2})*\s*】))+(?!\()/g, '$1');
       s = s.replace(/ +([.,;:!?])/g, '$1');
@@ -188,7 +185,7 @@ export default function MarkdownView({ content, dir: explicitDir = '', lang = ''
     <div
       dir={resolvedDir}
       lang={lang || undefined}
-      className={`prose max-w-none text-inherit break-words ${resolvedDir === 'rtl' ? 'nexus-rtl' : ''}`}
+      className={`prose max-w-none text-[#111827] break-words ${resolvedDir === 'rtl' ? 'nexus-rtl' : ''}`}
     >
       <Markdown
         remarkPlugins={[remarkGfm, remarkMath]}
@@ -200,7 +197,7 @@ export default function MarkdownView({ content, dir: explicitDir = '', lang = ''
                 href={href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-cyan-400 underline underline-offset-2 hover:text-cyan-300"
+                className="text-[#7C3AED] hover:text-[#6D28D9] underline underline-offset-2 font-medium break-words"
                 {...props}
               >
                 {children}
@@ -208,41 +205,14 @@ export default function MarkdownView({ content, dir: explicitDir = '', lang = ''
             );
           },
           pre({ children }) {
-            const codeChild = React.Children.toArray(children)[0];
-            const cls = codeChild?.props?.className || '';
-            return <CodeBlock className={cls}>{children}</CodeBlock>;
-          },
-          table({ children }) {
-            return (
-              <div className="my-3 overflow-x-auto rounded-xl border border-[var(--border-color)]">
-                <table className="w-full text-xs text-left border-collapse">{children}</table>
-              </div>
-            );
-          },
-          th({ children }) {
-            return (
-              <th className="px-3 py-2 font-semibold border-b border-[var(--border-color)] bg-violet-500/10 whitespace-nowrap">
-                {children}
-              </th>
-            );
-          },
-          td({ children }) {
-            return (
-              <td className="px-3 py-2 border-b border-[var(--border-color)]/60 align-top">
-                {children}
-              </td>
-            );
+            return <>{children}</>;
           },
           code({ inline, className, children, ...props }) {
-            if (inline) {
-              return (
-                <code className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 text-[0.9em]" {...props}>
-                  {children}
-                </code>
-              );
+            if (!inline && (className || String(children).includes('\n'))) {
+              return <CodeBlock className={className} {...props}>{children}</CodeBlock>;
             }
             return (
-              <code className={className} {...props}>
+              <code className="px-1.5 py-0.5 rounded bg-[#F3F4F6] text-[#6D28D9] border border-[#E5E7EB] text-[0.88em] font-mono" {...props}>
                 {children}
               </code>
             );

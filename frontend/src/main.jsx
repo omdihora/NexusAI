@@ -8,8 +8,13 @@ createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <Suspense
       fallback={
-        <div className="h-screen flex items-center justify-center bg-[#08090D] text-slate-300 text-sm">
-          Loading Nexus AI…
+        <div className="h-[100dvh] flex flex-col items-center justify-center gap-3 bg-white text-[#111827] text-sm">
+          <img
+            src="/nexus-mark.png"
+            alt="NexusAI"
+            className="w-12 h-12 object-contain animate-pulse"
+          />
+          <span className="text-xs font-medium text-[#6B7280] tracking-tight">Loading NexusAI…</span>
         </div>
       }
     >

@@ -18,13 +18,13 @@ export default function AdminDashboard() {
   if (error) {
     return (
       <div className="p-6 max-w-4xl mx-auto">
-        <div className="p-4 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-sm">{error}</div>
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>
       </div>
     );
   }
 
   if (!stats) {
-    return <div className="p-6 text-sm nexus-muted">{t('common.loading', 'Loading…')}</div>;
+    return <div className="p-6 text-sm text-[#6B7280]">{t('common.loading', 'Loading…')}</div>;
   }
 
   const cards = [
@@ -37,47 +37,47 @@ export default function AdminDashboard() {
   ];
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-white text-[#111827]">
       <div className="max-w-6xl mx-auto space-y-6">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <ShieldAlert className="w-6 h-6 text-violet-400" /> {t('admin.portalTitle', 'Nexus Admin')}
+          <h1 className="text-2xl font-bold flex items-center gap-2 text-[#111827]">
+            <ShieldAlert className="w-6 h-6 text-[#7C3AED]" /> {t('admin.portalTitle', 'NexusAI Admin')}
           </h1>
-          <p className="text-xs nexus-muted mt-1">Real-time metrics queried directly from Django ORM records.</p>
+          <p className="text-xs text-[#6B7280] mt-1">Real-time metrics queried directly from Django ORM records.</p>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {cards.map(([label, value]) => (
-            <div key={label} className="p-4 rounded-2xl nexus-card border">
-              <div className="text-[11px] nexus-muted">{label}</div>
-              <div className="text-2xl font-bold mt-1">{value}</div>
+            <div key={label} className="p-4 rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs">
+              <div className="text-[11px] text-[#6B7280] font-medium">{label}</div>
+              <div className="text-2xl font-bold text-[#111827] mt-1">{value}</div>
             </div>
           ))}
         </div>
 
         <div className="grid lg:grid-cols-2 gap-6">
-          <div className="p-5 rounded-2xl nexus-card border space-y-3">
-            <h2 className="font-semibold text-sm">AI Provider Calls & Errors</h2>
+          <div className="p-5 rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs space-y-3">
+            <h2 className="font-semibold text-sm text-[#111827]">AI Provider Calls &amp; Errors</h2>
             <div className="h-64">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={stats.provider_usage}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#252833" />
-                  <XAxis dataKey="provider" stroke="#94a3b8" fontSize={12} />
-                  <YAxis stroke="#94a3b8" fontSize={12} />
-                  <Tooltip />
-                  <Bar dataKey="calls" fill="#8b5cf6" radius={[6, 6, 0, 0]} />
-                  <Bar dataKey="errors" fill="#f43f5e" radius={[6, 6, 0, 0]} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
+                  <XAxis dataKey="provider" stroke="#6B7280" fontSize={12} />
+                  <YAxis stroke="#6B7280" fontSize={12} />
+                  <Tooltip contentStyle={{ backgroundColor: '#FFFFFF', borderColor: '#E5E7EB', borderRadius: 12 }} />
+                  <Bar dataKey="calls" fill="#7C3AED" radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="errors" fill="#DC2626" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </div>
 
-          <div className="p-5 rounded-2xl nexus-card border space-y-3">
-            <h2 className="font-semibold text-sm">Recent Registered Accounts</h2>
+          <div className="p-5 rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs space-y-3">
+            <h2 className="font-semibold text-sm text-[#111827]">Recent Registered Accounts</h2>
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
-                  <tr className="text-left nexus-muted border-b border-[var(--border-color)]">
+                  <tr className="text-left text-[#6B7280] border-b border-[#E5E7EB]">
                     <th className="py-2">Email</th>
                     <th className="py-2">Status</th>
                     <th className="py-2">Role</th>
@@ -85,10 +85,10 @@ export default function AdminDashboard() {
                 </thead>
                 <tbody>
                   {stats.recent_users.map((u) => (
-                    <tr key={u.id} className="border-b border-[var(--border-color)]/50">
-                      <td className="py-2">{u.email}</td>
-                      <td className="py-2">{u.is_active ? 'Verified' : 'Pending OTP'}</td>
-                      <td className="py-2">{u.is_staff ? 'Admin' : 'User'}</td>
+                    <tr key={u.id} className="border-b border-[#E5E7EB]/60">
+                      <td className="py-2 text-[#111827]">{u.email}</td>
+                      <td className="py-2 text-[#6B7280]">{u.is_active ? 'Verified' : 'Pending OTP'}</td>
+                      <td className="py-2 text-[#6B7280]">{u.is_staff ? 'Admin' : 'User'}</td>
                     </tr>
                   ))}
                 </tbody>

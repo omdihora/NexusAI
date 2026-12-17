@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { motion } from 'framer-motion';
 import { Bot, CheckCircle2, Clock, Play, Plus, ShieldCheck, Trash2, XCircle } from 'lucide-react';
 import MarkdownView from '../components/MarkdownView';
 import WebSearchResults from '../components/WebSearchResults';
+import { PageTransition } from '../components/ui/Primitives';
 import { api } from '../services/api';
 
 export default function AgentsWorkspace({ selectedProvider, selectedModel, responseLanguage = 'auto' }) {
@@ -105,44 +107,49 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
   };
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-      <div className="max-w-6xl mx-auto space-y-6">
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-white text-[#111827]">
+      <PageTransition className="max-w-6xl mx-auto space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold flex items-center gap-2">
-              <Bot className="w-6 h-6 text-violet-400" /> {t('agents.title', 'AI Agents Workspace')}
+            <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2.5 text-[#111827]">
+              <Bot className="w-6 h-6 text-[#7C3AED]" /> {t('agents.title', 'AI Agents Workspace')}
             </h1>
-            <p className="text-xs nexus-muted mt-1">
+            <p className="text-xs text-[#6B7280] mt-1">
               {t('agents.subtitle', '10 specialized predefined agents plus custom database-persisted agents with controlled multi-step workflows.')}
             </p>
           </div>
           <button
             type="button"
             onClick={() => setShowBuilder((v) => !v)}
-            className="px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            className="px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-nexus-xs transition"
           >
             <Plus className="w-4 h-4" /> {showBuilder ? t('agents.closeBuilder', 'Close Builder') : t('agents.createCustom', 'Create Custom Agent')}
           </button>
         </div>
 
-        {error && <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">{error}</div>}
+        {error && <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">{error}</div>}
 
         {showBuilder && (
-          <form onSubmit={handleCreateCustom} className="p-5 rounded-2xl nexus-card border space-y-4">
-            <h2 className="font-semibold text-sm">{t('agents.builderTitle', 'Custom Agent Builder')}</h2>
+          <motion.form
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            onSubmit={handleCreateCustom}
+            className="p-5 rounded-2xl bg-[#F8F9FC] border border-[#E5E7EB] space-y-4"
+          >
+            <h2 className="font-semibold text-sm text-[#111827]">{t('agents.builderTitle', 'Custom Agent Builder')}</h2>
             <div className="grid sm:grid-cols-2 gap-3">
               <input
                 required
                 placeholder={t('agents.agentNamePlaceholder', 'Agent name')}
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="px-3 py-2 rounded-xl nexus-surface border text-sm"
+                className="px-3 py-2 rounded-xl bg-white border border-[#E5E7EB] focus:border-[#7C3AED] focus:outline-none text-sm"
               />
               <input
                 placeholder={t('agents.descPlaceholder', 'Short description')}
                 value={form.description}
                 onChange={(e) => setForm({ ...form, description: e.target.value })}
-                className="px-3 py-2 rounded-xl nexus-surface border text-sm"
+                className="px-3 py-2 rounded-xl bg-white border border-[#E5E7EB] focus:border-[#7C3AED] focus:outline-none text-sm"
               />
             </div>
             <textarea
@@ -151,16 +158,16 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
               placeholder={t('agents.sysPromptPlaceholder', 'System prompt (role, expertise, safety rules)')}
               value={form.system_prompt}
               onChange={(e) => setForm({ ...form, system_prompt: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
+              className="w-full px-3 py-2 rounded-xl bg-white border border-[#E5E7EB] focus:border-[#7C3AED] focus:outline-none text-sm"
             />
             <textarea
               rows={2}
               placeholder={t('agents.instructionsPlaceholder', 'Additional instructions (optional)')}
               value={form.instructions}
               onChange={(e) => setForm({ ...form, instructions: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl nexus-surface border text-sm"
+              className="w-full px-3 py-2 rounded-xl bg-white border border-[#E5E7EB] focus:border-[#7C3AED] focus:outline-none text-sm"
             />
-            <div className="flex flex-wrap gap-4 text-xs">
+            <div className="flex flex-wrap gap-4 text-xs text-[#374151]">
               <label className="flex items-center gap-2">
                 Temperature
                 <input
@@ -170,7 +177,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                   max="1.5"
                   value={form.temperature}
                   onChange={(e) => setForm({ ...form, temperature: e.target.value })}
-                  className="w-20 px-2 py-1 rounded-lg nexus-surface border"
+                  className="w-20 px-2 py-1 rounded-lg bg-white border border-[#E5E7EB]"
                 />
               </label>
               <label className="flex items-center gap-2">
@@ -181,36 +188,36 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                   max="4096"
                   value={form.max_tokens}
                   onChange={(e) => setForm({ ...form, max_tokens: e.target.value })}
-                  className="w-24 px-2 py-1 rounded-lg nexus-surface border"
+                  className="w-24 px-2 py-1 rounded-lg bg-white border border-[#E5E7EB]"
                 />
               </label>
             </div>
-            <button type="submit" className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold">
+            <button type="submit" className="px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold">
               {t('agents.createAgentBtn', 'Create Agent')}
             </button>
-          </form>
+          </motion.form>
         )}
 
         <div className="grid lg:grid-cols-3 gap-6">
-          <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
+          <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
             {allAgents.map((a) => (
               <div
                 key={a.slug}
                 onClick={() => setSelectedSlug(a.slug)}
                 className={`p-3.5 rounded-2xl border cursor-pointer transition flex items-start justify-between gap-2 ${
                   currentAgent?.slug === a.slug
-                    ? 'bg-violet-500/15 border-violet-500/50'
-                    : 'nexus-card hover:border-violet-500/30'
+                    ? 'bg-[#F5F3FF] border-[#7C3AED]/50 shadow-nexus-xs'
+                    : 'bg-white border-[#E5E7EB] hover:border-[#D1D5DB] hover:bg-[#F8F9FC]'
                 }`}
               >
-                <div className="space-y-1">
-                  <div className="font-semibold text-sm flex items-center gap-2">
-                    <span>{a.name}</span>
+                <div className="space-y-1 min-w-0">
+                  <div className="font-semibold text-sm text-[#111827] flex items-center gap-2 flex-wrap">
+                    <span className="truncate">{a.name}</span>
                     {a.is_custom && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400">Custom</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F5F3FF] text-[#6D28D9] border border-[#DDD6FE]">Custom</span>
                     )}
                   </div>
-                  <p className="text-xs nexus-muted line-clamp-2">{a.description}</p>
+                  <p className="text-xs text-[#6B7280] line-clamp-2">{a.description}</p>
                 </div>
                 {a.is_custom && (
                   <button
@@ -219,7 +226,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                       e.stopPropagation();
                       handleDeleteCustom(a.id);
                     }}
-                    className="p-1 text-rose-400 hover:bg-rose-500/10 rounded"
+                    className="p-1 text-rose-600 hover:bg-rose-50 rounded"
                     aria-label="Delete custom agent"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -231,12 +238,10 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
 
           <div className="lg:col-span-2 space-y-5">
             {currentAgent && (
-              <form onSubmit={handleRun} className="p-5 rounded-2xl nexus-card border space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="font-bold text-lg">{currentAgent.name}</h2>
-                    <p className="text-xs nexus-muted">{currentAgent.description}</p>
-                  </div>
+              <form onSubmit={handleRun} className="p-5 rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs space-y-4">
+                <div>
+                  <h2 className="font-bold text-lg text-[#111827]">{currentAgent.name}</h2>
+                  <p className="text-xs text-[#6B7280] mt-0.5">{currentAgent.description}</p>
                 </div>
                 <textarea
                   rows={3}
@@ -244,24 +249,24 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                   value={objective}
                   onChange={(e) => setObjective(e.target.value)}
                   placeholder={t('agents.objectivePlaceholder', 'Describe the task objective for this agent…')}
-                  className="w-full p-3 rounded-xl nexus-surface border text-sm focus:outline-none focus:border-violet-500"
+                  className="w-full p-3 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] focus:bg-white text-sm text-[#111827] focus:outline-none focus:border-[#7C3AED]"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap gap-4 text-xs nexus-muted">
+                  <div className="flex flex-wrap gap-4 text-xs text-[#6B7280]">
                     <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input type="checkbox" checked={useRag} onChange={(e) => setUseRag(e.target.checked)} className="accent-violet-500" />
+                      <input type="checkbox" checked={useRag} onChange={(e) => setUseRag(e.target.checked)} className="accent-[#7C3AED]" />
                       {t('agents.useRagLabel', 'Ground with Knowledge Base (RAG)')}
                     </label>
                     <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input type="checkbox" checked={requireConfirm} onChange={(e) => setRequireConfirm(e.target.checked)} className="accent-violet-500" />
-                      {t('agents.requireConfirmLabel', 'Require manual confirmation before execution')}
+                      <input type="checkbox" checked={requireConfirm} onChange={(e) => setRequireConfirm(e.target.checked)} className="accent-[#7C3AED]" />
+                      {t('agents.requireConfirmLabel', 'Require manual confirmation')}
                     </label>
                     <label className="inline-flex items-center gap-2">
                       <span>Web Search:</span>
                       <select
                         value={searchMode}
                         onChange={(e) => setSearchMode(e.target.value)}
-                        className="px-2 py-1 rounded-lg nexus-surface border text-xs"
+                        className="px-2 py-1 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB] text-xs text-[#111827]"
                       >
                         <option value="auto">Auto Search</option>
                         <option value="always">Always Search</option>
@@ -272,7 +277,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                   <button
                     type="submit"
                     disabled={busy || !objective.trim()}
-                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    className="px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 transition"
                   >
                     <Play className="w-3.5 h-3.5" /> {busy ? t('agents.running', 'Running…') : t('agents.runAgent', 'Run Agent')}
                   </button>
@@ -282,29 +287,29 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
 
             <div className="space-y-4">
               {executions.map((ex) => (
-                <div key={ex.id} className="p-5 rounded-2xl nexus-card border space-y-3">
+                <div key={ex.id} className="p-5 rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-semibold text-sm">{ex.objective}</div>
-                    <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-violet-500/15 text-violet-300">
+                    <div className="font-semibold text-sm text-[#111827]">{ex.objective}</div>
+                    <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[#F5F3FF] text-[#6D28D9] border border-[#DDD6FE] font-medium">
                       {ex.agent_slug} · {ex.status} {ex.duration_ms ? `· ${ex.duration_ms}ms` : ''}
                     </span>
                   </div>
 
                   <div className="grid sm:grid-cols-2 gap-2">
                     {ex.steps.map((st) => (
-                      <div key={st.step_number} className="p-2.5 rounded-xl nexus-surface border text-xs flex items-center gap-2">
+                      <div key={st.step_number} className="p-2.5 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] text-xs flex items-center gap-2">
                         {st.status === 'completed' ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                         ) : st.status === 'failed' ? (
-                          <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                          <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
                         ) : (
-                          <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                          <Clock className="w-4 h-4 text-amber-600 shrink-0" />
                         )}
                         <div className="min-w-0">
-                          <div className="font-medium truncate">
+                          <div className="font-medium text-[#111827] truncate">
                             {st.step_number}. {st.title}
                           </div>
-                          <div className="text-[11px] nexus-muted">{st.tool_name}</div>
+                          <div className="text-[11px] text-[#6B7280]">{st.tool_name}</div>
                         </div>
                       </div>
                     ))}
@@ -315,20 +320,20 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                       type="button"
                       disabled={busy}
                       onClick={() => handleConfirm(ex.id)}
-                      className="px-4 py-2 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5"
+                      className="px-4 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100 text-xs font-semibold inline-flex items-center gap-1.5"
                     >
                       <ShieldCheck className="w-4 h-4" /> {t('agents.approveConfirm', 'Approve & Execute Step')}
                     </button>
                   )}
 
                   {ex.error_message && (
-                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
                       {ex.error_message}
                     </div>
                   )}
 
                   {ex.final_response && (
-                    <div className="p-4 rounded-xl nexus-surface border text-sm space-y-2">
+                    <div className="p-4 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] text-sm space-y-2">
                       <MarkdownView content={ex.final_response} />
                       {(() => {
                         const s2 = ex.steps?.find((st) => st.step_number === 2)?.output_data;
@@ -347,7 +352,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
             </div>
           </div>
         </div>
-      </div>
+      </PageTransition>
     </div>
   );
 }

@@ -29,7 +29,6 @@ import {
   Presentation,
   RefreshCw,
   ScanText,
-  Sparkles,
   Square,
   ThumbsDown,
   ThumbsUp,
@@ -49,6 +48,7 @@ import {
   YAxis,
 } from 'recharts';
 import LanguageSelector from '../components/LanguageSelector';
+import { NexusMark } from '../components/Brand';
 import MarkdownView from '../components/MarkdownView';
 import WebSearchResults from '../components/WebSearchResults';
 import { useAuth } from '../context/AuthContext';
@@ -638,7 +638,7 @@ export default function ChatWorkspace({
 
   return (
     <div
-      className="flex-1 flex flex-col min-h-0 relative"
+      className="flex-1 flex flex-col min-h-0 relative bg-white text-[#111827]"
       onDragEnter={(e) => {
         e.preventDefault();
         dragDepthRef.current += 1;
@@ -662,49 +662,52 @@ export default function ChatWorkspace({
       }}
     >
       {dragActive && (
-        <div className="absolute inset-3 z-40 rounded-3xl border-2 border-dashed border-violet-400 bg-violet-950/75 backdrop-blur-md flex flex-col items-center justify-center text-center p-6 pointer-events-none">
-          <UploadCloud className="w-12 h-12 text-cyan-300 mb-3 animate-bounce" />
-          <div className="text-lg font-semibold text-white">{t('chat.dropTitle', 'Drop files to analyze with Nexus Multimodal AI')}</div>
-          <div className="text-xs text-slate-300 mt-1 max-w-md">
+        <div className="absolute inset-3 z-40 rounded-3xl border-2 border-dashed border-[#7C3AED] bg-white/90 backdrop-blur-md flex flex-col items-center justify-center text-center p-6 pointer-events-none shadow-nexus-lg">
+          <UploadCloud className="w-12 h-12 text-[#7C3AED] mb-3 animate-bounce" />
+          <div className="text-lg font-semibold text-[#111827]">{t('chat.dropTitle', 'Drop files to analyze with NexusAI Multimodal')}</div>
+          <div className="text-xs text-[#6B7280] mt-1 max-w-md">
             {t('chat.dropSubtitle', 'Images (JPG, PNG, WEBP, HEIC, GIF), PDFs (including scanned), Word, PowerPoint, Excel, CSV, JSON, and Code files.')}
           </div>
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
+      <div className="flex-1 overflow-y-auto px-3 sm:px-6 lg:px-8 py-6">
         <div className="max-w-3xl mx-auto space-y-5">
           {messages.length === 0 && !streamingText ? (
             <motion.div
-              initial={{ opacity: 0, y: 14 }}
+              initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              className="py-10 text-center space-y-8"
+              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+              className="py-8 sm:py-12 text-center space-y-8"
             >
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-violet-500/25 to-cyan-500/20 border border-violet-500/30 flex items-center justify-center text-violet-400 shadow-xl shadow-violet-500/15 animate-nexus-float">
-                <Sparkles className="w-8 h-8" />
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-sm flex items-center justify-center p-3 animate-nexus-float">
+                <NexusMark size={40} />
               </div>
               <div className="space-y-2">
-                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">{greeting}</h1>
-                <p className="text-sm nexus-muted">
-                  {t('chat.welcomeSub', 'Choose a verified free model or let Auto Select route your request automatically.')}
+                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#111827]">{greeting}</h1>
+                <p className="text-sm text-[#6B7280]">
+                  {t('chat.welcomeSub', 'Choose a verified model or let Auto Select route your request automatically.')}
                 </p>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-left">
+              <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 text-left">
                 {SUGGESTIONS.map((s) => {
                   const Icon = s.icon;
                   const labelText = t(`chat.suggestions.${s.key}`, s.text);
                   return (
-                    <button
+                    <motion.button
                       key={s.key}
+                      whileHover={{ y: -2 }}
+                      whileTap={{ scale: 0.98 }}
                       type="button"
                       onClick={() => {
                         setText(labelText);
                         textareaRef.current?.focus();
                       }}
-                      className="p-3.5 rounded-2xl nexus-card border hover:border-violet-500/60 hover:-translate-y-0.5 transition space-y-2"
+                      className="p-3.5 rounded-2xl bg-[#F8F9FC] hover:bg-white border border-[#E5E7EB] hover:border-[#7C3AED]/45 hover:shadow-nexus-sm transition space-y-2 text-[#111827]"
                     >
-                      <Icon className="w-4 h-4 text-violet-400" />
-                      <div className="text-xs font-medium">{labelText}</div>
-                    </button>
+                      <Icon className="w-4 h-4 text-[#7C3AED]" />
+                      <div className="text-xs font-medium leading-snug">{labelText}</div>
+                    </motion.button>
                   );
                 })}
               </div>
@@ -715,28 +718,32 @@ export default function ChatWorkspace({
                 <button
                   type="button"
                   onClick={handleExportMarkdown}
-                  className="text-xs nexus-muted hover:text-violet-400 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border-color)]"
+                  className="text-xs text-[#6B7280] hover:text-[#111827] bg-white hover:bg-[#F8F9FC] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E5E7EB] transition"
                 >
                   <Download className="w-3.5 h-3.5" /> {t('chat.exportMarkdown', 'Export Markdown')}
                 </button>
               </div>
 
               {messages.map((m) => (
-                <article
+                <motion.article
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.2 }}
                   key={m.id}
-                  className={`rounded-2xl p-4 sm:p-5 border ${
+                  className={`rounded-2xl p-4 sm:p-5 border transition ${
                     m.role === 'user'
-                      ? 'ml-6 sm:ml-16 bg-violet-500/10 border-violet-500/25'
-                      : 'mr-2 sm:mr-8 nexus-card'
+                      ? 'ml-4 sm:ml-14 bg-[#F5F3FF]/75 border-[#DDD6FE] text-[#111827]'
+                      : 'mr-1 sm:mr-6 bg-white border-[#E5E7EB] shadow-nexus-xs text-[#111827]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 mb-2 text-[11px] nexus-muted">
-                    <span className="font-semibold uppercase tracking-wider">
-                      {m.role === 'user' ? t('chat.you', 'You') : `Nexus AI · ${m.model || 'Free'}`}
+                  <div className="flex items-center justify-between gap-2 mb-2.5 text-[11px] text-[#6B7280]">
+                    <span className="font-semibold uppercase tracking-wider inline-flex items-center gap-1.5 text-[#374151]">
+                      {m.role !== 'user' && <NexusMark size={15} />}
+                      {m.role === 'user' ? t('chat.you', 'You') : `NexusAI · ${m.model || 'Auto'}`}
                     </span>
                     <div className="flex items-center gap-1.5 flex-wrap justify-end">
                       {m.routing_info?.target_language_name && m.routing_info?.target_language !== 'en' && (
-                        <span className="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 border border-violet-500/25">
+                        <span className="px-2 py-0.5 rounded-full bg-[#F5F3FF] text-[#6D28D9] border border-[#DDD6FE] font-medium">
                           {m.routing_info.target_language_name}
                         </span>
                       )}
@@ -749,20 +756,20 @@ export default function ChatWorkspace({
                         value={editDraft}
                         onChange={(e) => setEditDraft(e.target.value)}
                         rows={3}
-                        className="w-full p-2.5 rounded-xl nexus-surface border text-sm"
+                        className="w-full p-2.5 rounded-xl bg-white border border-[#E5E7EB] focus:border-[#7C3AED] text-sm text-[#111827] focus:outline-none"
                       />
                       <div className="flex gap-2">
                         <button
                           type="button"
                           onClick={() => handleSaveEdit(m)}
-                          className="px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-medium"
+                          className="px-3 py-1.5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-medium"
                         >
-                          Save & Regenerate
+                          Save &amp; Regenerate
                         </button>
                         <button
                           type="button"
                           onClick={() => setEditingMsgId(null)}
-                          className="px-3 py-1.5 rounded-lg border border-[var(--border-color)] text-xs"
+                          className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#374151]"
                         >
                           Cancel
                         </button>
@@ -780,25 +787,25 @@ export default function ChatWorkspace({
                                 key={att.id || att.tempId || att.filename}
                                 type="button"
                                 onClick={() => att.id && openInspector(att)}
-                                className="group flex items-center gap-2.5 p-2 rounded-xl border border-[var(--border-color)] nexus-surface hover:border-violet-500/60 transition text-left max-w-[260px]"
+                                className="group flex items-center gap-2.5 p-2 rounded-xl border border-[#E5E7EB] bg-[#F8F9FC] hover:border-[#7C3AED]/50 transition text-left max-w-[260px]"
                               >
                                 {imgSrc ? (
                                   <img
                                     src={imgSrc}
                                     alt={att.filename}
-                                    className="w-11 h-11 rounded-lg object-cover border border-[var(--border-color)] shrink-0"
+                                    className="w-11 h-11 rounded-lg object-cover border border-[#E5E7EB] shrink-0"
                                   />
                                 ) : (
-                                  <div className="w-10 h-10 rounded-lg bg-violet-500/15 text-violet-400 flex items-center justify-center shrink-0">
+                                  <div className="w-10 h-10 rounded-lg bg-[#F5F3FF] text-[#7C3AED] flex items-center justify-center shrink-0">
                                     <Icon className="w-5 h-5" />
                                   </div>
                                 )}
                                 <div className="min-w-0">
-                                  <div className="text-xs font-medium truncate">{att.filename}</div>
-                                  <div className="text-[10px] nexus-muted flex items-center gap-1.5 mt-0.5">
+                                  <div className="text-xs font-medium text-[#111827] truncate">{att.filename}</div>
+                                  <div className="text-[10px] text-[#6B7280] flex items-center gap-1.5 mt-0.5">
                                     <span>{formatBytes(att.file_size)}</span>
-                                    {att.is_scanned && <span className="text-cyan-400">· Scanned OCR</span>}
-                                    {att.kind === 'spreadsheet' && <span className="text-emerald-400">· Data</span>}
+                                    {att.is_scanned && <span className="text-[#7C3AED]">· Scanned OCR</span>}
+                                    {att.kind === 'spreadsheet' && <span className="text-emerald-700">· Data</span>}
                                   </div>
                                 </div>
                               </button>
@@ -812,7 +819,7 @@ export default function ChatWorkspace({
                         return (
                           <>
                             {showingTranslation && (
-                              <div className="mb-2 flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-[11px] text-cyan-300">
+                              <div className="mb-2.5 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#F5F3FF] border border-[#DDD6FE] text-[11px] text-[#6D28D9]">
                                 <span>Translated into {tr.langName}</span>
                                 <button
                                   type="button"
@@ -822,7 +829,7 @@ export default function ChatWorkspace({
                                       [m.id]: { ...prev[m.id], active: false },
                                     }))
                                   }
-                                  className="underline hover:text-white"
+                                  className="underline font-medium hover:text-[#111827]"
                                 >
                                   Show original
                                 </button>
@@ -840,7 +847,7 @@ export default function ChatWorkspace({
                     </>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-2 mt-3 pt-2 border-t border-[var(--border-color)]/60 text-xs nexus-muted">
+                  <div className="flex flex-wrap items-center gap-3 mt-3 pt-2.5 border-t border-[#E5E7EB]/80 text-xs text-[#6B7280]">
                     <button
                       type="button"
                       onClick={async () => {
@@ -848,9 +855,9 @@ export default function ChatWorkspace({
                         setCopiedId(m.id);
                         setTimeout(() => setCopiedId(null), 1500);
                       }}
-                      className="inline-flex items-center gap-1 hover:text-violet-400"
+                      className="inline-flex items-center gap-1 hover:text-[#7C3AED] transition"
                     >
-                      {copiedId === m.id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedId === m.id ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                       {copiedId === m.id ? t('common.copied', 'Copied') : t('common.copy', 'Copy')}
                     </button>
 
@@ -861,7 +868,7 @@ export default function ChatWorkspace({
                           setEditingMsgId(m.id);
                           setEditDraft(m.content);
                         }}
-                        className="inline-flex items-center gap-1 hover:text-violet-400"
+                        className="inline-flex items-center gap-1 hover:text-[#7C3AED] transition"
                       >
                         <Edit3 className="w-3.5 h-3.5" /> {t('common.edit', 'Edit')}
                       </button>
@@ -869,28 +876,30 @@ export default function ChatWorkspace({
 
                     {m.role === 'assistant' && typeof m.id === 'number' && (
                       <>
-                        <button type="button" onClick={() => handleRegenerate(m)} className="inline-flex items-center gap-1 hover:text-violet-400">
+                        <button type="button" onClick={() => handleRegenerate(m)} className="inline-flex items-center gap-1 hover:text-[#7C3AED] transition">
                           <RefreshCw className="w-3.5 h-3.5" /> {t('chat.regenerate', 'Regenerate')}
                         </button>
                         <button
                           type="button"
                           onClick={() => handleFeedback(m, 1)}
-                          className={`inline-flex items-center gap-1 ${m.feedback === 1 ? 'text-emerald-400' : 'hover:text-emerald-400'}`}
+                          aria-label="Helpful"
+                          className={`inline-flex items-center gap-1 transition ${m.feedback === 1 ? 'text-emerald-600' : 'hover:text-emerald-600'}`}
                         >
                           <ThumbsUp className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => handleFeedback(m, -1)}
-                          className={`inline-flex items-center gap-1 ${m.feedback === -1 ? 'text-rose-400' : 'hover:text-rose-400'}`}
+                          aria-label="Not helpful"
+                          className={`inline-flex items-center gap-1 transition ${m.feedback === -1 ? 'text-rose-600' : 'hover:text-rose-600'}`}
                         >
                           <ThumbsDown className="w-3.5 h-3.5" />
                         </button>
-                        <button type="button" onClick={() => handleSaveResponse(m)} className="inline-flex items-center gap-1 hover:text-violet-400">
+                        <button type="button" onClick={() => handleSaveResponse(m)} className="inline-flex items-center gap-1 hover:text-[#7C3AED] transition">
                           <Bookmark className="w-3.5 h-3.5" /> {t('common.save', 'Save')}
                         </button>
-                        <button type="button" onClick={() => toggleSpeak(m)} className="inline-flex items-center gap-1 hover:text-cyan-400">
-                          {speakingId === m.id ? <VolumeX className="w-3.5 h-3.5 text-cyan-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+                        <button type="button" onClick={() => toggleSpeak(m)} className="inline-flex items-center gap-1 hover:text-[#7C3AED] transition">
+                          {speakingId === m.id ? <VolumeX className="w-3.5 h-3.5 text-[#7C3AED]" /> : <Volume2 className="w-3.5 h-3.5" />}
                           {speakingId === m.id ? t('common.stop', 'Stop') : t('chat.speak', 'Speak')}
                         </button>
                         <div className="relative inline-flex items-center gap-1">
@@ -903,7 +912,7 @@ export default function ChatWorkspace({
                                   [m.id]: { ...prev[m.id], active: true },
                                 }))
                               }
-                              className="inline-flex items-center gap-1 text-cyan-400 hover:underline"
+                              className="inline-flex items-center gap-1 text-[#7C3AED] font-medium hover:underline"
                             >
                               <Languages className="w-3.5 h-3.5" /> {t('chat.viewTranslation', 'View {{lang}}', { lang: translationsByMsg[m.id].langName })}
                             </button>
@@ -912,10 +921,10 @@ export default function ChatWorkspace({
                               type="button"
                               disabled={translatingId === m.id}
                               onClick={() => setTranslatePickerId((prev) => (prev === m.id ? null : m.id))}
-                              className="inline-flex items-center gap-1 hover:text-cyan-400 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 hover:text-[#7C3AED] disabled:opacity-50 transition"
                             >
                               {translatingId === m.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7C3AED]" />
                               ) : (
                                 <Languages className="w-3.5 h-3.5" />
                               )}
@@ -923,9 +932,9 @@ export default function ChatWorkspace({
                             </button>
                           )}
                           {translatePickerId === m.id && (
-                            <div className="absolute bottom-full left-0 mb-2 z-50 w-72 p-2.5 rounded-2xl nexus-card border border-[var(--border-color)] shadow-2xl space-y-2">
+                            <div className="absolute bottom-full left-0 mb-2 z-50 w-72 p-3 rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-lg space-y-2.5 text-[#111827]">
                               <div className="text-[11px] font-semibold">{t('chat.translateTo', 'Translate response to:')}</div>
-                              <div className="flex flex-wrap gap-1">
+                              <div className="flex flex-wrap gap-1.5">
                                 {[
                                   ['hi', 'हिन्दी'],
                                   ['gu', 'ગુજરાતી'],
@@ -938,7 +947,7 @@ export default function ChatWorkspace({
                                     key={code}
                                     type="button"
                                     onClick={() => handleTranslateMessage(m, code)}
-                                    className="px-2 py-1 rounded-lg nexus-surface border border-[var(--border-color)] hover:border-violet-500 text-[11px]"
+                                    className="px-2 py-1 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB] hover:border-[#7C3AED] text-[11px]"
                                   >
                                     {lbl}
                                   </button>
@@ -956,28 +965,29 @@ export default function ChatWorkspace({
                       </>
                     )}
                   </div>
-                </article>
+                </motion.article>
               ))}
 
               {(busy || streamingText) && (
-                <article className="mr-2 sm:mr-8 rounded-2xl p-4 sm:p-5 nexus-card border border-violet-500/40">
-                  <div className="flex items-center justify-between gap-2 mb-2 text-[11px] font-semibold uppercase tracking-wider text-violet-400">
+                <article className="mr-1 sm:mr-6 rounded-2xl p-4 sm:p-5 bg-white border border-[#DDD6FE] shadow-nexus-xs">
+                  <div className="flex items-center justify-between gap-2 mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#7C3AED]">
                     <span className="flex items-center gap-2">
+                      <NexusMark size={15} />
                       {searchStatus?.phase && (
-                        <span className="inline-flex items-center gap-1 text-cyan-300">
+                        <span className="inline-flex items-center gap-1 text-[#6D28D9]">
                           <Loader2 className="w-3 h-3 animate-spin" /> {searchStatus.phase}
                         </span>
                       )}
-                      <span>· {streamingMeta ? `${streamingMeta.provider} · ${streamingMeta.model}` : 'Nexus AI'}</span>
+                      <span>{streamingMeta ? `${streamingMeta.provider} · ${streamingMeta.model}` : 'NexusAI'}</span>
                     </span>
                     {streamingMeta?.language?.target?.code && streamingMeta.language.target.code !== 'en' && (
-                      <span className="px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 normal-case font-medium">
+                      <span className="px-2 py-0.5 rounded-full bg-[#F5F3FF] text-[#6D28D9] border border-[#DDD6FE] normal-case font-medium">
                         {streamingMeta.language.target.name}
                       </span>
                     )}
                   </div>
                   {searchStatus?.phase && !streamingText && (
-                    <div className="mb-2 text-[11px] text-cyan-300/90 flex items-center gap-1.5">
+                    <div className="mb-2 text-xs text-[#6D28D9] flex items-center gap-1.5">
                       <Globe className="w-3.5 h-3.5 shrink-0" />
                       <span>{searchStatus.phase}…</span>
                     </div>
@@ -989,9 +999,9 @@ export default function ChatWorkspace({
                       lang={streamingMeta?.language?.target?.code || ''}
                     />
                   ) : (
-                    <div className="space-y-2 animate-pulse">
-                      <div className="h-3 bg-violet-500/20 rounded w-3/4" />
-                      <div className="h-3 bg-violet-500/15 rounded w-1/2" />
+                    <div className="space-y-2.5 animate-pulse py-1">
+                      <div className="h-3 bg-[#F3F4F6] rounded-full w-3/4" />
+                      <div className="h-3 bg-[#F3F4F6] rounded-full w-1/2" />
                     </div>
                   )}
                 </article>
@@ -1002,39 +1012,39 @@ export default function ChatWorkspace({
         </div>
       </div>
 
-      {/* Composer */}
-      <div className="px-4 sm:px-8 pb-4 pt-2">
+      {/* Floating Minimal Composer */}
+      <div className="px-3 sm:px-6 lg:px-8 pb-3 sm:pb-4 pt-2 bg-gradient-to-t from-white via-white to-white/80 safe-pb">
         <div className="max-w-3xl mx-auto space-y-2">
           {error && (
-            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-3">
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
               <span>{error}</span>
               <button
                 type="button"
                 onClick={handleRetry}
-                className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-white shrink-0"
+                className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 font-medium shrink-0"
               >
                 Retry
               </button>
             </div>
           )}
           {notice && (
-            <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs">
+            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
               {notice}
             </div>
           )}
 
           {convAttachments.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 px-1 text-[11px] nexus-muted">
-              <span className="text-cyan-400 font-medium">Conversation Memory:</span>
+            <div className="flex flex-wrap items-center gap-1.5 px-1 text-[11px] text-[#6B7280]">
+              <span className="text-[#7C3AED] font-semibold">Context Files:</span>
               {convAttachments.slice(0, 5).map((att) => (
                 <button
                   key={att.id}
                   type="button"
                   onClick={() => openInspector(att)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full nexus-card border hover:border-violet-500/50 transition max-w-[180px]"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#F8F9FC] border border-[#E5E7EB] hover:border-[#7C3AED] text-[#111827] transition max-w-[180px]"
                   title="Inspect file preview, OCR text, or spreadsheet stats"
                 >
-                  <Eye className="w-3 h-3 text-violet-400 shrink-0" />
+                  <Eye className="w-3 h-3 text-[#7C3AED] shrink-0" />
                   <span className="truncate">{att.filename}</span>
                 </button>
               ))}
@@ -1042,48 +1052,48 @@ export default function ChatWorkspace({
             </div>
           )}
 
-          <div className="rounded-2xl nexus-card border border-[var(--border-color)] focus-within:border-violet-500 p-2.5 shadow-xl">
+          <div className="rounded-3xl bg-white border border-[#E5E7EB] focus-within:border-[#7C3AED] focus-within:ring-2 focus-within:ring-[#7C3AED]/10 p-2.5 sm:p-3 shadow-nexus-md transition">
             {stagedFiles.length > 0 && (
-              <div className="flex flex-wrap gap-2 px-1 pb-2.5 mb-2 border-b border-[var(--border-color)]/60">
+              <div className="flex flex-wrap gap-2 px-1 pb-2.5 mb-2 border-b border-[#E5E7EB]">
                 {stagedFiles.map((item) => {
                   const Icon = attachmentIcon(item.kind);
                   const previewSrc = item.localPreview || resolveApiUrl(item.preview_url);
                   return (
                     <div
                       key={item.tempId}
-                      className="relative flex items-center gap-2.5 p-2 pr-7 rounded-xl nexus-surface border border-[var(--border-color)] max-w-[260px]"
+                      className="relative flex items-center gap-2.5 p-2 pr-7 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] max-w-[260px]"
                     >
                       {previewSrc ? (
                         <img
                           src={previewSrc}
                           alt={item.filename}
-                          className="w-10 h-10 rounded-lg object-cover border border-[var(--border-color)] shrink-0"
+                          className="w-10 h-10 rounded-lg object-cover border border-[#E5E7EB] shrink-0"
                         />
                       ) : (
-                        <div className="w-9 h-9 rounded-lg bg-violet-500/15 text-violet-400 flex items-center justify-center shrink-0">
+                        <div className="w-9 h-9 rounded-lg bg-[#F5F3FF] text-[#7C3AED] flex items-center justify-center shrink-0">
                           <Icon className="w-4 h-4" />
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium truncate">{item.filename}</div>
-                        <div className="text-[10px] nexus-muted flex items-center gap-1.5">
+                        <div className="text-xs font-medium text-[#111827] truncate">{item.filename}</div>
+                        <div className="text-[10px] text-[#6B7280] flex items-center gap-1.5">
                           {item.status === 'uploading' && <span>Uploading {item.progress}%…</span>}
                           {item.status === 'processing' && (
-                            <span className="inline-flex items-center gap-1 text-cyan-400">
-                              <Loader2 className="w-2.5 h-2.5 animate-spin" /> OCR & Indexing…
+                            <span className="inline-flex items-center gap-1 text-[#7C3AED]">
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" /> OCR &amp; Indexing…
                             </span>
                           )}
                           {item.status === 'ready' && (
-                            <span className="text-emerald-400">
+                            <span className="text-emerald-700">
                               Ready · {item.page_count > 1 ? `${item.page_count}p` : formatBytes(item.file_size)}
-                              {item.is_scanned ? ' · Scanned OCR' : ''}
+                              {item.is_scanned ? ' · OCR' : ''}
                             </span>
                           )}
                         </div>
                         {(item.status === 'uploading' || item.status === 'processing') && (
-                          <div className="mt-1 h-1 rounded-full bg-slate-700/40 overflow-hidden">
+                          <div className="mt-1 h-1 rounded-full bg-[#E5E7EB] overflow-hidden">
                             <div
-                              className="h-full bg-gradient-to-r from-violet-500 to-cyan-400 transition-all"
+                              className="h-full bg-[#7C3AED] transition-all"
                               style={{ width: `${item.progress || 15}%` }}
                             />
                           </div>
@@ -1092,7 +1102,7 @@ export default function ChatWorkspace({
                       <button
                         type="button"
                         onClick={() => handleRemoveStaged(item)}
-                        className="absolute top-1.5 right-1.5 p-0.5 rounded-md hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
+                        className="absolute top-1.5 right-1.5 p-0.5 rounded-md hover:bg-rose-50 text-[#6B7280] hover:text-rose-600"
                         aria-label={`Remove ${item.filename}`}
                       >
                         <X className="w-3.5 h-3.5" />
@@ -1122,13 +1132,13 @@ export default function ChatWorkspace({
               placeholder={
                 readyStaged.length > 0
                   ? t('chat.promptAttachedPlaceholder', 'Ask about your attached file(s) or press Enter for automatic full analysis…')
-                  : t('chat.promptPlaceholder', 'Ask Nexus anything, paste screenshots, or drop files… (Enter to send, Shift+Enter for new line)')
+                  : t('chat.promptPlaceholder', 'Ask NexusAI anything, paste screenshots, or drop files…')
               }
               rows={2}
-              className="w-full bg-transparent resize-none focus:outline-none text-sm px-2 py-1 max-h-44"
+              className="w-full bg-transparent resize-none focus:outline-none text-sm text-[#111827] placeholder:text-[#9CA3AF] px-2 py-1 max-h-44"
             />
 
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-color)]/60">
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E5E7EB]/80">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <input
                   id="chat-file-upload"
@@ -1143,7 +1153,7 @@ export default function ChatWorkspace({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="p-2 rounded-xl hover:bg-violet-500/10 nexus-muted hover:text-violet-400 transition"
+                  className="p-2 rounded-xl hover:bg-[#F3F4F6] text-[#6B7280] hover:text-[#7C3AED] transition"
                   title={t('chat.attachTooltip', 'Attach images, PDFs, Word, PowerPoint, Excel, CSV, or code files')}
                   aria-label={t('chat.attachTooltip', 'Attach files')}
                 >
@@ -1152,7 +1162,7 @@ export default function ChatWorkspace({
                 <button
                   type="button"
                   onClick={toggleVoiceInput}
-                  className={`p-2 rounded-xl transition ${recording ? 'bg-rose-500/20 text-rose-400' : 'hover:bg-violet-500/10 nexus-muted hover:text-violet-400'}`}
+                  className={`p-2 rounded-xl transition ${recording ? 'bg-rose-50 text-rose-600' : 'hover:bg-[#F3F4F6] text-[#6B7280] hover:text-[#7C3AED]'}`}
                   title={t('chat.voiceTooltip', 'Voice input')}
                   aria-label={t('chat.voiceTooltip', 'Voice input')}
                 >
@@ -1163,7 +1173,7 @@ export default function ChatWorkspace({
                     {[0, 1, 2, 3].map((b) => (
                       <span
                         key={b}
-                        className="w-1 h-4 rounded-full bg-rose-400"
+                        className="w-1 h-4 rounded-full bg-rose-500"
                         style={{ animation: `nexus-pulse-bar 0.7s ease-in-out ${b * 0.12}s infinite` }}
                       />
                     ))}
@@ -1177,20 +1187,20 @@ export default function ChatWorkspace({
                     setSearchMode(e.target.value);
                     localStorage.setItem('nexus_search_mode', e.target.value);
                   }}
-                  className="text-xs px-2 py-1 rounded-lg nexus-surface border text-cyan-300"
+                  className="text-xs h-8 px-2 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB] text-[#374151] font-medium focus:outline-none focus:border-[#7C3AED]"
                   aria-label="Live internet search mode"
                   title="Web Search Mode: Auto Search checks live sources automatically whenever current info or URLs are detected"
                 >
-                  <option value="auto">🌐 Auto Search</option>
-                  <option value="always">🔍 Always Search</option>
-                  <option value="off">🚫 Search Off</option>
+                  <option value="auto">Auto Search</option>
+                  <option value="always">Always Search</option>
+                  <option value="off">Search Off</option>
                 </select>
                 <select
                   id="chat-response-mode"
                   name="mode"
                   value={mode}
                   onChange={(e) => setMode(e.target.value)}
-                  className="text-xs px-2 py-1 rounded-lg nexus-surface border"
+                  className="text-xs h-8 px-2 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB] text-[#374151] font-medium focus:outline-none focus:border-[#7C3AED]"
                   aria-label="AI response mode"
                 >
                   <option value="chat">{t('chat.modes.chat', 'Standard')}</option>
@@ -1198,13 +1208,15 @@ export default function ChatWorkspace({
                   <option value="deep">{t('chat.modes.deep', 'Deep Reasoning')}</option>
                 </select>
                 {onChangeResponseLanguage && (
-                  <LanguageSelector
-                    compact
-                    variant="ai"
-                    value={responseLanguage}
-                    onChange={onChangeResponseLanguage}
-                    label={t('language.aiLanguageLabel', 'AI response language')}
-                  />
+                  <div className="hidden sm:block">
+                    <LanguageSelector
+                      compact
+                      variant="ai"
+                      value={responseLanguage}
+                      onChange={onChangeResponseLanguage}
+                      label={t('language.aiLanguageLabel', 'AI response language')}
+                    />
+                  </div>
                 )}
               </div>
 
@@ -1212,26 +1224,27 @@ export default function ChatWorkspace({
                 <button
                   type="button"
                   onClick={handleStop}
-                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
                 >
                   <Square className="w-3.5 h-3.5" /> {t('common.stop', 'Stop')}
                 </button>
               ) : (
-                <button
+                <motion.button
+                  whileTap={{ scale: 0.94 }}
                   type="button"
                   disabled={(!text.trim() && readyStaged.length === 0) || uploadingAny}
                   onClick={() => sendPrompt()}
-                  className="p-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white disabled:opacity-40 transition"
+                  className="p-2.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white disabled:opacity-40 transition shadow-nexus-xs"
                   aria-label={t('chat.sendAria', 'Send message')}
                 >
                   <ArrowUp className="w-4 h-4" />
-                </button>
+                </motion.button>
               )}
             </div>
           </div>
 
-          <p className="text-[11px] text-center nexus-muted">
-            {t('chat.footerNote', 'Universal Multilingual AI (30+ languages · Indic · RTL · Hinglish) & Multimodal Vision/OCR · Zero-cost strict policy active.')}
+          <p className="text-[11px] text-center text-[#6B7280] hidden sm:block">
+            {t('chat.footerNote', 'Multilingual AI (30+ languages) & Multimodal Vision/OCR · Zero-cost strict policy active.')}
           </p>
         </div>
       </div>
@@ -1242,7 +1255,7 @@ export default function ChatWorkspace({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-black/30 backdrop-blur-sm flex items-center justify-center p-4"
             onClick={() => setInspectAtt(null)}
           >
             <motion.div
@@ -1250,17 +1263,17 @@ export default function ChatWorkspace({
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.96, opacity: 0 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-3xl nexus-card border border-[var(--border-color)] shadow-2xl overflow-hidden"
+              className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-3xl bg-white border border-[#E5E7EB] shadow-nexus-lg overflow-hidden text-[#111827]"
             >
-              <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-color)]">
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#E5E7EB] bg-[#F8F9FC]">
                 <div className="min-w-0">
                   <div className="text-sm font-semibold truncate">{inspectAtt.filename}</div>
-                  <div className="text-[11px] nexus-muted flex flex-wrap items-center gap-2">
+                  <div className="text-[11px] text-[#6B7280] flex flex-wrap items-center gap-2">
                     <span>{inspectAtt.kind?.toUpperCase()}</span>
                     <span>· {formatBytes(inspectAtt.file_size)}</span>
                     {inspectAtt.page_count > 0 && <span>· {inspectAtt.page_count} page(s)/sheet(s)</span>}
                     {inspectAtt.ocr_languages && (
-                      <span className="inline-flex items-center gap-1 text-cyan-400">
+                      <span className="inline-flex items-center gap-1 text-[#7C3AED] font-medium">
                         <ScanText className="w-3 h-3" /> {inspectAtt.ocr_languages}
                       </span>
                     )}
@@ -1269,7 +1282,7 @@ export default function ChatWorkspace({
                 <button
                   type="button"
                   onClick={() => setInspectAtt(null)}
-                  className="p-1.5 rounded-lg hover:bg-violet-500/15 nexus-muted hover:text-white"
+                  className="p-1.5 rounded-lg hover:bg-[#E5E7EB]/60 text-[#6B7280] hover:text-[#111827] transition"
                   aria-label="Close inspector"
                 >
                   <X className="w-4 h-4" />
@@ -1278,7 +1291,7 @@ export default function ChatWorkspace({
 
               <div className="p-5 overflow-y-auto space-y-4">
                 {inspectAtt.preview_url && (
-                  <div className="rounded-2xl overflow-hidden border border-[var(--border-color)] bg-black/30 flex justify-center">
+                  <div className="rounded-2xl overflow-hidden border border-[#E5E7EB] bg-[#F8F9FC] flex justify-center">
                     <img
                       src={resolveApiUrl(inspectAtt.preview_url)}
                       alt={inspectAtt.filename}
@@ -1288,21 +1301,21 @@ export default function ChatWorkspace({
                 )}
 
                 {inspectAtt.metadata?.chart_preview?.data?.length > 0 && (
-                  <div className="p-4 rounded-2xl nexus-surface border border-[var(--border-color)] space-y-2">
-                    <div className="text-xs font-semibold flex items-center gap-1.5 text-emerald-400">
+                  <div className="p-4 rounded-2xl bg-[#F8F9FC] border border-[#E5E7EB] space-y-2">
+                    <div className="text-xs font-semibold flex items-center gap-1.5 text-emerald-700">
                       <BarChart3 className="w-4 h-4" />
                       Spreadsheet Visualization · {inspectAtt.metadata.chart_preview.title}
                     </div>
                     <div className="w-full h-56">
                       <ResponsiveContainer width="100%" height="100%">
                         <BarChart data={inspectAtt.metadata.chart_preview.data}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
-                          <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                          <YAxis tick={{ fontSize: 11 }} />
-                          <Tooltip />
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
+                          <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#6B7280' }} />
+                          <YAxis tick={{ fontSize: 11, fill: '#6B7280' }} />
+                          <Tooltip contentStyle={{ backgroundColor: '#FFFFFF', borderColor: '#E5E7EB', borderRadius: 12 }} />
                           <Legend />
                           {(inspectAtt.metadata.chart_preview.series || []).map((s, i) => (
-                            <Bar key={s} dataKey={s} fill={['#8B5CF6', '#22D3EE', '#10B981'][i % 3]} radius={[6, 6, 0, 0]} />
+                            <Bar key={s} dataKey={s} fill={['#7C3AED', '#0EA5E9', '#10B981'][i % 3]} radius={[6, 6, 0, 0]} />
                           ))}
                         </BarChart>
                       </ResponsiveContainer>
@@ -1311,15 +1324,15 @@ export default function ChatWorkspace({
                 )}
 
                 <div className="space-y-1.5">
-                  <div className="text-xs font-semibold nexus-muted uppercase tracking-wider">
-                    Extracted Content & Grounded Stats
+                  <div className="text-xs font-semibold text-[#6B7280] uppercase tracking-wider">
+                    Extracted Content &amp; Grounded Stats
                   </div>
                   {inspectLoading ? (
-                    <div className="text-xs nexus-muted flex items-center gap-2 py-4">
-                      <Loader2 className="w-4 h-4 animate-spin" /> Loading extracted content…
+                    <div className="text-xs text-[#6B7280] flex items-center gap-2 py-4">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#7C3AED]" /> Loading extracted content…
                     </div>
                   ) : (
-                    <pre className="p-3.5 rounded-2xl nexus-surface border border-[var(--border-color)] text-xs whitespace-pre-wrap break-words max-h-72 overflow-y-auto font-mono">
+                    <pre className="p-3.5 rounded-2xl bg-[#F8F9FC] border border-[#E5E7EB] text-xs text-[#111827] whitespace-pre-wrap break-words max-h-72 overflow-y-auto font-mono">
                       {inspectFull?.extracted_text || inspectAtt.extracted_preview || '(Visual image attachment — analyzed directly by Gemini Vision.)'}
                     </pre>
                   )}

@@ -1,0 +1,26 @@
+export const NEXUS_TOKENS = {
+  colors: {
+    bgPrimary: '#FFFFFF',
+    bgSecondary: '#F8F9FC',
+    bgSubtle: '#F3F4F6',
+    textPrimary: '#111827',
+    textSecondary: '#6B7280',
+    border: '#E5E7EB',
+    borderStrong: '#D1D5DB',
+    accent: '#7C3AED',
+    accentHover: '#6D28D9',
+    accentSoft: '#F5F3FF',
+    success: '#059669',
+    warning: '#D97706',
+    danger: '#DC2626',
+  },
+  chartPalette: ['#7C3AED', '#4F46E5', '#0EA5E9', '#10B981', '#F59E0B'],
+  chartGrid: '#E5E7EB',
+  chartAxis: '#6B7280',
+  motion: {
+    easeOut: [0.16, 1, 0.3, 1],
+    springSoft: { type: 'spring', stiffness: 320, damping: 28, mass: 0.9 },
+    durationFast: 0.18,
+    durationBase: 0.28,
+  },
+};

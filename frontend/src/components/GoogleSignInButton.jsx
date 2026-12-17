@@ -53,12 +53,12 @@ export default function GoogleSignInButton({ mode = 'login', disabled = false, e
     const renderBtn = () => {
       if (cancelled || !btnRef.current || !window.google?.accounts?.id) return;
       btnRef.current.innerHTML = '';
-      const containerWidth = Math.min(384, Math.max(260, btnRef.current.offsetWidth || 320));
+      const containerWidth = Math.min(384, Math.max(240, btnRef.current.offsetWidth || 320));
       window.google.accounts.id.renderButton(btnRef.current, {
         type: 'standard',
-        theme: 'filled_black',
+        theme: 'outline',
         size: 'large',
-        shape: 'pill',
+        shape: 'rectangular',
         text: mode === 'register' ? 'signup_with' : 'continue_with',
         width: containerWidth,
         logo_alignment: 'left',
@@ -92,7 +92,7 @@ export default function GoogleSignInButton({ mode = 'login', disabled = false, e
           try {
             window.google.accounts.id.prompt();
           } catch {
-            // One Tap silently falls back to standard button if browser suppresses prompt
+            // One Tap silently falls back to standard button
           }
         }
       })
@@ -126,8 +126,8 @@ export default function GoogleSignInButton({ mode = 'login', disabled = false, e
 
   if (!clientId) {
     return (
-      <div className="p-2.5 rounded-xl bg-[#171922] border border-[#252833] text-[11px] text-slate-400 text-center">
-        Google {mode === 'register' ? 'registration' : 'sign-in'} requires <code className="text-slate-200">GOOGLE_CLIENT_ID</code> in backend environment variables.
+      <div className="p-2.5 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] text-[11px] text-[#6B7280] text-center">
+        Google {mode === 'register' ? 'registration' : 'sign-in'} requires <code className="text-[#111827] font-mono">GOOGLE_CLIENT_ID</code> in backend environment variables.
       </div>
     );
   }
@@ -136,7 +136,7 @@ export default function GoogleSignInButton({ mode = 'login', disabled = false, e
     <div className={`w-full flex flex-col items-center ${disabled ? 'opacity-50 pointer-events-none' : ''}`}>
       <div ref={btnRef} className="w-full flex justify-center min-h-[44px]" />
       {status === 'loading' && (
-        <div className="text-[11px] text-slate-500 mt-1">Connecting Google Sign-In…</div>
+        <div className="text-[11px] text-[#6B7280] mt-1">Connecting Google Sign-In…</div>
       )}
     </div>
   );
