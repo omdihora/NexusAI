@@ -1478,6 +1478,46 @@ def admin_ai_analytics(r):
 @extend_schema(responses=OpenApiTypes.OBJECT)
 @api_view(['GET'])
 @permission_classes([IsVerifiedAdmin])
+def admin_api_health(r):
+    from services.ai_providers.providers import get_admin_api_health_overview
+    try:
+        days = max(1, min(90, int(r.query_params.get('days', 14))))
+    except (TypeError, ValueError):
+        days = 14
+    return Response(get_admin_api_health_overview(days=days))
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+@permission_classes([IsVerifiedAdmin])
+def admin_api_health_test(r):
+    from services.ai_providers.providers import get_admin_api_health_overview, test_provider_or_model
+    scope = str(r.data.get('scope', 'all')).strip().lower()
+    if scope not in ('all', 'provider', 'model'):
+        return Response({'error': 'Invalid scope. Use all, provider, or model.'}, status=400)
+    provider = str(r.data.get('provider', '')).strip().lower() or None
+    model_id = str(r.data.get('model_id', '')).strip() or None
+    result = test_provider_or_model(scope=scope, provider=provider, model_id=model_id, user=r.user)
+    append_admin_audit(
+        request=r,
+        actor=r.user,
+        action='admin.api_health_test',
+        target_label=f'{scope}:{provider or "all"}{":" + model_id if model_id else ""}',
+        metadata={
+            'scope': scope,
+            'provider': provider,
+            'model_id': model_id,
+            'tested_count': len(result.get('tested') or []),
+            'passed_count': sum(1 for x in (result.get('tested') or []) if x.get('ok')),
+        },
+    )
+    overview = get_admin_api_health_overview(days=14)
+    return Response({'probe_results': result, 'health': overview})
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
 def admin_files_analytics(r):
     att_qs = _date_filters(r, ConversationAttachment.objects.select_related('user').order_by('-created_at'))
     kb_qs = _date_filters(r, KnowledgeDocument.objects.select_related('user').order_by('-created_at'))

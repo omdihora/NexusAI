@@ -124,6 +124,8 @@ urlpatterns = [
     path('api/v1/admin/activity/', admv.admin_activity_feed),
     path('api/v1/admin/security/', admv.admin_security_logs),
     path('api/v1/admin/ai-analytics/', admv.admin_ai_analytics),
+    path('api/v1/admin/api-health/', admv.admin_api_health),
+    path('api/v1/admin/api-health/test/', admv.admin_api_health_test),
     path('api/v1/admin/files-analytics/', admv.admin_files_analytics),
     path('api/v1/admin/sessions/', admv.admin_sessions_list),
     path('api/v1/admin/sessions/<int:meta_id>/revoke/', admv.admin_session_revoke),

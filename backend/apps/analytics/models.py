@@ -193,3 +193,41 @@ class WebSearchLog(models.Model):
             models.Index(fields=['success', 'created_at']),
             models.Index(fields=['model_id', 'created_at']),
         ]
+
+
+class ProviderModelHealth(models.Model):
+    """
+    Persisted centralized health, verification, capability, and circuit-breaker telemetry
+    for configured AI providers & models. Never stores raw credentials or API keys.
+    """
+    provider = models.CharField(max_length=32, db_index=True)
+    model_id = models.CharField(max_length=160, db_index=True)
+    display_name = models.CharField(max_length=180, blank=True)
+    free_tier = models.BooleanField(default=True, db_index=True)
+    context_window = models.PositiveIntegerField(null=True, blank=True)
+    capabilities = models.JSONField(default=list, blank=True)
+    supports_streaming = models.BooleanField(default=True)
+    supports_multimodal = models.BooleanField(default=False)
+    supports_tools = models.BooleanField(default=False)
+    status = models.CharField(max_length=24, default='untested', db_index=True)
+    available_for_selection = models.BooleanField(default=True, db_index=True)
+    error_category = models.CharField(max_length=32, blank=True)
+    last_error = models.CharField(max_length=255, blank=True)
+    retry_after_until = models.DateTimeField(null=True, blank=True)
+    circuit_open_until = models.DateTimeField(null=True, blank=True)
+    consecutive_failures = models.PositiveIntegerField(default=0)
+    success_count = models.PositiveIntegerField(default=0)
+    failure_count = models.PositiveIntegerField(default=0)
+    last_latency_ms = models.PositiveIntegerField(default=0)
+    quota_info = models.JSONField(default=dict, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('provider', 'model_id')
+        ordering = ['provider', 'model_id']
+        indexes = [
+            models.Index(fields=['provider', 'status']),
+            models.Index(fields=['available_for_selection', 'status']),
+        ]

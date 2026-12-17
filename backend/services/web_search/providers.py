@@ -407,7 +407,10 @@ def search_gemini_google_grounding(query: str, timeout_s: float = 12.0) -> dict[
         from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=key)
+        client = genai.Client(
+            api_key=key,
+            http_options=types.HttpOptions(timeout=int(max(4, timeout_s) * 1000)),
+        )
         model_id = 'gemini-2.5-flash'
         prompt = (
             f"Search the web for accurate, verifiable, up-to-date facts to help answer:\n{query}\n\n"
@@ -465,7 +468,9 @@ def search_gemini_google_grounding(query: str, timeout_s: float = 12.0) -> dict[
             'retrieved_at': t_now,
         }
     except Exception as exc:
-        record_provider_outcome('google_grounding', False, str(exc))
+        err_s = str(exc)
+        cd = 180 if ('429' in err_s or 'RESOURCE_EXHAUSTED' in err_s or 'quota' in err_s.lower()) else 0
+        record_provider_outcome('google_grounding', False, err_s[:180], cooldown_override=cd)
         return None
 
 

@@ -101,7 +101,12 @@ VOCAB_CORRECTION_POOL = [
 ]
 
 STATIC_SIMPLE_RE = re.compile(
-    r'^\s*(?:hi|hello|hey|namaste|kem\s+cho|good\s+(?:morning|afternoon|evening)|thanks?|thank\s+you)\b[.!?]*\s*$',
+    r'^\s*(?:(?:hi+|hello+|hey+|hlo|yo|sup|namaste|namaskar|kem\s*cho|su\s*chale)(?:\s+there)?[\s,!?]*)*'
+    r'(?:good\s+(?:morning|afternoon|evening|night)|how\s+are\s+you(?:\s+doing)?(?:\s+today)?|how\'?s\s+it\s+going(?:\s+today)?|'
+    r'kaise\s*ho|kaisa\s*hai|who\s+are\s+you|what\s+can\s+you\s+do|what\s+is\s+your\s+name|'
+    r'thanks?(?:\s+you|\s+a\s+lot)?|thank\s+you(?:\s+so\s+much)?|shukriya|dhanyawad|'
+    r'ok(?:ay)?|cool|nice|great|awesome|bye+|goodbye|see\s+you|'
+    r'(?:hi+|hello+|hey+|hlo|yo|sup|namaste|namaskar|kem\s*cho|su\s*chale)(?:\s+there)?)[!?.,\s]*$',
     re.I,
 )
 
@@ -161,12 +166,18 @@ def _server_date_strings(user_timezone: str = 'UTC') -> tuple[str, str, str]:
 
 def _select_free_rewriter_provider() -> tuple[str, str] | None:
     """Picks the fastest available already-configured free-tier AI key for lightweight query rewriting."""
-    if os.getenv('GROQ_API_KEY', '').strip() and os.getenv('CONFIRM_GROQ_FREE', 'false').lower() == 'true':
-        return 'groq', 'qwen/qwen3.8-27b'
-    if os.getenv('GEMINI_API_KEY', '').strip() and os.getenv('CONFIRM_GEMINI_FREE', 'false').lower() == 'true':
-        return 'gemini', 'gemini-flash-lite-latest'
-    if os.getenv('OPENROUTER_API_KEY', '').strip():
-        return 'openrouter', 'openrouter/free'
+    from services.ai_providers.providers import _is_model_blocked, is_provider_enabled
+    for pid, mid in (
+        ('groq', 'qwen/qwen3.8-27b'),
+        ('gemini', 'gemini-3.5-flash-lite'),
+        ('nvidia', 'qwen/qwen4-35b-a3b'),
+        ('openrouter', 'openrouter/free'),
+    ):
+        enabled, _ = is_provider_enabled(pid)
+        if enabled:
+            blocked, _ = _is_model_blocked(pid, mid)
+            if not blocked:
+                return pid, mid
     return None
 
 
@@ -264,6 +275,8 @@ def rewrite_and_route_with_ai(
             'temperature': 0.0,
             'stream': False,
         }
+        if provider == 'openrouter':
+            payload['reasoning'] = {'effort': 'low', 'exclude': True}
         with httpx.Client(timeout=3.5) as client:
             resp = client.post(p_cfg['url'], headers=headers, json=payload)
             if resp.status_code != 200:

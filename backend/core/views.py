@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import json
 import os
 import secrets
@@ -59,6 +60,8 @@ from apps.analytics.telemetry import (
 from apps.notifications.models import Notification
 from services.ai_providers.providers import (
     catalog,
+    get_model_context_window,
+    is_provider_enabled,
     reply,
     reply_gemini_multimodal,
     stream_gemini_multimodal,
@@ -83,7 +86,12 @@ from services.face_engine.face import (
     verify_burst_frames,
     warm_active_engine,
 )
-from services.model_router.router import resolve_companion_text_model, select_best_model, select_candidate_models
+from services.model_router.router import (
+    resolve_companion_text_model,
+    select_best_model,
+    select_candidate_models,
+    select_manual_with_free_fallbacks,
+)
 from services.web_search import (
     UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS,
     clean_llm_output_markup,
@@ -1921,6 +1929,42 @@ def _strip_xml_tags_sample(text: str, limit: int = 1200) -> str:
     return _re.sub(r'\s+', ' ', cleaned).strip()[:limit]
 
 
+def _trim_history_for_context(history: list[dict], context_window: int, reserve_chars: int = 8000) -> list[dict]:
+    """Keeps recent turns within ~60% of model character budget so prompts never overflow smaller models."""
+    max_chars = max(6000, min(60000, int(context_window * 2.2) - reserve_chars))
+    kept = []
+    used = 0
+    for item in reversed(history):
+        c_str = str(item.get('content') or '')
+        if len(c_str) > 6000:
+            c_str = c_str[:6000] + '…'
+        if kept and (used + len(c_str)) > max_chars:
+            break
+        kept.append({'role': item.get('role', 'user'), 'content': c_str})
+        used += len(c_str)
+    kept.reverse()
+    return kept
+
+
+def _acquire_inflight_guard(user_id: int, conv_id: int, text: str) -> str | None:
+    sig = hashlib.sha256(f'{user_id}:{conv_id}:{(text or "").strip()[:300]}'.encode('utf-8', errors='ignore')).hexdigest()[:20]
+    gkey = f'nexus:inflight:chat:{sig}'
+    try:
+        if not cache.add(gkey, 1, timeout=45):
+            return None
+    except Exception:
+        return gkey
+    return gkey
+
+
+def _release_inflight_guard(gkey: str | None):
+    if gkey:
+        try:
+            cache.delete(gkey)
+        except Exception:
+            pass
+
+
 def _resolve_provider_and_messages(
     r,
     c: Conversation,
@@ -1952,6 +1996,8 @@ def _resolve_provider_and_messages(
         candidates = select_candidate_models(text, has_documents=has_documents, lang_ctx=lang_ctx)
         routing_info = {
             **candidates[0],
+            'requested_provider': 'auto',
+            'requested_model': 'auto',
             'detected_language': lang_ctx['detected']['code'],
             'target_language': lang_ctx['target']['code'],
             'target_language_name': lang_ctx['target']['name'],
@@ -1960,20 +2006,35 @@ def _resolve_provider_and_messages(
         chosen_provider = routing_info['provider']
         chosen_model = routing_info['model_id']
     else:
+        enabled, disabled_reason = is_provider_enabled(chosen_provider)
+        if not enabled:
+            raise ValueError(f'Selected provider ({chosen_provider}) is unavailable: {disabled_reason}')
         eff_p, eff_m, companion_routed = resolve_companion_text_model(chosen_provider, chosen_model, text, lang_ctx=lang_ctx)
+        orig_provider, orig_model = chosen_provider, chosen_model
         if companion_routed:
             chosen_provider = eff_p
             chosen_model = eff_m
         routing_info = {
+            'provider': chosen_provider,
+            'model_id': chosen_model,
+            'requested_provider': orig_provider,
+            'requested_model': orig_model or chosen_model,
             'detected_language': lang_ctx['detected']['code'],
             'target_language': lang_ctx['target']['code'],
             'target_language_name': lang_ctx['target']['name'],
             'rtl': lang_ctx['rtl'],
-            **({'companion_routed': True, 'companion_model': f'{eff_p} · {eff_m}'} if companion_routed else {}),
+            **({'companion_routed': True, 'companion_model': f'{eff_p} · {eff_m}', 'fallback_used': True} if companion_routed else {}),
         }
-        candidates = [{'provider': chosen_provider, 'model_id': chosen_model}]
+        candidates = select_manual_with_free_fallbacks(chosen_provider, chosen_model, text, has_documents=has_documents, lang_ctx=lang_ctx)
 
-    sys_parts = []
+    now_utc_date = timezone.now().strftime('%Y-%m-%d')
+    sys_parts = [
+        f"You are NexusAI, an accurate, helpful, and concise AI assistant. Current UTC date: {now_utc_date}.",
+        "CORE ACCURACY RULES:\n"
+        "- For greetings and casual conversation, respond warmly and naturally without unnecessary web citations or disclaimers.\n"
+        "- For coding, reasoning, math, and technical queries, give verified step-by-step solutions with clean syntax-highlighted Markdown.\n"
+        "- Never fabricate facts, scores, dates, APIs, URLs, or citations; clearly state if live data could not be verified.",
+    ]
     if prof.custom_instructions:
         sys_parts.append(f'User custom instructions: {prof.custom_instructions}')
     if prof.response_length == 'concise':
@@ -1986,7 +2047,9 @@ def _resolve_provider_and_messages(
     if extra_system:
         sys_parts.append(extra_system)
 
-    history = list(c.messages.order_by('-id').values('role', 'content')[:16])[::-1]
+    ctx_win = get_model_context_window(chosen_provider, chosen_model)
+    raw_history = list(c.messages.order_by('-id').values('role', 'content')[:20])[::-1]
+    history = _trim_history_for_context(raw_history, ctx_win, reserve_chars=len(doc_context) + 6000)
     msgs = []
     if sys_parts:
         msgs.append({'role': 'system', 'content': '\n'.join(sys_parts)})
@@ -2038,10 +2101,13 @@ def _apply_web_bundle_to_turn(msgs: list[dict], routing_info: dict, doc_citation
 
 def _reply_with_candidates(candidates, msgs, temp, user, endpoint, chosen_provider, routing_info, lang_meta=None):
     last_err = None
+    first_err_msg = ''
     for idx, cand in enumerate(candidates):
         try:
             res = reply(cand['provider'], msgs, model_id=cand['model_id'] or None, temperature=temp, user=user, endpoint=endpoint, lang_meta=lang_meta)
-            active_routing = dict(cand) if cand.get('reason') else dict(routing_info or {})
+            active_routing = {**(routing_info or {}), **({k: v for k, v in cand.items() if k != 'is_primary_selection'})}
+            active_routing['provider'] = cand['provider']
+            active_routing['model_id'] = res.get('model') or cand.get('model_id') or ''
             if lang_meta and isinstance(lang_meta, dict) and 'target' in lang_meta:
                 active_routing.update({
                     'detected_language': lang_meta['detected']['code'],
@@ -2049,11 +2115,16 @@ def _reply_with_candidates(candidates, msgs, temp, user, endpoint, chosen_provid
                     'target_language_name': lang_meta['target']['name'],
                     'rtl': lang_meta['rtl'],
                 })
-            if idx > 0 and active_routing.get('reason'):
-                active_routing['reason'] += ' (Fallback used after primary free model error.)'
+            if idx > 0:
+                active_routing['fallback_used'] = True
+                active_routing['fallback_reason'] = first_err_msg or 'Primary free model unavailable'
+                base_reason = active_routing.get('reason') or f"Switched to verified free model {active_routing['model_id']}."
+                active_routing['reason'] = f"{base_reason} (Fallback from primary selection)"
             return res, cand['provider'], active_routing
         except Exception as exc:
             last_err = exc
+            if not first_err_msg:
+                first_err_msg = str(exc)[:140]
     raise last_err or ValueError('AI provider request failed.')
 
 
@@ -2110,11 +2181,15 @@ def chat(r, pk):
         return error('Enter a message up to 12,000 characters.')
 
     effective_text = text or AUTO_ANALYZE_PROMPT
-    if text:
-        record_search_query(request=r, user=r.user, scope='chat', query_text=text)
-    visual_parts, doc_context, extra_sys, doc_citations = _prepare_multimodal_turn_context(r.user, c, effective_text, attachment_ids)
+    guard_key = _acquire_inflight_guard(r.user.id, c.id, effective_text)
+    if not guard_key:
+        return error('A request for this message is already in progress. Please wait a moment.', 409)
 
     try:
+        if text:
+            record_search_query(request=r, user=r.user, scope='chat', query_text=text)
+        visual_parts, doc_context, extra_sys, doc_citations = _prepare_multimodal_turn_context(r.user, c, effective_text, attachment_ids)
+
         chosen_provider, chosen_model, temp, msgs, routing_info, candidates, combined_sys, history, lang_ctx = _resolve_provider_and_messages(
             r,
             c,
@@ -2169,7 +2244,10 @@ def chat(r, pk):
                 candidates, msgs, temp, r.user, 'chat', chosen_provider, routing_info, lang_meta=lang_ctx
             )
     except Exception as e:
+        _release_inflight_guard(guard_key)
         return error(str(e) if isinstance(e, ValueError) else 'AI provider request failed.', 503)
+    finally:
+        _release_inflight_guard(guard_key)
 
     display_user_text = text or f'Analyze {len(attachment_ids)} attached file(s).'
     with transaction.atomic():
@@ -2278,6 +2356,10 @@ def chat_stream(r, pk):
         return error('Enter a message up to 12,000 characters.')
 
     effective_text = text or AUTO_ANALYZE_PROMPT
+    guard_key = _acquire_inflight_guard(r.user.id, c.id, effective_text)
+    if not guard_key:
+        return error('A request for this message is already in progress. Please wait a moment.', 409)
+
     if text:
         record_search_query(request=r, user=r.user, scope='chat', query_text=text)
     visual_parts, doc_context, extra_sys, doc_citations = _prepare_multimodal_turn_context(r.user, c, effective_text, attachment_ids)
@@ -2296,6 +2378,7 @@ def chat_stream(r, pk):
             raw_user_text=text,
         )
     except ValueError as e:
+        _release_inflight_guard(guard_key)
         return error(str(e), 503)
 
     def event_stream():
@@ -2340,7 +2423,7 @@ def chat_stream(r, pk):
                 gem_candidates = []
                 if chosen_provider == 'gemini' and chosen_model:
                     gem_candidates.append(chosen_model)
-                for gm in ('gemini-2.5-flash', 'gemini-flash-lite-latest'):
+                for gm in ('gemini-2.5-flash', 'gemini-3.5-flash-lite'):
                     if gm not in gem_candidates:
                         gem_candidates.append(gm)
                 for gm in gem_candidates:
@@ -2389,18 +2472,26 @@ def chat_stream(r, pk):
                             break
                         continue
             else:
-                for cand in candidates:
+                first_cand_err = ''
+                for cand_idx, cand in enumerate(candidates):
                     cand_chunks = []
                     cand_provider = cand['provider']
                     cand_model = cand['model_id']
                     cand_routing = {
                         **(active_routing or {}),
-                        **cand,
+                        **{k: v for k, v in cand.items() if k != 'is_primary_selection'},
+                        'provider': cand_provider,
+                        'model_id': cand_model,
                         'detected_language': lang_ctx['detected']['code'],
                         'target_language': lang_ctx['target']['code'],
                         'target_language_name': lang_ctx['target']['name'],
                         'rtl': lang_ctx['rtl'],
-                    } if cand.get('reason') else active_routing
+                    }
+                    if cand_idx > 0:
+                        cand_routing['fallback_used'] = True
+                        cand_routing['fallback_reason'] = first_cand_err or 'Primary free model unavailable'
+                        base_reason = cand_routing.get('reason') or f'Switched to free fallback model {cand_model}.'
+                        cand_routing['reason'] = f'{base_reason} (Fallback from primary selection)'
                     try:
                         sent_meta = False
                         for chunk in stream_reply(
@@ -2418,8 +2509,12 @@ def chat_stream(r, pk):
                             full_chunks = cand_chunks
                             break
                         last_exc = ValueError('AI provider returned an empty response.')
+                        if not first_cand_err:
+                            first_cand_err = 'Empty response'
                     except Exception as exc:
                         last_exc = exc
+                        if not first_cand_err:
+                            first_cand_err = str(exc)[:140]
                         if cand_chunks:
                             full_chunks = cand_chunks
                             break
@@ -2451,6 +2546,8 @@ def chat_stream(r, pk):
             yield f"data: {json.dumps({'type': 'done', 'user_message': _serialize_msg(u_msg), 'assistant_message': _serialize_msg(a_msg)}, cls=DjangoJSONEncoder, ensure_ascii=False)}\n\n"
         except Exception as exc:
             yield f"data: {json.dumps({'type': 'error', 'error': str(exc)}, cls=DjangoJSONEncoder, ensure_ascii=False)}\n\n"
+        finally:
+            _release_inflight_guard(guard_key)
 
     resp = StreamingHttpResponse(event_stream(), content_type='text/event-stream; charset=utf-8')
     resp['Cache-Control'] = 'no-cache'

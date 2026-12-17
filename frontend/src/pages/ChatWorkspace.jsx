@@ -742,6 +742,14 @@ export default function ChatWorkspace({
                       {m.role === 'user' ? t('chat.you', 'You') : `NexusAI · ${m.model || 'Auto'}`}
                     </span>
                     <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      {m.routing_info?.fallback_used && (
+                        <span
+                          className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-medium"
+                          title={m.routing_info?.fallback_reason || 'Fallback free model used'}
+                        >
+                          Fallback: {m.routing_info?.model_id || m.model}
+                        </span>
+                      )}
                       {m.routing_info?.target_language_name && m.routing_info?.target_language !== 'en' && (
                         <span className="px-2 py-0.5 rounded-full bg-[#F5F3FF] text-[#6D28D9] border border-[#DDD6FE] font-medium">
                           {m.routing_info.target_language_name}

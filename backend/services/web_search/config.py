@@ -100,7 +100,7 @@ def is_circuit_open(provider: str) -> bool:
         return False
 
 
-def record_provider_outcome(provider: str, ok: bool, error: str = ''):
+def record_provider_outcome(provider: str, ok: bool, error: str = '', cooldown_override: int = 0):
     now = time.time()
     with _CB_LOCK:
         st = _CIRCUITS.setdefault(provider, {
@@ -121,7 +121,9 @@ def record_provider_outcome(provider: str, ok: bool, error: str = ''):
             st['failures'] += 1
             st['total_err'] += 1
             st['last_error'] = str(error)[:180]
-            if st['failures'] >= 3:
+            if cooldown_override > 0:
+                st['open_until'] = now + float(cooldown_override)
+            elif st['failures'] >= 3:
                 st['open_until'] = now + 60.0
 
 

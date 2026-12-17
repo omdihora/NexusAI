@@ -14,17 +14,17 @@ CATEGORY_RULES = [
 ]
 
 PREFERENCE_BY_CATEGORY = {
-    'translation': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('groq', 'openai/gpt-oss-120b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('gemini', 'gemini-flash-lite-latest'), ('openrouter', 'openrouter/free'), ('sambanova', 'GLM-5.3'), ('ollama', None)],
-    'multilingual': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('groq', 'openai/gpt-oss-120b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('gemini', 'gemini-flash-lite-latest'), ('openrouter', 'openrouter/free'), ('sambanova', 'GLM-5.3'), ('ollama', None)],
-    'coding': [('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-20b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
-    'mathematics': [('groq', 'openai/gpt-oss-120b'), ('gemini', 'gemini-2.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
-    'reasoning': [('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-120b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
-    'document_analysis': [('gemini', 'gemini-flash-lite-latest'), ('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-20b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
-    'research': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
-    'web_research': [('groq', 'openai/gpt-oss-120b'), ('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-2.5-flash'), ('gemini', 'gemini-flash-lite-latest'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('sambanova', 'GLM-5.3'), ('ollama', None)],
-    'creative_writing': [('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-flash-lite-latest'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
-    'summarization': [('groq', 'openai/gpt-oss-20b'), ('gemini', 'gemini-flash-lite-latest'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
-    'general': [('groq', 'openai/gpt-oss-20b'), ('gemini', 'gemini-flash-lite-latest'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'translation': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-3.5-flash-lite'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('groq', 'openai/gpt-oss-120b'), ('openrouter', 'z-ai/glm-5.3:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'multilingual': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-3.5-flash-lite'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('groq', 'openai/gpt-oss-120b'), ('openrouter', 'z-ai/glm-5.3:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'coding': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('groq', 'openai/gpt-oss-20b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('gemini', 'gemini-3.5-flash'), ('openrouter', 'z-ai/glm-5.3:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'mathematics': [('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-120b'), ('gemini', 'gemini-3.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'nvidia/nemotron-3-ultra-550b-a55b:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'reasoning': [('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-120b'), ('gemini', 'gemini-3.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'z-ai/glm-5.3:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'document_analysis': [('gemini', 'gemini-3.5-flash-lite'), ('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'nvidia/nemotron-3.5-super-vl:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'research': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('groq', 'openai/gpt-oss-120b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'web_research': [('groq', 'qwen/qwen3.8-27b'), ('groq', 'openai/gpt-oss-120b'), ('gemini', 'gemini-2.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('gemini', 'gemini-3.5-flash-lite'), ('openrouter', 'nvidia/nemotron-3.5-lightning:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'creative_writing': [('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-3.5-flash-lite'), ('gemini', 'gemini-2.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'summarization': [('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-3.5-flash-lite'), ('groq', 'openai/gpt-oss-20b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'general': [('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-3.5-flash-lite'), ('gemini', 'gemini-2.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('groq', 'openai/gpt-oss-20b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
 }
 
 
@@ -118,3 +118,22 @@ def resolve_companion_text_model(provider: str, model_id: str, prompt: str, lang
         return provider, model_id, False
     cands = select_candidate_models(prompt, has_documents=False, lang_ctx=lang_ctx)
     return cands[0]['provider'], cands[0]['model_id'], True
+
+
+def select_manual_with_free_fallbacks(provider: str, model_id: str, prompt: str, has_documents: bool = False, lang_ctx: dict | None = None) -> list[dict]:
+    """
+    Places the user's explicitly chosen free model first, followed by healthy eligible free fallbacks
+    across verified providers so transient 429/503 errors recover cleanly while disclosing any fallback used.
+    """
+    primary = {'provider': provider, 'model_id': model_id or '', 'is_primary_selection': True}
+    out = [primary]
+    seen = {(provider, model_id or '')}
+    try:
+        for cand in select_candidate_models(prompt, has_documents=has_documents, lang_ctx=lang_ctx):
+            key = (cand['provider'], cand['model_id'])
+            if key not in seen:
+                seen.add(key)
+                out.append(cand)
+    except ValueError:
+        pass
+    return out[:6]

@@ -2310,3 +2310,145 @@ class DeviceDetectionAndSessionMonitoringTests(TestCase):
         purge_res = ca.post('/api/v1/admin/retention/purge/', {}, format='json', HTTP_X_CSRFTOKEN=csrf_a2)
         self.assertEqual(purge_res.status_code, 200)
         self.assertGreaterEqual(purge_res.json()['deleted_login_history'], 1)
+
+
+class CentralizedAPIManagementTests(TestCase):
+    def setUp(self):
+        from apps.accounts.models import UserProfile
+        self.user = User.objects.create_user(
+            username='api_user@example.com',
+            email='api_user@example.com',
+            first_name='API User',
+            password='StrongPassword123!',
+            is_active=True,
+        )
+        UserProfile.objects.update_or_create(user=self.user, defaults={'email_verified': True, 'role': 'user'})
+
+        self.admin = User.objects.create_user(
+            username='api_admin@example.com',
+            email='api_admin@example.com',
+            first_name='API Admin',
+            password='StrongAdminPassword123!',
+            is_staff=True,
+            is_superuser=True,
+            is_active=True,
+        )
+        UserProfile.objects.update_or_create(user=self.admin, defaults={'email_verified': True, 'role': 'superadmin'})
+
+    def test_error_classification_masking_health_tracking_and_admin_endpoints(self):
+        from apps.analytics.models import ProviderModelHealth
+        from services.ai_providers.providers import (
+            _MEM_HEALTH,
+            _MEM_HEALTH_LOCK,
+            catalog,
+            classify_api_error,
+            mask_api_key,
+            record_model_outcome,
+            reply,
+        )
+        from services.web_search.classifier import classify_search_need
+
+        # 1. Key masking never exposes secret body
+        secret = 'sk-or-v1-abcdefghijklmnopqrstuvwxyz9876'
+        masked = mask_api_key(secret)
+        self.assertIn('••••', masked)
+        self.assertNotIn('abcdefghij', masked)
+
+        # 2. Error classification obeys retry/non-retry and zero-cost blocking rules
+        e401 = classify_api_error(401, 'Invalid API key')
+        self.assertEqual(e401['category'], 'invalid_credentials')
+        self.assertFalse(e401['retryable'])
+        self.assertTrue(e401['disable_model'])
+
+        e402 = classify_api_error(402, '{"code":"PAYMENT_METHOD_REQUIRED","balance_units":0}')
+        self.assertEqual(e402['category'], 'insufficient_credits')
+        self.assertFalse(e402['retryable'])
+        self.assertTrue(e402['disable_model'])
+
+        e404 = classify_api_error(404, 'model_not_found')
+        self.assertEqual(e404['category'], 'unsupported_model')
+        self.assertFalse(e404['retryable'])
+        self.assertTrue(e404['disable_model'])
+
+        e429 = classify_api_error(429, 'Rate limit hit', retry_after_header='2')
+        self.assertEqual(e429['category'], 'rate_limit')
+        self.assertTrue(e429['retryable'])
+        self.assertEqual(e429['retry_after'], 2)
+
+        e503 = classify_api_error(503, 'Service unavailable')
+        self.assertEqual(e503['category'], 'server_error')
+        self.assertTrue(e503['retryable'])
+
+        # 3. Greeting queries skip unnecessary web search
+        greet = classify_search_need('Hey, how are you doing today?', search_mode='auto', use_ai_rewriter=False)
+        self.assertFalse(greet['should_search'])
+        self.assertEqual(greet['intent'], 'static_offline')
+
+        # 4. Recording 402/404 failure removes model from selectable catalog immediately
+        with _MEM_HEALTH_LOCK:
+            _MEM_HEALTH.clear()
+        record_model_outcome(
+            'nvidia',
+            'google/gemma-3-12b-it',
+            success=False,
+            error_category='unsupported_model',
+            error_message='Model EOL 404',
+            disable_model=True,
+            cooldown_seconds=1800,
+        )
+        h_obj = ProviderModelHealth.objects.get(provider='nvidia', model_id='google/gemma-3-12b-it')
+        self.assertEqual(h_obj.status, 'deprecated')
+        self.assertFalse(h_obj.available_for_selection)
+
+        class FakeResp402:
+            status_code = 402
+            headers = {}
+            text = '{"code":"PAYMENT_METHOD_REQUIRED"}'
+            encoding = 'utf-8'
+
+        class FakeResp200:
+            status_code = 200
+            headers = {}
+            encoding = 'utf-8'
+            content = b'{"model":"z-ai/glm-5.3:free","choices":[{"message":{"content":"Verified OK"}}],"usage":{"prompt_tokens":5,"completion_tokens":2}}'
+
+        # Permanent 402 never retries
+        with patch.dict(os.environ, {'OPENROUTER_API_KEY': 'sk-or-test'}, clear=False), \
+             patch('services.ai_providers.providers.requests.post', return_value=FakeResp402()) as mpost:
+            with _MEM_HEALTH_LOCK:
+                _MEM_HEALTH.pop(('openrouter', 'openrouter/free'), None)
+            with self.assertRaises(ValueError):
+                reply('openrouter', [{'role': 'user', 'content': 'Hi'}], model_id='openrouter/free')
+            self.assertEqual(mpost.call_count, 1)
+
+        # Clear 402 block on openrouter/free before testing RBAC & fallback
+        with _MEM_HEALTH_LOCK:
+            _MEM_HEALTH.pop(('openrouter', 'openrouter/free'), None)
+        ProviderModelHealth.objects.filter(provider='openrouter', model_id='openrouter/free').delete()
+
+        # 5. Admin API Health endpoints enforce strict RBAC & run lightweight probe without exposing raw keys
+        cu = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        cu_csrf = cu.get('/api/v1/auth/bootstrap/').json()['csrf']
+        self.assertEqual(cu.post('/api/v1/auth/login/', {'email': 'api_user@example.com', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=cu_csrf).status_code, 200)
+        self.assertEqual(cu.get('/api/v1/admin/api-health/').status_code, 403)
+        self.assertEqual(cu.post('/api/v1/admin/api-health/test/', {'scope': 'model', 'provider': 'openrouter', 'model_id': 'openrouter/free'}, format='json', HTTP_X_CSRFTOKEN=cu_csrf).status_code, 403)
+
+        ca = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        ca_csrf = ca.get('/api/v1/auth/bootstrap/').json()['csrf']
+        self.assertEqual(ca.post('/api/v1/admin/auth/login/', {'email': 'api_admin@example.com', 'password': 'StrongAdminPassword123!'}, format='json', HTTP_X_CSRFTOKEN=ca_csrf).status_code, 200)
+        ca_csrf2 = ca.get('/api/v1/auth/bootstrap/').json()['csrf']
+
+        with patch.dict(os.environ, {'OPENROUTER_API_KEY': secret}, clear=False), \
+             patch('services.ai_providers.providers.requests.get', side_effect=OSError('offline')), \
+             patch('services.ai_providers.providers.requests.post', return_value=FakeResp200()):
+            hres = ca.get('/api/v1/admin/api-health/')
+            self.assertEqual(hres.status_code, 200)
+            self.assertNotIn(secret, json.dumps(hres.json()))
+
+            tres = ca.post('/api/v1/admin/api-health/test/', {'scope': 'model', 'provider': 'openrouter', 'model_id': 'openrouter/free'}, format='json', HTTP_X_CSRFTOKEN=ca_csrf2)
+            self.assertEqual(tres.status_code, 200)
+            tjson = tres.json()
+            self.assertNotIn(secret, json.dumps(tjson))
+            self.assertTrue(tjson['probe_results']['tested'][0]['ok'])
+            # Restore clean health row state
+            self.assertEqual(cat_check := len(catalog()['models']) > 0, True)

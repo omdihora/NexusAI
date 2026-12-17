@@ -60,6 +60,7 @@ const NAV = [
   { id: 'activity', labelKey: 'admin.nav.live', defaultLabel: 'Live Activity', icon: Activity },
   { id: 'security', labelKey: 'admin.nav.security', defaultLabel: 'Auth & Security', icon: ShieldAlert },
   { id: 'ai', labelKey: 'admin.nav.ai', defaultLabel: 'AI Analytics', icon: Cpu },
+  { id: 'api_health', labelKey: 'admin.nav.apiHealth', defaultLabel: 'API Health & Models', icon: Shield },
   { id: 'files', labelKey: 'admin.nav.files', defaultLabel: 'File Uploads', icon: FileText },
   { id: 'devices', labelKey: 'admin.nav.devices', defaultLabel: 'Devices & Login Activity', icon: Smartphone },
   { id: 'sessions', labelKey: 'admin.nav.sessions', defaultLabel: 'Active Sessions', icon: Laptop },
@@ -107,6 +108,10 @@ export default function AdminPortal() {
 
   const [securityData, setSecurityData] = useState(null);
   const [aiData, setAiData] = useState(null);
+  const [apiHealth, setApiHealth] = useState(null);
+  const [apiFilterProvider, setApiFilterProvider] = useState('all');
+  const [testingScopeKey, setTestingScopeKey] = useState('');
+  const [probeSummary, setProbeSummary] = useState(null);
   const [filesData, setFilesData] = useState(null);
   const [sessionsData, setSessionsData] = useState({ results: [], pagination: { page: 1, total: 0 } });
   const [devicesActivity, setDevicesActivity] = useState({ kpis: null, filter_options: { os: [], browsers: [], auth_methods: [] }, results: [], pagination: { page: 1, total_pages: 1, total: 0 } });
@@ -169,6 +174,8 @@ export default function AdminPortal() {
         setSecurityData(await api('admin/security/'));
       } else if (section === 'ai') {
         setAiData(await api(`admin/ai-analytics/?days=${days}`));
+      } else if (section === 'api_health') {
+        setApiHealth(await api(`admin/api-health/?days=${days}`));
       } else if (section === 'files') {
         setFilesData(await api('admin/files-analytics/'));
       } else if (section === 'sessions') {
@@ -208,6 +215,25 @@ export default function AdminPortal() {
   const handleAdminLogout = async () => {
     await api('admin/auth/logout/', 'POST', {});
     await checkAdminAuth();
+  };
+
+  const runApiHealthTest = async (scope, provider = '', modelId = '') => {
+    const k = scope === 'all' ? 'all' : (scope === 'provider' ? `provider:${provider}` : `model:${provider}::${modelId}`);
+    setTestingScopeKey(k);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api('admin/api-health/test/', 'POST', { scope, provider, model_id: modelId });
+      if (res?.health) setApiHealth(res.health);
+      const tested = res?.probe_results?.tested || [];
+      setProbeSummary(res?.probe_results || null);
+      const passed = tested.filter((x) => x.ok).length;
+      setNotice(`Live API verification complete: ${passed}/${tested.length} model(s) passed.`);
+    } catch (e) {
+      setError(e.message || 'API health test failed.');
+    } finally {
+      setTestingScopeKey('');
+    }
   };
 
   const triggerExport = async (report, fmt) => {
@@ -1308,6 +1334,246 @@ export default function AdminPortal() {
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {section === 'api_health' && apiHealth && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-[#111827]">Centralized API Health &amp; Model Verification</h2>
+                  <p className="text-xs text-[#6B7280]">
+                    Strict zero-cost free-tier enforcement · Keys are masked and never exposed outside backend environment variables.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!!testingScopeKey}
+                    onClick={() => runApiHealthTest('all')}
+                    className="px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 transition"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${testingScopeKey === 'all' ? 'animate-spin' : ''}`} />
+                    {testingScopeKey === 'all' ? 'Testing All APIs…' : 'Test All APIs'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                {[
+                  ['Configured Providers', apiHealth.summary?.configured_providers ?? 0],
+                  ['Operational Providers', apiHealth.summary?.operational_providers ?? 0],
+                  ['Selectable Free Models', apiHealth.summary?.selectable_models ?? 0],
+                  ['Blocked / Deprecated', apiHealth.summary?.blocked_models ?? 0],
+                  ['Total Tracked Models', apiHealth.summary?.total_models ?? 0],
+                ].map(([lbl, val]) => (
+                  <div key={lbl} className="p-4 rounded-2xl bg-white border border-[#E5E7EB]">
+                    <div className="text-[11px] text-[#6B7280]">{lbl}</div>
+                    <div className="text-2xl font-bold mt-1">{val}</div>
+                  </div>
+                ))}
+              </div>
+
+              {probeSummary?.tested?.length > 0 && (
+                <div className="p-4 rounded-2xl bg-[#F8F9FC] border border-[#E5E7EB] space-y-2">
+                  <div className="text-xs font-semibold text-[#111827]">Latest Live Generation Probe Results</div>
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+                    {probeSummary.tested.map((item, idx) => (
+                      <div key={`${item.provider}-${item.model_id}-${idx}`} className="p-2.5 rounded-xl bg-white border border-[#E5E7EB] flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{item.provider} · {item.model_id}</div>
+                          <div className={`text-[11px] truncate ${item.ok ? 'text-emerald-700' : 'text-rose-700'}`}>
+                            {item.ok ? `Passed (${item.latency_ms} ms) · "${item.sample}"` : `${item.status}: ${item.error}`}
+                          </div>
+                        </div>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${item.ok ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'}`}>
+                          {item.ok ? 'PASS' : 'FAIL'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {(apiHealth.providers || []).map((p) => {
+                  const busyProv = testingScopeKey === `provider:${p.id}`;
+                  const statusTone =
+                    p.status === 'operational'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : p.status === 'unavailable'
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : p.status === 'disabled'
+                      ? 'bg-[#F3F4F6] text-[#6B7280] border-[#E5E7EB]'
+                      : 'bg-amber-50 text-amber-800 border-amber-200';
+                  return (
+                    <div key={p.id} className="p-4 rounded-2xl bg-white border border-[#E5E7EB] flex flex-col justify-between gap-3">
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-sm font-semibold text-[#111827]">{p.name}</div>
+                            <div className="text-[11px] font-mono text-[#6B7280]">{p.key_env}: {p.masked_key}</div>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase border ${statusTone}`}>
+                            {p.status}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#6B7280]">{p.status_reason}</div>
+                        <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
+                          <div className="p-2 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB]">
+                            <span className="text-[#6B7280]">Selectable:</span>{' '}
+                            <strong className="text-[#111827]">{p.selectable_models}/{p.total_models}</strong>
+                          </div>
+                          <div className="p-2 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB]">
+                            <span className="text-[#6B7280]">Avg Latency:</span>{' '}
+                            <strong className="text-[#111827]">{p.avg_latency_ms} ms</strong>
+                          </div>
+                          <div className="p-2 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB]">
+                            <span className="text-[#6B7280]">Calls / Err:</span>{' '}
+                            <strong className="text-[#111827]">{p.calls} / {p.errors}</strong>
+                          </div>
+                          <div className="p-2 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB]">
+                            <span className="text-[#6B7280]">Tokens:</span>{' '}
+                            <strong className="text-[#111827]">{(p.tokens || 0).toLocaleString()}</strong>
+                          </div>
+                        </div>
+                        {p.quota_info && Object.keys(p.quota_info).length > 0 && (
+                          <div className="text-[11px] font-mono text-[#6D28D9] bg-[#F5F3FF] border border-[#DDD6FE] rounded-lg px-2.5 py-1.5">
+                            Free Tier: {String(p.quota_info.is_free_tier ?? true)} · Usage: {p.quota_info.usage ?? 0} · Limit: {p.quota_info.limit ?? 'Free'}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!p.enabled || !!testingScopeKey}
+                        onClick={() => runApiHealthTest('provider', p.id)}
+                        className="w-full py-1.5 px-3 rounded-xl border border-[#E5E7EB] hover:border-[#7C3AED] bg-[#F8F9FC] hover:bg-white text-xs font-medium text-[#111827] disabled:opacity-50 inline-flex items-center justify-center gap-1.5 transition"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${busyProv ? 'animate-spin' : ''}`} />
+                        {busyProv ? `Testing ${p.name}…` : 'Test API'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {apiHealth.auxiliary?.length > 0 && (
+                <div className="p-5 rounded-2xl bg-white border border-[#E5E7EB] space-y-3">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">Auxiliary Services (Email OTP, OAuth, Search Grounding)</h3>
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                    {apiHealth.auxiliary.map((aux) => (
+                      <div key={aux.id} className="p-3 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#111827]">{aux.name}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                            aux.status === 'operational'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : aux.status === 'unconfigured' || aux.status === 'disabled'
+                              ? 'bg-[#F3F4F6] text-[#6B7280] border-[#E5E7EB]'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}>
+                            {aux.status}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[10px] text-[#6B7280]">{aux.masked_key}</div>
+                        <div className="text-[11px] text-[#374151]">{aux.detail || '—'}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="p-5 rounded-2xl bg-white border border-[#E5E7EB] space-y-3 overflow-x-auto">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-[#111827]">Discovered &amp; Verified Free-Tier Model Registry</h3>
+                  <select
+                    value={apiFilterProvider}
+                    onChange={(e) => setApiFilterProvider(e.target.value)}
+                    className="h-8 px-3 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB] text-xs"
+                  >
+                    <option value="all">All Providers</option>
+                    {(apiHealth.providers || []).map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left text-[#6B7280] border-b border-[#E5E7EB]">
+                      <th className="py-2 pr-3">Provider / Model</th>
+                      <th className="py-2 pr-3">Status</th>
+                      <th className="py-2 pr-3">Capabilities &amp; Ctx</th>
+                      <th className="py-2 pr-3">Stats (OK / Fail · ms)</th>
+                      <th className="py-2 pr-3">Last Verified / Error</th>
+                      <th className="py-2 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(apiHealth.models || [])
+                      .filter((m) => apiFilterProvider === 'all' || m.provider === apiFilterProvider)
+                      .map((m) => {
+                        const rowBusy = testingScopeKey === `model:${m.provider}::${m.model_id}`;
+                        const badgeCls =
+                          m.status === 'operational'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : m.status === 'rate_limited'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : m.status === 'untested' || m.status === 'disabled'
+                            ? 'bg-[#F3F4F6] text-[#6B7280] border-[#E5E7EB]'
+                            : 'bg-rose-50 text-rose-700 border-rose-200';
+                        return (
+                          <tr key={`${m.provider}::${m.model_id}`} className="border-b border-[#E5E7EB]/60 align-top">
+                            <td className="py-2.5 pr-3">
+                              <div className="font-semibold text-[#111827]">{m.model_id}</div>
+                              <div className="text-[11px] text-[#6B7280]">{m.provider_name}</div>
+                            </td>
+                            <td className="py-2.5 pr-3 space-y-1">
+                              <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold border ${badgeCls}`}>
+                                {m.status}
+                              </span>
+                              <div className="text-[10px] text-[#6B7280]">
+                                {m.available_for_selection ? 'Selectable' : 'Blocked'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <div className="flex flex-wrap gap-1 mb-1">
+                                {m.supports_streaming && <span className="px-1.5 py-0.5 rounded bg-[#F5F3FF] text-[#6D28D9] text-[10px]">stream</span>}
+                                {m.supports_multimodal && <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px]">vision</span>}
+                                {m.supports_tools && <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">tools</span>}
+                              </div>
+                              <div className="text-[10px] text-[#6B7280] font-mono">
+                                {m.context_window ? `${Number(m.context_window).toLocaleString()} ctx` : '—'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono text-[11px]">
+                              <div>{m.success_count} ok / {m.failure_count} err</div>
+                              <div className="text-[#6B7280]">{m.last_latency_ms || 0} ms · {(m.recent_tokens || 0).toLocaleString()} tok</div>
+                            </td>
+                            <td className="py-2.5 pr-3 max-w-xs">
+                              <div className="text-[10px] text-[#6B7280]">
+                                {m.last_checked_at ? `Checked: ${fmtDate(m.last_checked_at)}` : 'Not yet probed'}
+                              </div>
+                              {m.last_error && (
+                                <div className="text-[11px] text-rose-700 truncate" title={m.last_error}>{m.last_error}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 text-right">
+                              <button
+                                type="button"
+                                disabled={!!testingScopeKey}
+                                onClick={() => runApiHealthTest('model', m.provider, m.model_id)}
+                                className="px-2.5 py-1 rounded-lg border border-[#E5E7EB] hover:border-[#7C3AED] bg-white text-[11px] font-medium disabled:opacity-50 inline-flex items-center gap-1"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${rowBusy ? 'animate-spin' : ''}`} />
+                                Test Model
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

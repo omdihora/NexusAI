@@ -13,7 +13,15 @@ from .security import scrub_sensitive_from_query
 URL_RE = re.compile(r'https?://[^\s<>"\'\)\]]+', re.IGNORECASE)
 
 STATIC_SKIP_RE = [
-    re.compile(r'^\s*(?:hi|hello|hey|namaste|kem cho|good\s+(?:morning|afternoon|evening)|thanks?|thank you)\b[.!?]*\s*$', re.I),
+    re.compile(
+        r'^\s*(?:(?:hi+|hello+|hey+|hlo|yo|sup|namaste|namaskar|kem\s*cho|su\s*chale)(?:\s+there)?[\s,!?]*)*'
+        r'(?:good\s+(?:morning|afternoon|evening|night)|how\s+are\s+you(?:\s+doing)?(?:\s+today)?|how\'?s\s+it\s+going(?:\s+today)?|'
+        r'kaise\s*ho|kaisa\s*hai|who\s+are\s+you|what\s+can\s+you\s+do|what\s+is\s+your\s+name|'
+        r'thanks?(?:\s+you|\s+a\s+lot)?|thank\s+you(?:\s+so\s+much)?|shukriya|dhanyawad|'
+        r'ok(?:ay)?|cool|nice|great|awesome|bye+|goodbye|see\s+you|'
+        r'(?:hi+|hello+|hey+|hlo|yo|sup|namaste|namaskar|kem\s*cho|su\s*chale)(?:\s+there)?)[!?.,\s]*$',
+        re.I,
+    ),
     re.compile(r'\b(?:write\s+a\s+(?:poem|story|haiku|essay|fiction)|roleplay|invent\s+a\s+fictional)\b', re.I),
     re.compile(r'^\s*(?:solve|simplify|factor|differentiate|integrate|calculate)\s+[0-9xXyYzZ\s+\-*/^=().]+\s*$', re.I),
     re.compile(r'\b(?:translate\s+(?:this|the\s+following)|correct\s+the\s+grammar|fix\s+(?:my|this)\s+(?:code|bug|python|js|react|sql))\b', re.I),
