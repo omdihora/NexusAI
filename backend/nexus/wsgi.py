@@ -1,5 +1,12 @@
 import os
 import threading
+
+os.environ.setdefault('OMP_NUM_THREADS', '1')
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
+os.environ.setdefault('MKL_NUM_THREADS', '1')
+os.environ.setdefault('NUMEXPR_NUM_THREADS', '1')
+os.environ.setdefault('ORT_INTRA_OP_NUM_THREADS', '1')
+
 from django.core.wsgi import get_wsgi_application
 
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'nexus.settings')
@@ -14,8 +21,8 @@ def _bg_warm_face_engine():
         pass
 
 
-if os.getenv('PREWARM_FACE_ON_BOOT', 'true').lower() == 'true':
-    # Delay warm-up slightly so Gunicorn binds 0.0.0.0:$PORT and passes /health/ immediately on Render
+if os.getenv('PREWARM_FACE_ON_BOOT', 'false').lower() == 'true':
+    # Optional opt-in warm-up (disabled by default on 512MB Render free tier; /api/auth/face/challenge/ warms on demand)
     t = threading.Timer(4.0, _bg_warm_face_engine)
     t.daemon = True
     t.start()

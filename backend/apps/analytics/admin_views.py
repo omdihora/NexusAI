@@ -46,7 +46,6 @@ from apps.analytics.totp import (
 from apps.knowledge_base.models import KnowledgeDocument
 from apps.prompts.models import ModelComparison
 from core.models import Conversation, ConversationAttachment, Message
-from services.face_engine.face import decrypt_face_photo, get_configured_engine, invalidate_face_template_cache
 
 ADMIN_SESSION_TTL_SECONDS = 4 * 60 * 60
 ONLINE_WINDOW_MINUTES = 5
@@ -470,6 +469,7 @@ def admin_overview(r):
         ev_qs.exclude(browser='').values('browser').annotate(count=Count('id')).order_by('-count')[:8]
     )
 
+    from services.face_engine.face import get_configured_engine
     face_eng, face_model = get_configured_engine()
 
     return Response({
@@ -654,6 +654,7 @@ def admin_user_detail(r, user_id: int):
         )
         Session.objects.filter(session_key__in=UserSessionMeta.objects.filter(user=target).values_list('session_key', flat=True)).delete()
         target.delete()
+        from services.face_engine.face import invalidate_face_template_cache
         invalidate_face_template_cache()
         return Response(status=204)
 
@@ -704,6 +705,7 @@ def admin_user_detail(r, user_id: int):
             prof.save()
             target.save(update_fields=['is_active', 'is_staff', 'is_superuser'])
 
+        from services.face_engine.face import invalidate_face_template_cache
         invalidate_face_template_cache()
 
         append_admin_audit(
@@ -983,6 +985,7 @@ def admin_user_face_photo(r, user_id: int):
     if not tpl or not tpl.encrypted_photo:
         return Response({'error': 'No enrolled face photo stored for this user.'}, status=404)
     try:
+        from services.face_engine.face import decrypt_face_photo
         raw = decrypt_face_photo(bytes(tpl.encrypted_photo))
     except Exception:
         return Response({'error': 'Failed to decrypt enrolled face photo.'}, status=500)

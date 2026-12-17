@@ -1,4 +1,5 @@
 import datetime
+import gc
 import hashlib
 import json
 import logging
@@ -31,7 +32,7 @@ from .validator import extract_verified_sports_card, validate_and_filter_sources
 
 _logger = logging.getLogger('nexus.web_search')
 
-_ORCH_EXEC = ThreadPoolExecutor(max_workers=4, thread_name_prefix='nexus-orch')
+_ORCH_EXEC = ThreadPoolExecutor(max_workers=2, thread_name_prefix='nexus-orch')
 
 UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS = (
     "INTERNET RETRIEVAL & REAL-TIME GROUNDING CAPABILITY:\n"
@@ -586,6 +587,8 @@ def stream_web_search_pipeline(
                         extracted_updated = True
                     if ex.get('title') and len(ex['title']) > len(s.get('title', '')):
                         s['title'] = ex['title']
+            del extracted_map
+            gc.collect()
             if extracted_updated:
                 reval = validate_and_filter_sources(
                     accepted_sources,

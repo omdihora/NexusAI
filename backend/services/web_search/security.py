@@ -20,7 +20,7 @@ BLOCKED_HOSTNAMES = {
 }
 BLOCKED_SUFFIXES = ('.local', '.internal', '.localhost', '.home.arpa', '.lan', '.corp')
 
-MAX_FETCH_BYTES = 1_500_000  # 1.5 MB ceiling per web page (Render RAM safe)
+MAX_FETCH_BYTES = 600_000  # 600 KB ceiling per web page (Render 512 MB RAM safe)
 MAX_REDIRECTS = 4
 
 SECRET_QUERY_PATTERNS = [

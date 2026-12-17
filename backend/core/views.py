@@ -96,7 +96,6 @@ from services.multilingual import (
     get_language_info,
     resolve_language_context,
 )
-from services.multimodal.processor import process_uploaded_file
 from services.rag_engine.rag import index_pages_as_knowledge_doc, retrieve_chunks
 from services.email_service import (
     EmailConfigurationError,
@@ -2341,6 +2340,8 @@ def conversation_attachments(r, pk):
     max_files = int(getattr(settings, 'MAX_UPLOAD_FILES_PER_MESSAGE', 5))
     if len(files) > max_files:
         return error(f'You can upload at most {max_files} files at a time.')
+
+    from services.multimodal.processor import process_uploaded_file
 
     created_atts = []
     for f in files:

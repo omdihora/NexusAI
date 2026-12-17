@@ -127,6 +127,12 @@ function attachInterceptors(instance) {
     async (error) => {
       const cfg = error?.config;
       const status = error?.response?.status;
+      const method = (cfg?.method || 'get').toLowerCase();
+      if (!error?.response && error?.message === 'Network Error' && method === 'get' && cfg && !cfg._netRetried) {
+        cfg._netRetried = true;
+        await new Promise((r) => setTimeout(r, 2500));
+        return instance.request(cfg);
+      }
       const detail = String(error?.response?.data?.detail || error?.response?.data?.error || '');
       if (status === 403 && detail.toLowerCase().includes('csrf') && cfg && !cfg._csrfRetried) {
         cfg._csrfRetried = true;

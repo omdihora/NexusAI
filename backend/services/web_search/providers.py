@@ -10,8 +10,6 @@ from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import httpx
-import trafilatura
-from bs4 import BeautifulSoup
 from django.core.cache import cache
 
 from .config import get_search_config, is_circuit_open, record_provider_outcome
@@ -51,7 +49,7 @@ _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT_EVENTS: dict[str, threading.Event] = {}
 _INFLIGHT_RESULTS: dict[str, Any] = {}
 
-_SHARED_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix='nexus-web')
+_SHARED_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix='nexus-web')
 
 
 def get_cache_stats() -> dict[str, Any]:
@@ -461,9 +459,12 @@ def _extract_html_content(url: str, html_text: str, ctype: str) -> dict[str, str
         extracted = sanitize_untrusted_web_text(html_text, max_chars=2200)
         return {'title': _domain_of(url), 'published_at': '', 'extracted_text': extracted}
 
+    bounded_html = html_text[:350_000]
+
     # Try Trafilatura first for clean article body + metadata
     try:
-        bare = trafilatura.bare_extraction(html_text, url=url, include_comments=False, include_tables=True, with_metadata=True)
+        import trafilatura
+        bare = trafilatura.bare_extraction(bounded_html, url=url, include_comments=False, include_tables=True, with_metadata=True)
         if bare:
             if isinstance(bare, dict):
                 title = str(bare.get('title') or '')
@@ -479,7 +480,8 @@ def _extract_html_content(url: str, html_text: str, ctype: str) -> dict[str, str
     # Fallback / title enrichment via BeautifulSoup
     if not extracted or not title:
         try:
-            soup = BeautifulSoup(html_text[:300_000], 'lxml')
+            from bs4 import BeautifulSoup
+            soup = BeautifulSoup(bounded_html[:220_000], 'lxml')
             if not title and soup.title and soup.title.string:
                 title = soup.title.string.strip()
             if not published_at:
@@ -530,7 +532,7 @@ def fetch_and_extract_pages(urls: list[str], timeout_s: float = 10.0) -> dict[st
         return {}
 
     def _runner():
-        return asyncio.run(_fetch_many_pages_async(clean_urls[:5], timeout_s))
+        return asyncio.run(_fetch_many_pages_async(clean_urls[:3], timeout_s))
 
     try:
         return _SHARED_EXECUTOR.submit(_runner).result(timeout=min(14.0, timeout_s + 2.0))

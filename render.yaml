@@ -5,13 +5,27 @@ services:
     plan: free
     rootDir: backend
     buildCommand: ./build.sh
-    startCommand: gunicorn nexus.wsgi:application --bind 0.0.0.0:${PORT:-10000} --workers 1 --worker-class gthread --threads 4 --timeout 120 --max-requests 300 --max-requests-jitter 50 --access-logfile - --error-logfile -
+    startCommand: MALLOC_ARENA_MAX=2 gunicorn nexus.wsgi:application --bind 0.0.0.0:${PORT:-10000} --workers 1 --worker-class gthread --threads 3 --timeout 120 --max-requests 200 --max-requests-jitter 30 --access-logfile - --error-logfile -
     healthCheckPath: /health/
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.10
       - key: DEBUG
         value: "false"
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: PREWARM_FACE_ON_BOOT
+        value: "false"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: MKL_NUM_THREADS
+        value: "1"
+      - key: ORT_INTRA_OP_NUM_THREADS
+        value: "1"
       - key: SECRET_KEY
         generateValue: true
       - key: DATABASE_URL

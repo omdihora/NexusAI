@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import base64
 import hashlib
 import json
@@ -7,8 +9,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import cv2
-import numpy as np
 from cryptography.fernet import Fernet
 from django.conf import settings
 
@@ -82,6 +82,7 @@ def get_threshold_for_engine(engine: str, model_name: str = '') -> float:
 def _get_cascade():
     global _CASCADE
     if _CASCADE is None:
+        import cv2
         path = cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
         _CASCADE = cv2.CascadeClassifier(path)
     return _CASCADE
@@ -93,10 +94,20 @@ def _get_insightface_app(model_name: str = 'buffalo_sc'):
         if _ACTIVE_ENGINE_NAME == 'deepface':
             raise RuntimeError('DeepFace engine is active; InsightFace cannot be loaded simultaneously.')
         if _INSIGHT_APP is None:
+            try:
+                import onnxruntime as ort
+                ort.set_default_logger_severity(3)
+            except Exception:
+                pass
             from insightface.app import FaceAnalysis
             root_dir = _MODELS_ROOT / 'insightface'
             root_dir.mkdir(parents=True, exist_ok=True)
-            app = FaceAnalysis(name=model_name, root=str(root_dir), providers=['CPUExecutionProvider'])
+            app = FaceAnalysis(
+                name=model_name,
+                root=str(root_dir),
+                allowed_modules=['detection', 'recognition'],
+                providers=['CPUExecutionProvider'],
+            )
             # 192x192 SCRFD gives fast <40ms CPU detection on pre-cropped MediaPipe frames while feeding full 112x112 ArcFace alignment
             app.prepare(ctx_id=-1, det_size=(192, 192))
             _INSIGHT_APP = app
@@ -141,6 +152,7 @@ def warm_active_engine() -> dict:
     if eng == 'insightface':
         _get_insightface_app(model)
     else:
+        import numpy as np
         df = _get_deepface_module()
         dummy = np.full((224, 224, 3), 128, dtype=np.uint8)
         df.represent(dummy, model_name=model, detector_backend='opencv', enforce_detection=False)
@@ -154,6 +166,8 @@ def _fernet() -> Fernet:
 
 
 def decode_image(data_url_or_b64: str) -> np.ndarray:
+    import cv2
+    import numpy as np
     if not data_url_or_b64 or not isinstance(data_url_or_b64, str):
         raise ValueError('No camera frame received.')
     raw_b64 = data_url_or_b64.split(',', 1)[1] if ',' in data_url_or_b64 else data_url_or_b64
@@ -175,6 +189,8 @@ def decode_image(data_url_or_b64: str) -> np.ndarray:
 
 
 def _adaptive_lighting_bgr(img_bgr: np.ndarray) -> tuple[np.ndarray, dict]:
+    import cv2
+    import numpy as np
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     blur_score = float(cv2.Laplacian(gray, cv2.CV_32F).var())
     mean_luma = float(np.mean(gray))
@@ -205,6 +221,7 @@ def _adaptive_lighting_bgr(img_bgr: np.ndarray) -> tuple[np.ndarray, dict]:
 
 
 def _normalize_vec(vec: np.ndarray) -> np.ndarray:
+    import numpy as np
     v = np.asarray(vec, dtype=np.float32).flatten()
     norm = float(np.linalg.norm(v)) or 1.0
     return (v / norm).astype(np.float32)
@@ -237,6 +254,7 @@ def _extract_with_insightface(raw_bgr: np.ndarray, norm_bgr: np.ndarray, model_n
 
 
 def _extract_with_deepface(raw_bgr: np.ndarray, norm_bgr: np.ndarray, model_name: str) -> dict[str, Any]:
+    import numpy as np
     DeepFace = _get_deepface_module()
     h_img, w_img = norm_bgr.shape[:2]
     try:
@@ -322,6 +340,8 @@ def detect_single_face(img_bgr: np.ndarray) -> tuple[dict, np.ndarray]:
     Lightweight detection endpoint helper used by /api/auth/face/detect/ fallback
     when browser MediaPipe WebAssembly is unavailable, returning (box, face_128).
     """
+    import cv2
+    import numpy as np
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     gray_eq = cv2.equalizeHist(gray)
     h_img, w_img = gray.shape[:2]
@@ -360,6 +380,8 @@ def verify_burst_frames(
     - Runs DeepFace Fasnet CNN anti-spoofing + client MediaPipe blink/pose liveness corroboration
     - Tracks granular stage timings (decode/preprocess vs neural inference)
     """
+    import cv2
+    import numpy as np
     if not frames_b64:
         raise ValueError('No camera frames received.')
     if require_multi_frame and len(frames_b64) < 2:
@@ -449,6 +471,8 @@ def verify_burst_frames(
 
 
 def _prep_24x24(face_128: np.ndarray) -> np.ndarray:
+    import cv2
+    import numpy as np
     if face_128.shape[:2] != (128, 128):
         face_128 = cv2.resize(face_128, (128, 128), interpolation=cv2.INTER_AREA)
     inner = cv2.resize(face_128[12:116, 12:116], (24, 24), interpolation=cv2.INTER_AREA)
@@ -458,6 +482,7 @@ def _prep_24x24(face_128: np.ndarray) -> np.ndarray:
 
 def extract_embedding(face_128: np.ndarray) -> np.ndarray:
     """Legacy 576-dim normalized inner-face grid helper kept for compatibility."""
+    import numpy as np
     grid = _prep_24x24(face_128).flatten()
     grid = grid - grid.mean()
     norm = float(np.linalg.norm(grid)) or 1.0
@@ -465,16 +490,19 @@ def extract_embedding(face_128: np.ndarray) -> np.ndarray:
 
 
 def encrypt_embedding(vec: np.ndarray) -> bytes:
+    import numpy as np
     return _fernet().encrypt(vec.astype(np.float32).tobytes())
 
 
 def decrypt_embedding(token: bytes) -> np.ndarray:
+    import numpy as np
     raw = _fernet().decrypt(bytes(token))
     return np.frombuffer(raw, dtype=np.float32)
 
 
 def encode_face_photo_jpeg(bgr: np.ndarray, max_width: int = 320, quality: int = 82) -> bytes:
     """Resizes a BGR face frame cleanly and encodes it as compact JPEG bytes."""
+    import cv2
     h, w = bgr.shape[:2]
     if w > max_width and w > 0:
         new_h = max(1, int(round(h * (max_width / float(w)))))
@@ -494,6 +522,7 @@ def decrypt_face_photo(token: bytes) -> bytes:
 
 
 def encrypt_template_payload(engine: str, model_name: str, embeddings: list[np.ndarray]) -> bytes:
+    import numpy as np
     unit_samples = [_normalize_vec(e) for e in embeddings]
     centroid = _normalize_vec(np.mean(np.stack(unit_samples, axis=0), axis=0))
     payload = {
@@ -507,6 +536,7 @@ def encrypt_template_payload(engine: str, model_name: str, embeddings: list[np.n
 
 
 def decrypt_template_payload(token: bytes) -> dict[str, Any]:
+    import numpy as np
     raw = _fernet().decrypt(bytes(token))
     if raw.startswith(b'{'):
         data = json.loads(raw.decode('utf-8'))
@@ -529,6 +559,7 @@ def decrypt_template_payload(token: bytes) -> dict[str, Any]:
 
 def compare_embeddings(live_embeddings: list[np.ndarray], stored_payload: dict[str, Any]) -> float:
     """Vectorized cosine comparison between live embeddings and stored centroid + sample matrix."""
+    import numpy as np
     centroid = stored_payload['centroid']
     samples = stored_payload.get('samples')
     samples_matrix = (
@@ -554,6 +585,7 @@ def get_cached_face_candidates(active_engine: str, email: str = '') -> tuple[lis
     Returns (filtered_entries, incompatible_count, cache_hit, db_query_ms).
     """
     from apps.accounts.models import FaceTemplate
+    import numpy as np
 
     t0 = time.perf_counter()
     now_ts = time.time()
@@ -618,6 +650,7 @@ def get_cached_face_candidates(active_engine: str, email: str = '') -> tuple[lis
 
 def compare_face_with_embedding(live_face_128: np.ndarray, stored_vec: np.ndarray) -> float:
     """Legacy 24x24 grid comparator kept for backwards compatibility."""
+    import numpy as np
     if stored_vec.size != 576:
         live_vec = extract_embedding(live_face_128)
         na = float(np.linalg.norm(live_vec)) or 1.0

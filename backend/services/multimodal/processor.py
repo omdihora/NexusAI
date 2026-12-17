@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import io
 import json
 import mimetypes
@@ -6,17 +8,18 @@ import shutil
 import tempfile
 from typing import Any
 
-import cv2
-import pymupdf as fitz
-import numpy as np
-import pandas as pd
-import pillow_heif
-from docx import Document as DocxDocument
 from PIL import Image, ImageOps
-from pptx import Presentation
 from django.conf import settings
 
-pillow_heif.register_heif_opener()
+_HEIF_REGISTERED = False
+
+
+def _ensure_heif():
+    global _HEIF_REGISTERED
+    if not _HEIF_REGISTERED:
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+        _HEIF_REGISTERED = True
 
 IMAGE_EXTENSIONS = {'jpg', 'jpeg', 'png', 'webp', 'heic', 'gif'}
 DOCUMENT_EXTENSIONS = {'pdf', 'docx', 'pptx', 'xlsx', 'csv', 'txt', 'json', 'md'}
@@ -63,6 +66,8 @@ def _pil_to_jpeg_bytes(img: Image.Image, max_edge: int, quality: int = 88) -> tu
 
 
 def _estimate_skew_angle(small_gray: np.ndarray) -> float:
+    import cv2
+    import numpy as np
     try:
         inv = cv2.bitwise_not(small_gray)
         _, thresh = cv2.threshold(inv, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
@@ -91,6 +96,8 @@ def _preprocess_cv_image(pil_img: Image.Image) -> tuple[Image.Image, Image.Image
     fast thumbnail quality diagnostics, optional document deskew, CLAHE for dark frames,
     and optional OCR matrix only when system Tesseract is installed.
     """
+    import cv2
+    import numpy as np
     oriented = ImageOps.exif_transpose(pil_img)
     orig_w, orig_h = oriented.size
     if oriented.mode in ('RGBA', 'LA') or (oriented.mode == 'P' and 'transparency' in oriented.info):
@@ -195,6 +202,7 @@ def _run_optional_tesseract(ocr_pil: Image.Image | None) -> tuple[str, str]:
 
 
 def _process_image(filename: str, ext: str, raw_bytes: bytes) -> dict[str, Any]:
+    _ensure_heif()
     try:
         pil_img = Image.open(io.BytesIO(raw_bytes))
         frame_count = getattr(pil_img, 'n_frames', 1)
@@ -251,6 +259,7 @@ def _process_image(filename: str, ext: str, raw_bytes: bytes) -> dict[str, Any]:
 
 
 def _process_pdf(filename: str, raw_bytes: bytes) -> dict[str, Any]:
+    import pymupdf as fitz
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = os.path.join(tmpdir, 'upload.pdf')
         with open(tmp_path, 'wb') as f:
@@ -364,6 +373,7 @@ def _rows_to_markdown(rows: list[list[str]], max_rows: int = 30) -> str:
 
 
 def _process_docx(filename: str, raw_bytes: bytes) -> dict[str, Any]:
+    from docx import Document as DocxDocument
     try:
         doc = DocxDocument(io.BytesIO(raw_bytes))
     except Exception:
@@ -430,6 +440,7 @@ def _process_docx(filename: str, raw_bytes: bytes) -> dict[str, Any]:
 
 
 def _process_pptx(filename: str, raw_bytes: bytes) -> dict[str, Any]:
+    from pptx import Presentation
     try:
         prs = Presentation(io.BytesIO(raw_bytes))
     except Exception:
@@ -493,7 +504,9 @@ def _process_pptx(filename: str, raw_bytes: bytes) -> dict[str, Any]:
     }
 
 
-def _df_summary(sheet_name: str, df: pd.DataFrame) -> tuple[str, dict]:
+def _df_summary(sheet_name: str, df: 'pd.DataFrame') -> tuple[str, dict]:
+    import numpy as np
+    import pandas as pd
     rows, cols = df.shape
     lines = [f'[Sheet: {sheet_name}] ({rows} rows x {cols} columns)']
     lines.append('Columns: ' + ', '.join(f'{c} ({str(df[c].dtype)})' for c in df.columns))
@@ -560,6 +573,7 @@ def _df_summary(sheet_name: str, df: pd.DataFrame) -> tuple[str, dict]:
 
 
 def _process_spreadsheet(filename: str, ext: str, raw_bytes: bytes) -> dict[str, Any]:
+    import pandas as pd
     try:
         if ext == 'csv':
             decoded = _decode_text_bytes(raw_bytes)
