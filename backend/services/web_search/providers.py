@@ -271,13 +271,19 @@ def fetch_fx_or_crypto_snapshot(query: str, timeout_s: float = 8.0) -> dict[str,
     return out if (out['fx'] or out['crypto']) else None
 
 
-def search_ddgs(queries: list[str], max_results: int = 8, include_news: bool = True) -> list[dict[str, Any]]:
+def search_ddgs(
+    queries: list[str],
+    max_results: int = 8,
+    include_news: bool = True,
+    timelimit: str | None = None,
+    news_only: bool = False,
+) -> list[dict[str, Any]]:
     if not queries or is_circuit_open('ddgs'):
         return []
     from ddgs import DDGS
 
     results: list[dict[str, Any]] = []
-    per_query = max(3, min(6, max_results))
+    per_query = max(3, min(8, max_results))
     t_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     any_ok = False
     last_err = ''
@@ -285,13 +291,17 @@ def search_ddgs(queries: list[str], max_results: int = 8, include_news: bool = T
     def _run_one(q: str, news: bool):
         with DDGS() as ddgs:
             if news:
-                return list(ddgs.news(q, max_results=per_query))
+                kwargs = {'max_results': per_query}
+                if timelimit in ('d', 'w', 'm'):
+                    kwargs['timelimit'] = timelimit
+                return list(ddgs.news(q, **kwargs))
             return list(ddgs.text(q, max_results=per_query))
 
     futures = []
     for idx, q in enumerate(queries[:3]):
-        futures.append((_SHARED_EXECUTOR.submit(_run_one, q, False), 'text', q))
-        if include_news and idx < 2:
+        if not news_only:
+            futures.append((_SHARED_EXECUTOR.submit(_run_one, q, False), 'text', q))
+        if (include_news or news_only) and idx < 2:
             futures.append((_SHARED_EXECUTOR.submit(_run_one, q, True), 'news', q))
 
     for fut, kind, q in futures:
@@ -307,14 +317,23 @@ def search_ddgs(queries: list[str], max_results: int = 8, include_news: bool = T
                 cred_label, cred_score = _credibility_score(dom)
                 pub = row.get('date') or ''
                 snippet = row.get('body') or row.get('snippet') or ''
+                raw_img = str(row.get('image') or '').strip()
+                thumb_url = None
+                if raw_img:
+                    ok_img, clean_img, _ = validate_public_url(raw_img)
+                    if ok_img:
+                        thumb_url = clean_img
+                publisher = str(row.get('source') or dom)[:90]
                 results.append({
                     'title': str(row.get('title') or dom)[:200],
+                    'publisher': publisher,
                     'url': clean_url,
                     'canonical_url': _canonical_url(clean_url),
                     'domain': dom,
                     'snippet': sanitize_untrusted_web_text(snippet, max_chars=500),
                     'published_at': str(pub)[:64],
                     'retrieved_at': t_now,
+                    'thumbnail_url': thumb_url,
                     'provider': f'ddgs_{kind}',
                     'credibility': cred_label,
                     'credibility_score': cred_score,
@@ -460,6 +479,18 @@ def _extract_html_content(url: str, html_text: str, ctype: str) -> dict[str, str
         return {'title': _domain_of(url), 'published_at': '', 'extracted_text': extracted}
 
     bounded_html = html_text[:350_000]
+    thumbnail_url = None
+
+    # Lightweight head-scan for og:image / twitter:image without building full DOM if trafilatura succeeds
+    head_slice = bounded_html[:50_000]
+    img_m = (
+        re.search(r'<meta[^>]+(?:property|name)=["\'](?:og:image(?::secure_url)?|twitter:image)["\'][^>]+content=["\']([^"\']+)["\']', head_slice, re.I)
+        or re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\'](?:og:image(?::secure_url)?|twitter:image)["\']', head_slice, re.I)
+    )
+    if img_m:
+        ok_im, clean_im, _ = validate_public_url(img_m.group(1).strip())
+        if ok_im:
+            thumbnail_url = clean_im
 
     # Try Trafilatura first for clean article body + metadata
     try:
@@ -470,10 +501,19 @@ def _extract_html_content(url: str, html_text: str, ctype: str) -> dict[str, str
                 title = str(bare.get('title') or '')
                 published_at = str(bare.get('date') or '')
                 extracted = str(bare.get('text') or '')
+                if not thumbnail_url and bare.get('image'):
+                    ok_im, clean_im, _ = validate_public_url(str(bare.get('image')))
+                    if ok_im:
+                        thumbnail_url = clean_im
             else:
                 title = str(getattr(bare, 'title', '') or '')
                 published_at = str(getattr(bare, 'date', '') or '')
                 extracted = str(getattr(bare, 'text', '') or '')
+                raw_im = str(getattr(bare, 'image', '') or '')
+                if not thumbnail_url and raw_im:
+                    ok_im, clean_im, _ = validate_public_url(raw_im)
+                    if ok_im:
+                        thumbnail_url = clean_im
     except Exception:
         extracted = ''
 
@@ -500,6 +540,7 @@ def _extract_html_content(url: str, html_text: str, ctype: str) -> dict[str, str
         'title': ' '.join(title.split())[:200],
         'published_at': published_at[:64],
         'extracted_text': sanitize_untrusted_web_text(extracted, max_chars=2200),
+        'thumbnail_url': thumbnail_url,
     }
 
 
@@ -618,7 +659,7 @@ def rank_and_deduplicate_sources(
         content_bonus = 0.14 if src.get('extracted_text') else 0.0
         provider_bonus = (
             0.25 if src.get('provider') in ('open_meteo', 'frankfurter', 'coingecko')
-            else (0.14 if src.get('provider') == 'ddgs_news' else (0.12 if src.get('provider') == 'google_grounding' else (0.10 if src.get('provider') == 'url_direct' else 0.0)))
+            else (0.16 if src.get('provider') in ('ddgs_news', 'feedparser_rss') else (0.12 if src.get('provider') == 'google_grounding' else (0.10 if src.get('provider') == 'url_direct' else 0.0)))
         )
         live_bonus = 0.38 if _LIVE_DATA_RE.search(title_snip) else 0.0
         preview_penalty = -0.35 if (intent == 'sports' and not wants_preview and _PREMATCH_NOISE_RE.search(title_snip)) else 0.0
@@ -637,6 +678,10 @@ def rank_and_deduplicate_sources(
                 existing['snippet'] = enriched['snippet']
             if enriched.get('published_at') and not existing.get('published_at'):
                 existing['published_at'] = enriched['published_at']
+            if enriched.get('thumbnail_url') and not existing.get('thumbnail_url'):
+                existing['thumbnail_url'] = enriched['thumbnail_url']
+            if enriched.get('publisher') and not existing.get('publisher'):
+                existing['publisher'] = enriched['publisher']
             if enriched.get('relevance_score', 0) > existing.get('relevance_score', 0):
                 existing['relevance_score'] = enriched['relevance_score']
             existing['multi_provider_confirmed'] = True

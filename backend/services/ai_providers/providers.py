@@ -356,7 +356,7 @@ def _build_request(provider: str, model_id: str, messages: list[dict], temperatu
     payload = {
         'model': model_id,
         'messages': messages,
-        'max_tokens': max(max_tokens, 2048) if provider == 'openrouter' else max_tokens,
+        'max_tokens': max(max_tokens, 2048) if provider in ('openrouter', 'groq', 'nvidia') else max_tokens,
         'temperature': temperature,
         'stream': stream,
     }
@@ -447,6 +447,9 @@ def reply(provider: str, messages: list[dict], model_id: str | None = None, temp
     data = json.loads(r.content.decode('utf-8', errors='replace'))
     choices = data.get('choices') or [{}]
     content = _extract_message_text(choices[0].get('message') or {})
+    if not str(content or '').strip():
+        _log_usage(user, provider, data.get('model') or chosen_model, endpoint, 502, dur, False, error_message='Empty model response', lang_meta=lang_meta)
+        raise ValueError('Model returned an empty response. Try again or select another free model.')
     usage = data.get('usage') or {}
     actual_model = data.get('model') or chosen_model
     _log_usage(user, provider, actual_model, endpoint, 200, dur, True, usage=usage, lang_meta=lang_meta)

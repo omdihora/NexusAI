@@ -1891,3 +1891,133 @@ class UniversalWebSearchAndGroundingTests(TestCase):
         self.assertEqual(bundle['citations'][0]['domain'], 'cricbuzz.com')
         self.assertEqual(bundle['citations'][0]['freshness_status'], 'live_recent')
         self.assertTrue(any(rc['type'] == 'sports_scorecard' for rc in bundle['rich_cards']))
+
+    def test_live_news_rss_categories_freshness_endpoint_and_admin(self):
+        import datetime
+        from email.utils import format_datetime
+        from unittest.mock import patch
+        from django.contrib.auth.models import User
+        from rest_framework.test import APIClient
+        from apps.accounts.models import UserProfile
+        from services.web_search import classify_search_need, run_web_search_sync
+        from services.web_search.news import (
+            deduplicate_and_filter_news,
+            detect_news_category_and_freshness,
+            fetch_google_news_rss,
+        )
+
+        # 1. Category, freshness & spelling recognition across diverse news queries
+        for q, exp_cat, exp_fresh in [
+            ("today's news", 'All News', '24h'),
+            ('Ahmedabad news', 'India', '24h'),
+            ('international news past 7 days', 'World', '7d'),
+            ('tech upates past hour', 'Technology', '1h'),
+            ('stock market news today', 'Business', '24h'),
+            ('aaj ki khabar', 'All News', '24h'),
+        ]:
+            cls = classify_search_need(q, search_mode='auto', use_ai_rewriter=False)
+            self.assertTrue(cls['should_search'], f'Failed search classification for {q}')
+            self.assertEqual(cls['intent'], 'news_politics', f'Expected news_politics for {q}, got {cls["intent"]}')
+            cat, fw = detect_news_category_and_freshness(cls['corrected_query'])
+            self.assertEqual((cat, fw), (exp_cat, exp_fresh), f'Mismatch on {q}')
+
+        # 2. RSS parsing with feedparser, duplicate removal & strict freshness rejection
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        fresh_rfc = format_datetime(now_utc - datetime.timedelta(minutes=25))
+        stale_rfc = format_datetime(now_utc - datetime.timedelta(days=12))
+        rss_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>Google News</title>
+    <item>
+      <title>Watch Live TV - Breaking News Live Stream - NDTV</title>
+      <link>https://www.ndtv.com/live-tv</link>
+      <pubDate>{fresh_rfc}</pubDate>
+      <source url="https://www.ndtv.com">NDTV</source>
+    </item>
+    <item>
+      <title>India-EU Trade Deal Finalized at Summit - Reuters</title>
+      <link>https://www.reuters.com/world/india/india-eu-trade-deal-finalized</link>
+      <pubDate>{fresh_rfc}</pubDate>
+      <description><![CDATA[<img src="https://cdn.reuters.com/images/trade-summit.jpg" /><p>Leaders signed the bilateral trade agreement today.</p>]]></description>
+      <source url="https://www.reuters.com">Reuters</source>
+    </item>
+    <item>
+      <title>India-EU Trade Deal Finalized at Summit Today - Hindustan Times</title>
+      <link>https://www.hindustantimes.com/india-news/india-eu-trade-deal-finalized</link>
+      <pubDate>{fresh_rfc}</pubDate>
+      <description><![CDATA[Leaders signed the bilateral trade agreement today in Brussels.]]></description>
+      <source url="https://www.hindustantimes.com">Hindustan Times</source>
+    </item>
+    <item>
+      <title>Old Economic Outlook Report From Last Month - Business Standard</title>
+      <link>https://www.business-standard.com/old-report</link>
+      <pubDate>{stale_rfc}</pubDate>
+      <source url="https://www.business-standard.com">Business Standard</source>
+    </item>
+  </channel>
+</rss>"""
+
+        async def _fake_feeds_async(specs, timeout_s):
+            return [('https://news.google.com/rss', 'rss_search', rss_xml)]
+
+        with patch('services.web_search.news._fetch_feeds_async', side_effect=_fake_feeds_async), \
+             patch('services.web_search.news.validate_public_url', side_effect=lambda u: (str(u).startswith('https://'), str(u), '')):
+            parsed = fetch_google_news_rss(['India trade deal'], category='India', freshness='24h')
+
+        # Generic Live TV hub should be skipped cleanly; remaining 3 entries parsed
+        self.assertFalse(any('Live TV' in a['headline'] for a in parsed))
+        self.assertGreaterEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]['publisher'], 'Reuters')
+        self.assertEqual(parsed[0]['thumbnail_url'], 'https://cdn.reuters.com/images/trade-summit.jpg')
+
+        deduped, rej_cnt = deduplicate_and_filter_news(parsed, query='India EU trade', category='India', freshness='24h')
+        self.assertEqual(rej_cnt, 1)  # 12-day-old article filtered out
+        self.assertEqual(len(deduped), 1)  # Duplicate syndicated headline collapsed cleanly
+
+        # 3. Full news orchestrator produces structured Generative UI 'news' card & logs telemetry
+        with patch('services.web_search.classifier.rewrite_and_route_with_ai', return_value=None), \
+             patch('services.web_search.orchestrator.fetch_google_news_rss', return_value=parsed), \
+             patch('services.web_search.orchestrator.search_ddgs', return_value=[]), \
+             patch('services.web_search.orchestrator.search_gemini_google_grounding', return_value=None), \
+             patch('services.web_search.orchestrator.fetch_and_extract_pages', return_value={}):
+            nbundle = run_web_search_sync("today's India news", search_mode='auto')
+
+        self.assertEqual(nbundle['intent'], 'news_politics')
+        self.assertEqual(nbundle['news_category'], 'India')
+        news_cards = [rc for rc in nbundle['rich_cards'] if rc['type'] == 'news']
+        self.assertEqual(len(news_cards), 1)
+        self.assertEqual(news_cards[0]['articles'][0]['publisher'], 'Reuters')
+        self.assertGreaterEqual(news_cards[0]['rejected_outdated_count'], 1)
+
+        # 4. /api/v1/news/live/ refresh & category endpoint + Admin portal rejected/category telemetry
+        u = User.objects.create_user(username='news_u@example.com', email='news_u@example.com', password='StrongPassword123!', is_active=True)
+        UserProfile.objects.update_or_create(user=u, defaults={'email_verified': True, 'role': 'user'})
+        adm = User.objects.create_user(username='news_a@example.com', email='news_a@example.com', password='StrongAdminPassword123!', is_active=True, is_staff=True)
+        UserProfile.objects.update_or_create(user=adm, defaults={'email_verified': True, 'role': 'admin'})
+
+        cu = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        cu.post('/api/v1/auth/login/', {'email': 'news_u@example.com', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=cu.get('/api/v1/auth/bootstrap/').json()['csrf'])
+        csrf_u = cu.get('/api/v1/auth/bootstrap/').json()['csrf']
+
+        with patch('services.web_search.news.fetch_google_news_rss', return_value=parsed), \
+             patch('services.web_search.news.search_ddgs', return_value=[]), \
+             patch('services.web_search.news.fetch_and_extract_pages', return_value={}):
+            n_res = cu.post(
+                '/api/v1/news/live/',
+                {'query': 'India news', 'category': 'India', 'freshness': '24h', 'force_refresh': True},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf_u,
+            )
+        self.assertEqual(n_res.status_code, 200)
+        n_json = n_res.json()
+        self.assertEqual(n_json['type'], 'news')
+        self.assertEqual(n_json['category'], 'India')
+        self.assertEqual(len(n_json['articles']), 1)
+        self.assertGreaterEqual(n_json['rejected_outdated_count'], 1)
+
+        ca = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        ca.post('/api/v1/admin/auth/login/', {'email': 'news_a@example.com', 'password': 'StrongAdminPassword123!'}, format='json', HTTP_X_CSRFTOKEN=ca.get('/api/v1/auth/bootstrap/').json()['csrf'])
+        adm_stats = ca.get('/api/v1/admin/ai-analytics/').json()['web_search_analytics']
+        self.assertGreaterEqual(adm_stats['news_searches'], 1)
+        self.assertGreaterEqual(adm_stats['rejected_outdated_total'], 1)

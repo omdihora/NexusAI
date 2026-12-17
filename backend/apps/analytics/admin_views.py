@@ -1311,6 +1311,14 @@ def admin_ai_analytics(r):
     w_ok = wqs.filter(success=True).count()
     w_cache = wqs.filter(cache_hit=True).count()
     w_avg = wqs.aggregate(avg_ms=Avg('duration_ms')).get('avg_ms') or 0
+    w_rejected = wqs.aggregate(tot_rej=Sum('rejected_count')).get('tot_rej') or 0
+    news_qs = wqs.filter(intent='news_politics')
+    news_by_category = list(
+        news_qs.exclude(news_category='').values('news_category').annotate(
+            searches=Count('id'),
+            rejected=Sum('rejected_count'),
+        ).order_by('-searches')[:12]
+    )
     ws_by_provider = list(
         wqs.values('provider_used').annotate(
             searches=Count('id'),
@@ -1345,6 +1353,9 @@ def admin_ai_analytics(r):
         'db_cache_hit_rate_pct': round((w_cache / w_tot) * 100.0, 1) if w_tot else 0.0,
         'mem_cache_stats': mem_cache_stats,
         'avg_duration_ms': round(float(w_avg), 1),
+        'rejected_outdated_total': int(w_rejected),
+        'news_searches': news_qs.count(),
+        'by_news_category': news_by_category,
         'by_provider': ws_by_provider,
         'by_model': ws_by_model,
         'by_intent': ws_by_intent,

@@ -1180,9 +1180,11 @@ export default function AdminPortal() {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
                     {[
                       ['Total Web Searches', aiData.web_search_analytics.total_searches || 0],
+                      ['Live News Queries', aiData.web_search_analytics.news_searches || 0],
+                      ['Outdated Filtered', aiData.web_search_analytics.rejected_outdated_total || 0],
                       ['Cache Hit Rate', `${aiData.web_search_analytics.mem_cache_stats?.hit_rate_pct ?? aiData.web_search_analytics.db_cache_hit_rate_pct ?? 0}%`],
                       ['Avg Search Latency', `${aiData.web_search_analytics.avg_duration_ms || 0} ms`],
                       ['Failed Searches', aiData.web_search_analytics.failed_searches || 0],
@@ -1193,6 +1195,21 @@ export default function AdminPortal() {
                       </div>
                     ))}
                   </div>
+
+                  {Array.isArray(aiData.web_search_analytics.by_news_category) && aiData.web_search_analytics.by_news_category.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="nexus-muted text-[11px]">News Categories:</span>
+                      {aiData.web_search_analytics.by_news_category.map((row) => (
+                        <span
+                          key={row.news_category}
+                          className="px-2.5 py-1 rounded-full nexus-surface border border-[var(--border-color)] text-[11px]"
+                        >
+                          {row.news_category}: <strong>{row.searches}</strong>
+                          {row.rejected > 0 ? <span className="text-amber-300 ml-1">({row.rejected} stale blocked)</span> : null}
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="grid lg:grid-cols-2 gap-6">
                     <div className="p-5 rounded-2xl nexus-card border border-[var(--border-color)] space-y-3">

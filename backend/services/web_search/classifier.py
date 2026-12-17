@@ -33,8 +33,8 @@ INTENT_CLUSTERS = [
     ('date_time', 0.92, [
         re.compile(r'\b(what\s+(?:is\s+the\s+)?(?:current\s+)?(?:date|day|time)|today\'?s\s+date|current\s+time\s+in|what\s+time\s+is\s+it|aaj\s+ki\s+tarikh|आज\s+क्या\s+तारीख|આજે\s+કઈ\s+તારીખ)\b', re.I),
     ]),
-    ('news_politics', 0.90, [
-        re.compile(r'\b(news|headlines|breaking|election(?:s)?|prime\s+minister|president|cm\s+of|chief\s+minister|governor|cabinet|parliament|budget\s+20|policy|bill\s+passed|supreme\s+court|summit|geopolitics|treaty|war\s+update|ceasefire|who\s+is\s+the\s+(?:current|new)\b|समाचार|ताजा\s+खबर|સમાચાર)\b', re.I),
+    ('news_politics', 0.91, [
+        re.compile(r'\b(news|headlines|breaking|updates?|recent\s+events|current\s+affairs|election(?:s)?|political\s+developments?|prime\s+minister|president|cm\s+of|chief\s+minister|governor|cabinet|parliament|budget\s+20|policy|bill\s+passed|supreme\s+court|summit|geopolitics|treaty|war\s+update|ceasefire|who\s+is\s+the\s+(?:current|new)\b|stock\s+market\s+news|tech(?:nology)?\s+updates?|sports\s+updates?|ahmedabad\s+news|india\s+news|international\s+news|world\s+news|business\s+news|science\s+news|entertainment\s+news|समाचार|ताजा\s+खबर|તાજા\s+સમાચાર|સમાચાર|aaj\s+ki\s+khabar|taaza\s+khabar)\b', re.I),
     ]),
     ('career_edu', 0.88, [
         re.compile(r'\b(admission(?:s)?|cut[\s-]?off|merit\s+list|neet|jee|upsc|gate|cat\s+exam|scholarship(?:s)?|fellowship|job\s+opening(?:s)?|hiring|internship(?:s)?|vacancy|recruitment|exam\s+date|admit\s+card|result\s+declared)\b', re.I),
@@ -302,6 +302,8 @@ def classify_search_need(
     if mode == 'always':
         det_qs = _build_optimized_queries(eff_corrected, best_intent, urls, history)
         queries = _merge_queries(det_qs, (ai_plan or {}).get('search_queries') or [])
+        from .news import detect_news_category_and_freshness
+        news_cat, fresh_win = detect_news_category_and_freshness(eff_corrected or raw_text)
         return {
             'should_search': bool(queries or urls),
             'search_mode': 'always',
@@ -310,6 +312,8 @@ def classify_search_need(
             'original_query': raw_text,
             'corrected_query': eff_corrected,
             'entities': eff_entities,
+            'news_category': news_cat,
+            'freshness_window': fresh_win,
             'clarification_needed': False,
             'clarification_question': '',
             'urls': urls,
@@ -394,6 +398,9 @@ def classify_search_need(
     else:
         queries = []
 
+    from .news import detect_news_category_and_freshness
+    news_cat, fresh_win = detect_news_category_and_freshness(eff_corrected or raw_text)
+
     return {
         'should_search': should_search,
         'search_mode': 'auto',
@@ -402,6 +409,8 @@ def classify_search_need(
         'original_query': raw_text,
         'corrected_query': eff_corrected,
         'entities': eff_entities,
+        'news_category': news_cat,
+        'freshness_window': fresh_win,
         'clarification_needed': False,
         'clarification_question': '',
         'urls': urls,

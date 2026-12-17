@@ -12,6 +12,7 @@ _MONTHS = {
 _REL_AGE_RE = re.compile(r'\b(\d+)\s+(minute|min|mins|hour|hours|hr|hrs|day|days|week|weeks|month|months|year|years)\s+ago\b', re.I)
 _MDY_RE = re.compile(r'\b(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\s+(\d{1,2}),?\s+(\d{4})\b', re.I)
 _DMY_RE = re.compile(r'\b(\d{1,2})\s+(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december),?\s+(\d{4})\b', re.I)
+_ISO_DATETIME_RE = re.compile(r'(?<!\d)(20\d{2})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:Z|[+-]\d{2}:?\d{2})?')
 _ISO_RE = re.compile(r'(?<!\d)(20\d{2})-(\d{2})-(\d{2})(?!\d)')
 
 _LIVE_SCORE_EVIDENCE_RE = re.compile(
@@ -57,6 +58,17 @@ def extract_source_age_days(src: dict[str, Any], now_utc: datetime.datetime | No
     for target in (pub, text_blob):
         if not target:
             continue
+        m_iso_dt = _ISO_DATETIME_RE.search(target)
+        if m_iso_dt:
+            try:
+                dt = datetime.datetime(
+                    int(m_iso_dt.group(1)), int(m_iso_dt.group(2)), int(m_iso_dt.group(3)),
+                    int(m_iso_dt.group(4)), int(m_iso_dt.group(5)), int(m_iso_dt.group(6) or 0),
+                    tzinfo=datetime.timezone.utc,
+                )
+                return max(0.0, (now_utc - dt).total_seconds() / 86400.0), m_iso_dt.group(0)[:19]
+            except ValueError:
+                pass
         m_iso = _ISO_RE.search(target)
         if m_iso:
             try:
@@ -90,6 +102,7 @@ def validate_and_filter_sources(
     corrected_query: str,
     enable_freshness: bool = True,
     enable_validation: bool = True,
+    freshness_window: str = '',
 ) -> dict[str, Any]:
     """
     Validates retrieved sources for entity relevance, freshness, and live-data evidence.
@@ -127,9 +140,11 @@ def validate_and_filter_sources(
             if age_days > 90 and intent in ('sports', 'news_politics', 'weather', 'finance_crypto'):
                 rejected.append({'domain': src.get('domain', ''), 'title': title[:100], 'reason': f'outdated ({date_label})'})
                 continue
-            if intent == 'news_politics' and age_days > 3.0:
-                rejected.append({'domain': src.get('domain', ''), 'title': title[:100], 'reason': f'old_news ({date_label})'})
-                continue
+            if intent == 'news_politics':
+                max_news_days = {'1h': 0.15, '24h': 1.8, '7d': 7.5, '30d': 31.0}.get(freshness_window, 3.0)
+                if age_days > max_news_days:
+                    rejected.append({'domain': src.get('domain', ''), 'title': title[:100], 'reason': f'old_news ({date_label})'})
+                    continue
             if intent == 'sports' and age_days > 2.2 and _OUTDATED_PREVIEW_RE.search(f'{title} {snip}'):
                 rejected.append({'domain': src.get('domain', ''), 'title': title[:100], 'reason': f'old_preview ({date_label})'})
                 continue

@@ -83,6 +83,13 @@ TERM_CORRECTIONS = {
     'internshp': 'internship',
     'upates': 'updates',
     'nwes': 'news',
+    'newz': 'news',
+    'intl': 'international',
+    'mkt': 'market',
+    'pol': 'politics',
+    'govt': 'government',
+    'tech': 'technology',
+    'guj': 'Gujarat',
 }
 
 VOCAB_CORRECTION_POOL = [

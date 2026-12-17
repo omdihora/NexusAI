@@ -981,10 +981,22 @@ export default function ChatWorkspace({
                       </span>
                     )}
                   </div>
-                  {searchStatus?.queries?.length > 0 && !streamingText && (
-                    <div className="mb-2 text-[11px] text-cyan-300/90 flex items-center gap-1.5 flex-wrap">
+                  {searchStatus?.phase && !streamingText && (
+                    <div className="mb-2.5 text-[11px] text-cyan-300/90 flex items-center gap-2 flex-wrap">
                       <Globe className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{searchStatus.queries[0]}</span>
+                      {searchStatus.news_category && (
+                        <span className="px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/30 text-[10px]">
+                          {searchStatus.news_category}
+                        </span>
+                      )}
+                      {searchStatus.freshness && (
+                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/25 text-[10px]">
+                          Window: {searchStatus.freshness}
+                        </span>
+                      )}
+                      {searchStatus?.queries?.[0] && (
+                        <span className="truncate">{searchStatus.queries[0]}</span>
+                      )}
                     </div>
                   )}
                   {streamingText ? (

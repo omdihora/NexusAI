@@ -2022,6 +2022,58 @@ def chat(r, pk):
     })
 
 
+@extend_schema(methods=['GET'], responses=OpenApiTypes.OBJECT)
+@extend_schema(methods=['POST'], request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['GET', 'POST'])
+def live_news_feed(r):
+    import time as _t
+    from apps.analytics.models import WebSearchLog
+    from services.web_search.news import fetch_live_news_endpoint_bundle
+    from services.web_search.orchestrator import check_user_search_rate_limit
+
+    ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_web_search')
+    if not ok_q:
+        return error(q_err, q_code)
+    ok_rpm, rpm_err = check_user_search_rate_limit(r.user)
+    if not ok_rpm:
+        return error(rpm_err, 429)
+
+    src = r.query_params if r.method == 'GET' else r.data
+    query = str(src.get('query', '')).strip()[:200]
+    category = str(src.get('category', 'All News')).strip()[:32] or 'All News'
+    freshness = str(src.get('freshness', '24h')).strip().lower() or '24h'
+    force_refresh = str(src.get('force_refresh', '')).lower() in ('1', 'true', 'yes') or bool(src.get('force_refresh') is True)
+
+    t0 = _t.perf_counter()
+    card = fetch_live_news_endpoint_bundle(
+        query=query,
+        category=category,
+        freshness=freshness,
+        force_refresh=force_refresh,
+        user=r.user,
+    )
+    dur_ms = max(0, int((_t.perf_counter() - t0) * 1000))
+    try:
+        WebSearchLog.objects.create(
+            user=r.user,
+            intent='news_politics',
+            search_mode='live_news',
+            provider_used=','.join(card.get('providers_used') or []) or 'none',
+            model_id='news_feed_refresh',
+            query_preview=query[:220] if getattr(getattr(r.user, 'profile', None), 'search_analytics_consent', False) else '[redacted]',
+            news_category=str(card.get('category') or category)[:32],
+            source_count=len(card.get('articles') or []),
+            rejected_count=min(65000, int(card.get('rejected_outdated_count') or 0)),
+            cache_hit=bool(card.get('cache_hit', False)),
+            duration_ms=dur_ms,
+            success=bool(card.get('articles')),
+            error_message='' if card.get('articles') else str(card.get('notice') or '')[:255],
+        )
+    except Exception:
+        pass
+    return Response(card)
+
+
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
 @api_view(['POST'])
 def chat_stream(r, pk):
