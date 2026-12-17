@@ -8,7 +8,7 @@ CATEGORY_RULES = [
     ('document_analysis', [r'\b(document|pdf|docx|uploaded|excerpt|clause|contract|knowledge base|rag)\b']),
     ('summarization', [r'\b(summarize|summary|tldr|tl;dr|condense|key points|bullet points)\b']),
     ('research', [r'\b(research|compare|literature|sources|cite|evidence|analysis|investigate|survey)\b']),
-    ('web_research', [r'\b(https?://|latest|today|score|weather|price|stock|crypto|news|election|admission|scholarship|job opening|release notes?|exchange rate)\b']),
+    ('web_research', [r'\b(https?://|latest|today|score(?:card)?|match|vs\.?|weather|temperature|forecast|price|stock|crypto|bitcoin|btc|news|headlines|election|admission|scholarship|job opening|release notes?|exchange rate|usd\s+to\s+inr)\b']),
     ('creative_writing', [r'\b(story|poem|essay|email|blog|script|creative|rewrite|tone|narrative)\b']),
     ('reasoning', [r'\b(why|tradeoff|architecture|design|strategy|logic|reason|evaluate|plan)\b']),
 ]
@@ -29,10 +29,21 @@ PREFERENCE_BY_CATEGORY = {
 
 
 def classify_prompt(prompt: str) -> str:
-    text = (prompt or '').lower()
+    raw = str(prompt or '')
+    text = raw.lower()
     for category, patterns in CATEGORY_RULES:
         if any(re.search(pat, text) for pat in patterns):
             return category
+    try:
+        from services.web_search.rewriter import deterministic_spell_and_expand
+        corrected, _, changed = deterministic_spell_and_expand(raw)
+        if changed:
+            c_low = corrected.lower()
+            for category, patterns in CATEGORY_RULES:
+                if any(re.search(pat, c_low) for pat in patterns):
+                    return category
+    except Exception:
+        pass
     return 'general'
 
 

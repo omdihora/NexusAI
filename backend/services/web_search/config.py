@@ -22,10 +22,16 @@ def _env_int(name: str, default: int, lo: int, hi: int) -> int:
 def get_search_config() -> dict[str, Any]:
     enable_web = _env_bool('ENABLE_WEB_SEARCH', True)
     enable_auto = _env_bool('ENABLE_AUTO_SEARCH', True)
+    enable_rewriting = _env_bool('ENABLE_QUERY_REWRITING', True)
+    enable_spell = _env_bool('ENABLE_SPELL_CORRECTION', True)
+    enable_semantic = _env_bool('ENABLE_SEMANTIC_ROUTING', True)
     enable_grounding = _env_bool('ENABLE_GOOGLE_GROUNDING', True)
     enable_ddgs = _env_bool('ENABLE_DDGS_FALLBACK', True)
     enable_url = _env_bool('ENABLE_URL_ANALYSIS', True)
     enable_citations = _env_bool('ENABLE_SOURCE_CITATIONS', True)
+    enable_validation = _env_bool('ENABLE_SOURCE_VALIDATION', True)
+    enable_freshness = _env_bool('ENABLE_FRESHNESS_FILTER', True)
+    enable_retry = _env_bool('ENABLE_SEARCH_RETRY', True)
     enable_multilingual = _env_bool('ENABLE_MULTILINGUAL_SEARCH', True)
     enable_paid = _env_bool('ENABLE_PAID_APIS', False)
 
@@ -33,7 +39,6 @@ def get_search_config() -> dict[str, Any]:
     if default_mode not in ('auto', 'always', 'off'):
         default_mode = 'auto'
 
-    # Respect admin PlatformSettings overrides when DB is ready
     try:
         from apps.analytics.models import PlatformSettings
         ps = PlatformSettings.objects.order_by('id').first()
@@ -51,14 +56,22 @@ def get_search_config() -> dict[str, Any]:
     return {
         'enable_web_search': enable_web,
         'enable_auto_search': enable_auto,
+        'enable_query_rewriting': enable_rewriting,
+        'enable_spell_correction': enable_spell,
+        'enable_semantic_routing': enable_semantic,
         'enable_google_grounding': enable_grounding and gemini_ready,
         'enable_ddgs': enable_ddgs,
         'enable_url_analysis': enable_url,
         'enable_source_citations': enable_citations,
+        'enable_source_validation': enable_validation,
+        'enable_freshness_filter': enable_freshness,
+        'enable_search_retry': enable_retry,
         'enable_multilingual_search': enable_multilingual,
         'enable_paid_apis': enable_paid,
         'default_search_mode': default_mode if enable_web else 'off',
-        'max_results': _env_int('SEARCH_MAX_RESULTS', 8, 2, 15),
+        'max_results': _env_int('SEARCH_MAX_RESULTS', 10, 2, 15),
+        'max_retries': _env_int('SEARCH_MAX_RETRIES', 2, 0, 3),
+        'parallel_queries': _env_int('SEARCH_PARALLEL_QUERIES', 3, 1, 5),
         'timeout_seconds': _env_int('SEARCH_TIMEOUT_SECONDS', 15, 4, 30),
         'cache_ttl_seconds': _env_int('SEARCH_CACHE_TTL', 120, 15, 3600),
         'tavily_configured': tavily_ready,

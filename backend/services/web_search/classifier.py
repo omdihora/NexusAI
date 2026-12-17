@@ -3,6 +3,11 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
+from .config import get_search_config
+from .rewriter import (
+    deterministic_spell_and_expand,
+    rewrite_and_route_with_ai,
+)
 from .security import scrub_sensitive_from_query
 
 URL_RE = re.compile(r'https?://[^\s<>"\'\)\]]+', re.IGNORECASE)
@@ -146,17 +151,21 @@ def classify_search_need(
     search_mode: str = 'auto',
     history: list[dict] | None = None,
     has_documents: bool = False,
+    user_timezone: str = 'UTC',
+    use_ai_rewriter: bool = True,
 ) -> dict[str, Any]:
     """
-    Semantic + multi-turn intent detector deciding whether web search / URL inspection
-    is required, which domain category applies, and generating optimized search queries.
+    Semantic + spell-corrected + context-aware intent detector and multi-query rewriter.
+    Combines instant deterministic abbreviation/typo expansion, regex domain detection,
+    and optional zero-cost LLM semantic analysis (`rewrite_and_route_with_ai`).
     """
+    cfg = get_search_config()
     mode = (search_mode or 'auto').strip().lower()
     if mode not in ('auto', 'always', 'off'):
         mode = 'auto'
 
-    text = ' '.join(str(query or '').split()).strip()
-    urls = extract_urls_from_text(text)
+    raw_text = ' '.join(str(query or '').split()).strip()
+    urls = extract_urls_from_text(raw_text)
 
     if mode == 'off':
         return {
@@ -164,77 +173,204 @@ def classify_search_need(
             'search_mode': 'off',
             'intent': 'disabled',
             'confidence': 0.0,
+            'original_query': raw_text,
+            'corrected_query': raw_text,
+            'entities': [],
+            'clarification_needed': False,
+            'clarification_question': '',
             'urls': urls,
             'queries': [],
+            'rewriter_provider': 'none',
             'reason': 'Search Off mode selected by user.',
         }
 
-    # Check domain clusters even when mode == 'always' so structured extractors (Open-Meteo, FX, etc.) trigger
+    # Step 1: Fast deterministic spell-correction & abbreviation expansion (<1ms)
+    if cfg['enable_spell_correction']:
+        corrected_text, det_entities, _ = deterministic_spell_and_expand(raw_text)
+    else:
+        corrected_text, det_entities = raw_text, []
+
+    # Handle genuinely unresolvable shorthand matchup like "ind vs?" with no second team & no history
+    if re.match(r'^\s*[a-z]{2,12}\s+vs\.?\s*\??\s*$', raw_text, re.I) and not _extract_prior_context_topic(history):
+        expanded = corrected_text.rstrip('? ').strip()
+        return {
+            'should_search': False,
+            'search_mode': mode,
+            'intent': 'clarification_needed',
+            'confidence': 0.5,
+            'original_query': raw_text,
+            'corrected_query': corrected_text,
+            'entities': det_entities,
+            'clarification_needed': True,
+            'clarification_question': f'Which opponent or event did you mean for "{expanded}"?',
+            'urls': urls,
+            'queries': [],
+            'rewriter_provider': 'deterministic',
+            'reason': 'Ambiguous incomplete matchup query requires clarification.',
+        }
+
+    # Step 2: Regex intent scoring over spell-corrected + expanded text
     best_intent = 'general_web'
     best_conf = 0.0
     matched_signals = []
+    probe = f'{raw_text} {corrected_text}'
 
     for intent_name, weight, patterns in INTENT_CLUSTERS:
         for pat in patterns:
-            if pat.search(text):
+            if pat.search(probe):
                 matched_signals.append(intent_name)
                 if weight > best_conf:
                     best_conf = weight
                     best_intent = intent_name
                 break
 
+    # Skip AI rewriter cleanly for obvious greetings / pure offline coding/math/docs or URL-only
+    obvious_static = best_conf < 0.86 and any(p.search(raw_text) for p in STATIC_SKIP_RE)
+    ai_plan = None
+    if (
+        use_ai_rewriter
+        and (cfg['enable_query_rewriting'] or cfg['enable_semantic_routing'])
+        and not urls
+        and not obvious_static
+        and not (has_documents and best_conf < 0.80)
+    ):
+        ai_plan = rewrite_and_route_with_ai(
+            raw_text,
+            history=history,
+            user_timezone=user_timezone,
+            has_documents=has_documents,
+        )
+
+    if ai_plan and ai_plan.get('clarification_needed') and mode != 'always':
+        return {
+            'should_search': False,
+            'search_mode': mode,
+            'intent': 'clarification_needed',
+            'confidence': 0.6,
+            'original_query': raw_text,
+            'corrected_query': ai_plan.get('corrected_query') or corrected_text,
+            'entities': ai_plan.get('entities') or det_entities,
+            'clarification_needed': True,
+            'clarification_question': ai_plan.get('clarification_question') or 'Could you clarify which event or topic you mean?',
+            'urls': urls,
+            'queries': [],
+            'rewriter_provider': ai_plan.get('rewriter_provider', 'ai'),
+            'reason': 'AI semantic analyzer requested clarification for ambiguous query.',
+        }
+
+    eff_corrected = (ai_plan or {}).get('corrected_query') or corrected_text
+    eff_entities = (ai_plan or {}).get('entities') or det_entities
+    rewriter_used = (ai_plan or {}).get('rewriter_provider', 'deterministic')
+    max_par = cfg['parallel_queries']
+
+    # Merge deterministic domain cluster with AI semantic intent
+    if ai_plan and cfg['enable_semantic_routing']:
+        ai_int = ai_plan['intent']
+        if ai_int != 'static_offline' and (best_conf == 0.0 or ai_int != 'general_web'):
+            best_intent = ai_int
+            best_conf = max(best_conf, 0.91 if ai_plan['needs_search'] else 0.15)
+        elif ai_int == 'static_offline' and best_conf < 0.85 and mode != 'always':
+            return {
+                'should_search': False,
+                'search_mode': 'auto',
+                'intent': 'static_offline',
+                'confidence': 0.15,
+                'original_query': raw_text,
+                'corrected_query': eff_corrected,
+                'entities': eff_entities,
+                'clarification_needed': False,
+                'clarification_question': '',
+                'urls': [],
+                'queries': [],
+                'rewriter_provider': rewriter_used,
+                'reason': 'Semantic classifier determined offline task requires no web search.',
+            }
+
+    def _merge_queries(det_qs: list[str], ai_qs: list[str]) -> list[str]:
+        combined = []
+        seen = set()
+        for q in list(ai_qs or []) + list(det_qs or []):
+            s = ' '.join(str(q or '').split()).strip()
+            if s and s.lower() not in seen:
+                seen.add(s.lower())
+                combined.append(s)
+            if len(combined) >= max_par:
+                break
+        return combined
+
     if mode == 'always':
-        queries = _build_optimized_queries(text, best_intent, urls, history)
+        det_qs = _build_optimized_queries(eff_corrected, best_intent, urls, history)
+        queries = _merge_queries(det_qs, (ai_plan or {}).get('search_queries') or [])
         return {
             'should_search': bool(queries or urls),
             'search_mode': 'always',
             'intent': best_intent,
             'confidence': max(best_conf, 0.95),
+            'original_query': raw_text,
+            'corrected_query': eff_corrected,
+            'entities': eff_entities,
+            'clarification_needed': False,
+            'clarification_question': '',
             'urls': urls,
             'queries': queries,
+            'rewriter_provider': rewriter_used,
             'reason': 'Always Search mode is active.',
         }
 
-    # Auto mode: URL analysis always runs when public URLs are supplied
     if urls:
-        queries = _build_optimized_queries(text, 'url_analysis', urls, history)
+        queries = _build_optimized_queries(eff_corrected, 'url_analysis', urls, history)[:max_par]
         return {
             'should_search': True,
             'search_mode': 'auto',
             'intent': 'url_analysis',
             'confidence': 1.0,
+            'original_query': raw_text,
+            'corrected_query': eff_corrected,
+            'entities': eff_entities,
+            'clarification_needed': False,
+            'clarification_question': '',
             'urls': urls,
             'queries': queries,
+            'rewriter_provider': 'url_extractor',
             'reason': 'Public URL detected for live webpage analysis.',
         }
 
-    # Skip pure static/creative/code-fixing tasks unless strong live signal matched
-    if best_conf < 0.86 and any(p.search(text) for p in STATIC_SKIP_RE):
+    if obvious_static and not (ai_plan and ai_plan.get('needs_search')):
         return {
             'should_search': False,
             'search_mode': 'auto',
             'intent': 'static_offline',
             'confidence': 0.1,
+            'original_query': raw_text,
+            'corrected_query': eff_corrected,
+            'entities': eff_entities,
+            'clarification_needed': False,
+            'clarification_question': '',
             'urls': [],
             'queries': [],
+            'rewriter_provider': rewriter_used,
             'reason': 'Offline reasoning/coding/creative task requires no web lookup.',
         }
 
-    # If documents are attached without explicit external/live intent, keep focus grounded on user documents
     if has_documents and best_conf < 0.85:
         return {
             'should_search': False,
             'search_mode': 'auto',
             'intent': 'document_grounded',
             'confidence': 0.2,
+            'original_query': raw_text,
+            'corrected_query': eff_corrected,
+            'entities': eff_entities,
+            'clarification_needed': False,
+            'clarification_question': '',
             'urls': [],
             'queries': [],
+            'rewriter_provider': rewriter_used,
             'reason': 'Question targets uploaded documents.',
         }
 
-    # Multi-turn follow-up resolution against prior live conversation context
     prior_topic = _extract_prior_context_topic(history)
-    if best_conf == 0.0 and prior_topic and FOLLOWUP_HINT_RE.search(text):
+    if best_conf == 0.0 and prior_topic and FOLLOWUP_HINT_RE.search(raw_text):
         for intent_name, weight, patterns in INTENT_CLUSTERS:
             if any(pat.search(prior_topic) for pat in patterns):
                 best_intent = intent_name
@@ -242,27 +378,36 @@ def classify_search_need(
                 matched_signals.append(f'followup:{intent_name}')
                 break
 
-    # Temporal / "who/what/when/where is current X" factual ambiguity heuristic
     if best_conf == 0.0 and re.search(
         r'\b(?:who\s+is\s+(?:the\s+)?(?:ceo|founder|owner|winner|coach|captain|author|director)\s+of|latest\s+\w+|top\s+\d+\s+\w+\s+in\s+202\d|does\s+\w+\s+support|is\s+\w+\s+still\s+(?:open|free|available|alive|running))\b',
-        text,
+        probe,
         re.I,
     ):
         best_intent = 'general_web'
         best_conf = 0.78
 
-    should_search = best_conf >= 0.75
-    queries = _build_optimized_queries(text, best_intent, urls, history) if should_search else []
+    should_search = best_conf >= 0.75 or bool(ai_plan and ai_plan.get('needs_search'))
+    if should_search:
+        det_qs = _build_optimized_queries(eff_corrected, best_intent, urls, history)
+        queries = _merge_queries(det_qs, (ai_plan or {}).get('search_queries') or [])
+    else:
+        queries = []
 
     return {
         'should_search': should_search,
         'search_mode': 'auto',
         'intent': best_intent if should_search else 'static_offline',
         'confidence': best_conf,
+        'original_query': raw_text,
+        'corrected_query': eff_corrected,
+        'entities': eff_entities,
+        'clarification_needed': False,
+        'clarification_question': '',
         'urls': urls,
         'queries': queries,
+        'rewriter_provider': rewriter_used,
         'reason': (
-            f"Semantic intent '{best_intent}' detected ({', '.join(matched_signals[:3]) or 'fresh info needed'})."
+            f"Semantic intent '{best_intent}' detected ({', '.join(matched_signals[:3]) or rewriter_used})."
             if should_search
             else 'General knowledge / static reasoning task.'
         ),

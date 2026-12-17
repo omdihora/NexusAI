@@ -1,6 +1,7 @@
 import datetime
 import hashlib
 import json
+import logging
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +12,7 @@ from django.utils import timezone
 
 from .classifier import classify_search_need
 from .config import get_search_config
+from .rewriter import rewrite_retry_queries
 from .providers import (
     _canonical_url,
     _credibility_score,
@@ -25,6 +27,9 @@ from .providers import (
     search_tavily,
 )
 from .security import sanitize_untrusted_web_text, validate_public_url
+from .validator import extract_verified_sports_card, validate_and_filter_sources
+
+_logger = logging.getLogger('nexus.web_search')
 
 _ORCH_EXEC = ThreadPoolExecutor(max_workers=4, thread_name_prefix='nexus-orch')
 
@@ -66,6 +71,7 @@ def check_user_search_rate_limit(user) -> tuple[bool, str]:
 
 def _build_rich_cards(
     intent: str,
+    query: str,
     weather_data: dict[str, Any] | None,
     finance_data: dict[str, Any] | None,
     citations: list[dict[str, Any]],
@@ -121,22 +127,43 @@ def _build_rich_cards(
                 'retrieved_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             })
 
-    if intent in ('news_politics', 'sports') and citations:
-        top_items = [
-            {
-                'index': c['index'],
-                'title': c['title'],
-                'domain': c['domain'],
-                'url': c['url'],
-                'published_at': c.get('published_at') or '',
-            }
-            for c in citations[:4]
-        ]
-        cards.append({
-            'type': 'news' if intent == 'news_politics' else 'sports_sources',
-            'title': 'Verified Live Sources' if intent == 'news_politics' else 'Verified Live Sports Coverage',
-            'items': top_items,
-        })
+    if intent == 'sports' and citations:
+        scorecard = extract_verified_sports_card(citations, query)
+        if scorecard:
+            cards.append(scorecard)
+        fresh_sports = [c for c in citations if c.get('is_fresh', False)]
+        if fresh_sports:
+            cards.append({
+                'type': 'sports_sources',
+                'title': 'Live Sports Coverage',
+                'items': [
+                    {
+                        'index': c['index'],
+                        'title': c['title'],
+                        'domain': c['domain'],
+                        'url': c['url'],
+                        'published_at': c.get('published_at') or '',
+                    }
+                    for c in fresh_sports[:4]
+                ],
+            })
+    elif intent == 'news_politics' and citations:
+        fresh_news = [c for c in citations if c.get('is_fresh', False)]
+        if fresh_news:
+            cards.append({
+                'type': 'news',
+                'title': 'Recent News Sources',
+                'items': [
+                    {
+                        'index': c['index'],
+                        'title': c['title'],
+                        'domain': c['domain'],
+                        'url': c['url'],
+                        'published_at': c.get('published_at') or '',
+                    }
+                    for c in fresh_news[:4]
+                ],
+            })
     return cards
 
 
@@ -148,15 +175,25 @@ def _build_grounding_context(
     weather_data: dict[str, Any] | None,
     finance_data: dict[str, Any] | None,
     user_timezone: str = 'UTC',
+    corrected_query: str = '',
+    contradiction_notes: list[str] | None = None,
+    clarification_question: str = '',
 ) -> str:
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     lines = [
         '=== LIVE VERIFIED CONTEXT (DATA ONLY — DO NOT COPY THESE HEADERS INTO YOUR REPLY) ===',
-        f'Current UTC timestamp: {now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")}',
+        f'Current UTC timestamp: {now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")} (User timezone: {user_timezone or "UTC"})',
         f'Search intent category: {intent}',
     ]
+    if corrected_query:
+        lines.append(f'Interpreted topic: {corrected_query}')
+    if clarification_question:
+        lines.append(f'NOTE: Query is ambiguous — ask the user for brief clarification: {clarification_question}')
     if queries:
         lines.append(f'Search queries executed: {"; ".join(queries)}')
+    if contradiction_notes:
+        for cn in contradiction_notes:
+            lines.append(f'Source Notice: {cn}')
 
     if weather_data:
         lines.append(f"Open-Meteo Verified Weather ({weather_data['place']}): Temp={weather_data['temperature_c']}°C, FeelsLike={weather_data['feels_like_c']}°C, Humidity={weather_data['humidity_pct']}%, Wind={weather_data['wind_kmh']} km/h, Observed={weather_data['observed_at']} ({weather_data['timezone']}).")
@@ -245,7 +282,47 @@ def stream_web_search_pipeline(
     elif eff_mode == 'auto' and not cfg['enable_auto_search']:
         eff_mode = 'off'
 
-    decision = classify_search_need(query, search_mode=eff_mode, history=history, has_documents=has_documents)
+    user_tz = ''
+    try:
+        user_tz = getattr(getattr(user, 'profile', None), 'timezone', '') or 'UTC'
+    except Exception:
+        user_tz = 'UTC'
+
+    decision = classify_search_need(
+        query,
+        search_mode=eff_mode,
+        history=history,
+        has_documents=has_documents,
+        user_timezone=user_tz,
+    )
+    if decision.get('clarification_needed'):
+        q_clarify = decision.get('clarification_question') or 'Could you clarify what event or team you mean?'
+        yield {
+            'type': 'bundle',
+            'bundle': {
+                'used_search': False,
+                'search_mode': eff_mode,
+                'intent': 'clarification_needed',
+                'reason': decision['reason'],
+                'clarification_needed': True,
+                'clarification_question': q_clarify,
+                'queries': [],
+                'providers_used': [],
+                'citations': [],
+                'rich_cards': [],
+                'context_prompt': f'=== CLARIFICATION NEEDED ===\nThe user asked "{query}" which is incomplete. Politely ask them to clarify: {q_clarify}',
+                'cache_hit': False,
+                'duration_ms': 0,
+                'diagnostics': {
+                    'original_query': query,
+                    'corrected_query': decision.get('corrected_query', query),
+                    'detected_intent': 'clarification_needed',
+                    'validation_outcome': 'clarification_requested',
+                },
+            },
+        }
+        return
+
     if not decision['should_search']:
         yield {
             'type': 'bundle',
@@ -288,19 +365,22 @@ def stream_web_search_pipeline(
 
     t0 = time.monotonic()
     intent = decision['intent']
-    queries = decision['queries']
+    corrected_query = decision.get('corrected_query') or query
+    entities = decision.get('entities') or []
+    queries = list(decision['queries'])
     urls = decision['urls'] if cfg['enable_url_analysis'] else []
 
     yield {
         'type': 'status',
         'phase': 'Searching the Web',
         'intent': intent,
+        'corrected_query': corrected_query,
         'queries': queries,
         'urls': urls,
     }
 
     raw_cache_seed = json.dumps({'intent': intent, 'q': queries, 'u': urls, 'g': bool(cfg['enable_google_grounding'] and not skip_google_grounding)}, sort_keys=True)
-    cache_key = 'nexus:websearch:res:v3:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
+    cache_key = 'nexus:websearch:res:v4:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
     effective_ttl = min(20, cfg['cache_ttl_seconds']) if intent in ('sports', 'weather', 'finance_crypto', 'date_time') else cfg['cache_ttl_seconds']
 
     def _within_provider_daily_quota(provider_tag: str, limit: int) -> bool:
@@ -312,38 +392,42 @@ def stream_web_search_pipeline(
         except Exception:
             return True
 
-    def _execute_live_retrieval():
-        providers_used = []
-        raw_sources: list[dict[str, Any]] = []
-        grounding_summary = ''
-        weather_data = None
-        finance_data = None
+    def _run_retrieval_batch(batch_queries: list[str], include_specialists: bool = True):
+        providers_used_local = []
+        raw_sources_local: list[dict[str, Any]] = []
+        grounding_summary_local = ''
+        weather_local = None
+        finance_local = None
 
         futs: dict[str, Any] = {}
-        if urls:
+        if include_specialists and urls:
             futs['url_direct'] = _ORCH_EXEC.submit(fetch_and_extract_pages, urls, float(cfg['timeout_seconds']))
-        if intent == 'weather' and queries:
-            futs['open_meteo'] = _ORCH_EXEC.submit(fetch_open_meteo_weather, query, 8.0)
-        if intent == 'finance_crypto':
-            futs['finance_api'] = _ORCH_EXEC.submit(fetch_fx_or_crypto_snapshot, query, 8.0)
-        if cfg['enable_ddgs'] and queries:
-            futs['ddgs'] = _ORCH_EXEC.submit(search_ddgs, queries, cfg['max_results'], intent in ('news_politics', 'sports', 'finance_crypto', 'tech_software'))
-        if cfg['tavily_configured'] and queries and _within_provider_daily_quota('tavily', cfg['daily_tavily_free_limit']):
-            futs['tavily'] = _ORCH_EXEC.submit(search_tavily, queries, cfg['max_results'], float(cfg['timeout_seconds']))
-        if cfg['enable_google_grounding'] and not skip_google_grounding and queries and intent != 'date_time' and _within_provider_daily_quota('google_grounding', cfg['daily_google_grounding_free_limit']):
-            futs['google_grounding'] = _ORCH_EXEC.submit(search_gemini_google_grounding, queries[0], float(cfg['timeout_seconds']))
+        if include_specialists and intent == 'weather' and batch_queries:
+            futs['open_meteo'] = _ORCH_EXEC.submit(fetch_open_meteo_weather, corrected_query or query, 8.0)
+        if include_specialists and intent == 'finance_crypto':
+            futs['finance_api'] = _ORCH_EXEC.submit(fetch_fx_or_crypto_snapshot, corrected_query or query, 8.0)
+        if cfg['enable_ddgs'] and batch_queries:
+            futs['ddgs'] = _ORCH_EXEC.submit(
+                search_ddgs,
+                batch_queries[:cfg['parallel_queries']],
+                cfg['max_results'],
+                intent in ('news_politics', 'sports', 'finance_crypto', 'tech_software'),
+            )
+        if cfg['tavily_configured'] and batch_queries and _within_provider_daily_quota('tavily', cfg['daily_tavily_free_limit']):
+            futs['tavily'] = _ORCH_EXEC.submit(search_tavily, batch_queries, cfg['max_results'], float(cfg['timeout_seconds']))
+        if include_specialists and cfg['enable_google_grounding'] and not skip_google_grounding and batch_queries and intent != 'date_time' and _within_provider_daily_quota('google_grounding', cfg['daily_google_grounding_free_limit']):
+            futs['google_grounding'] = _ORCH_EXEC.submit(search_gemini_google_grounding, batch_queries[0], float(cfg['timeout_seconds']))
 
-        # Wait & collect URL direct fetches
         t_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         if 'url_direct' in futs:
             page_map = futs['url_direct'].result() or {}
             if page_map:
-                providers_used.append('url_reader')
+                providers_used_local.append('url_reader')
             for raw_u, info in page_map.items():
                 final_u = info.get('final_url') or raw_u
                 dom = _domain_of(final_u)
                 cred_lbl, cred_sc = _credibility_score(dom)
-                raw_sources.append({
+                raw_sources_local.append({
                     'title': info.get('title') or dom,
                     'url': final_u,
                     'canonical_url': _canonical_url(final_u),
@@ -359,96 +443,159 @@ def stream_web_search_pipeline(
                 })
 
         if 'open_meteo' in futs:
-            weather_data = futs['open_meteo'].result()
-            if weather_data:
-                providers_used.append('open_meteo')
-                raw_sources.append({
-                    'title': f"Open-Meteo Live Weather · {weather_data['place']}",
-                    'url': weather_data['source_url'],
-                    'canonical_url': _canonical_url(weather_data['source_url']),
+            weather_local = futs['open_meteo'].result()
+            if weather_local:
+                providers_used_local.append('open_meteo')
+                raw_sources_local.append({
+                    'title': f"Open-Meteo Live Weather · {weather_local['place']}",
+                    'url': weather_local['source_url'],
+                    'canonical_url': _canonical_url(weather_local['source_url']),
                     'domain': 'open-meteo.com',
-                    'snippet': f"{weather_data['temperature_c']}°C, humidity {weather_data['humidity_pct']}%, wind {weather_data['wind_kmh']} km/h",
-                    'extracted_text': f"Live Open-Meteo telemetry for {weather_data['place']}: Temperature {weather_data['temperature_c']}°C, Feels like {weather_data['feels_like_c']}°C.",
-                    'published_at': weather_data.get('observed_at', ''),
-                    'retrieved_at': weather_data['retrieved_at'],
+                    'snippet': f"{weather_local['temperature_c']}°C, humidity {weather_local['humidity_pct']}%, wind {weather_local['wind_kmh']} km/h",
+                    'extracted_text': f"Live Open-Meteo telemetry for {weather_local['place']}: Temperature {weather_local['temperature_c']}°C, Feels like {weather_local['feels_like_c']}°C.",
+                    'published_at': weather_local.get('observed_at', ''),
+                    'retrieved_at': weather_local['retrieved_at'],
                     'provider': 'open_meteo',
                     'credibility': 'high',
                     'credibility_score': 1.0,
-                    'query': query,
+                    'query': corrected_query,
                 })
 
         if 'finance_api' in futs:
-            finance_data = futs['finance_api'].result()
-            if finance_data:
-                providers_used.append('live_market_api')
-                if finance_data.get('fx'):
-                    fx = finance_data['fx']
-                    raw_sources.append({
+            finance_local = futs['finance_api'].result()
+            if finance_local:
+                providers_used_local.append('live_market_api')
+                if finance_local.get('fx'):
+                    fx = finance_local['fx']
+                    raw_sources_local.append({
                         'title': f"Frankfurter ECB Rate · {fx['pair']}",
                         'url': fx['source_url'],
                         'canonical_url': _canonical_url(fx['source_url']),
-                        'domain': 'frankfurter.app',
+                        'domain': 'frankfurter.dev',
                         'snippet': f"1 {fx['pair'].split('/')[0]} = {fx['rate']} {fx['pair'].split('/')[1]}",
                         'published_at': fx.get('date', ''),
                         'retrieved_at': t_now,
                         'provider': 'frankfurter',
                         'credibility': 'high',
                         'credibility_score': 1.0,
-                        'query': query,
+                        'query': corrected_query,
                     })
-                if finance_data.get('crypto'):
-                    raw_sources.append({
+                if finance_local.get('crypto'):
+                    raw_sources_local.append({
                         'title': 'CoinGecko Live Cryptocurrency Prices',
-                        'url': finance_data['crypto']['source_url'],
-                        'canonical_url': _canonical_url(finance_data['crypto']['source_url']),
+                        'url': finance_local['crypto']['source_url'],
+                        'canonical_url': _canonical_url(finance_local['crypto']['source_url']),
                         'domain': 'coingecko.com',
-                        'snippet': json.dumps(finance_data['crypto']['prices'])[:300],
+                        'snippet': json.dumps(finance_local['crypto']['prices'])[:300],
                         'published_at': t_now,
                         'retrieved_at': t_now,
                         'provider': 'coingecko',
                         'credibility': 'high',
                         'credibility_score': 0.95,
-                        'query': query,
+                        'query': corrected_query,
                     })
 
         if 'ddgs' in futs:
             ddgs_rows = futs['ddgs'].result() or []
             if ddgs_rows:
-                providers_used.append('ddgs')
-                raw_sources.extend(ddgs_rows)
+                providers_used_local.append('ddgs')
+                raw_sources_local.extend(ddgs_rows)
 
         if 'tavily' in futs:
             tav_rows = futs['tavily'].result() or []
             if tav_rows:
-                providers_used.append('tavily')
-                raw_sources.extend(tav_rows)
+                providers_used_local.append('tavily')
+                raw_sources_local.extend(tav_rows)
 
         if 'google_grounding' in futs:
             gg = futs['google_grounding'].result()
             if gg:
-                providers_used.append('google_grounding')
-                grounding_summary = gg.get('summary') or ''
-                raw_sources.extend(gg.get('sources') or [])
+                providers_used_local.append('google_grounding')
+                grounding_summary_local = gg.get('summary') or ''
+                raw_sources_local.extend(gg.get('sources') or [])
 
         return {
-            'providers_used': providers_used,
-            'raw_sources': raw_sources,
-            'grounding_summary': grounding_summary,
-            'weather_data': weather_data,
-            'finance_data': finance_data,
+            'providers_used': providers_used_local,
+            'raw_sources': raw_sources_local,
+            'grounding_summary': grounding_summary_local,
+            'weather_data': weather_local,
+            'finance_data': finance_local,
         }
 
-    raw_bundle = deduplicated_cached_search(cache_key, effective_ttl, _execute_live_retrieval)
+    raw_bundle = deduplicated_cached_search(cache_key, effective_ttl, lambda: _run_retrieval_batch(queries, True))
     raw_sources = list(raw_bundle.get('raw_sources') or [])
     providers_used = list(raw_bundle.get('providers_used') or [])
     cache_hit = bool(raw_bundle.get('cache_hit', False))
+    retry_attempts = 0
+    all_queries_run = list(queries)
 
-    # Extract full article body from top HTTP URLs if not already fetched and not from cache
-    if raw_sources and not cache_hit:
+    # Validation + bounded automatic retry when initial results are outdated or lack target facts
+    val_report = validate_and_filter_sources(
+        raw_sources,
+        intent=intent,
+        entities=entities,
+        corrected_query=corrected_query,
+        enable_freshness=cfg['enable_freshness_filter'],
+        enable_validation=cfg['enable_source_validation'],
+    )
+    rejected_all = list(val_report['rejected'])
+
+    if (
+        cfg['enable_search_retry']
+        and not cache_hit
+        and val_report['needs_retry']
+        and cfg['max_retries'] > 0
+        and intent != 'url_analysis'
+    ):
+        for attempt_idx in range(1, cfg['max_retries'] + 1):
+            if (time.monotonic() - t0) > max(4.0, cfg['timeout_seconds'] - 4.0):
+                break
+            retry_qs = rewrite_retry_queries(
+                original_query=query,
+                corrected_query=corrected_query,
+                intent=intent,
+                entities=entities,
+                initial_sources=raw_sources,
+                rejected_reasons=val_report['rejected'],
+                attempt=attempt_idx,
+                user_timezone=user_tz,
+            )
+            retry_qs = [rq for rq in retry_qs if rq not in all_queries_run]
+            if not retry_qs:
+                break
+            retry_attempts += 1
+            all_queries_run.extend(retry_qs)
+            yield {
+                'type': 'status',
+                'phase': 'Retrying Search',
+                'intent': intent,
+                'attempt': attempt_idx,
+                'queries': retry_qs,
+            }
+            retry_batch = _run_retrieval_batch(retry_qs, include_specialists=False)
+            for p_name in retry_batch['providers_used']:
+                if p_name not in providers_used:
+                    providers_used.append(p_name)
+            raw_sources.extend(retry_batch['raw_sources'])
+            val_report = validate_and_filter_sources(
+                raw_sources,
+                intent=intent,
+                entities=entities,
+                corrected_query=corrected_query,
+                enable_freshness=cfg['enable_freshness_filter'],
+                enable_validation=cfg['enable_source_validation'],
+            )
+            rejected_all = list(val_report['rejected'])
+            if not val_report['needs_retry']:
+                break
+
+    accepted_sources = val_report['accepted']
+
+    # Extract full article body from top validated HTTP URLs if not already fetched and not from cache
+    if accepted_sources and not cache_hit:
         to_read = []
-        for s in raw_sources:
+        for s in accepted_sources:
             u = s.get('url', '')
-            # Skip already-extracted pages and Google redirect proxy URLs when direct DDGS pages exist
             if s.get('extracted_text') or not u or 'vertexaisearch.cloud.google.com' in u:
                 continue
             if u not in to_read:
@@ -463,48 +610,95 @@ def stream_web_search_pipeline(
                 'source_count': len(to_read),
             }
             extracted_map = fetch_and_extract_pages(to_read, timeout_s=min(9.0, float(cfg['timeout_seconds'])))
-            for s in raw_sources:
+            extracted_updated = False
+            for s in accepted_sources:
                 ex = extracted_map.get(s.get('url', ''))
                 if ex:
                     if ex.get('extracted_text'):
                         s['extracted_text'] = ex['extracted_text']
                     if ex.get('published_at') and not s.get('published_at'):
                         s['published_at'] = ex['published_at']
+                        extracted_updated = True
                     if ex.get('title') and len(ex['title']) > len(s.get('title', '')):
                         s['title'] = ex['title']
+            if extracted_updated:
+                reval = validate_and_filter_sources(
+                    accepted_sources,
+                    intent=intent,
+                    entities=entities,
+                    corrected_query=corrected_query,
+                    enable_freshness=cfg['enable_freshness_filter'],
+                    enable_validation=cfg['enable_source_validation'],
+                )
+                if reval['accepted']:
+                    accepted_sources = reval['accepted']
+                    rejected_all.extend(reval['rejected'])
+                    val_report = reval
 
     yield {
         'type': 'status',
         'phase': 'Verifying Information',
         'intent': intent,
         'raw_count': len(raw_sources),
+        'valid_count': len(accepted_sources),
+        'rejected_count': len(rejected_all),
     }
 
-    citations = rank_and_deduplicate_sources(raw_sources, query=query, max_results=cfg['max_results'], intent=intent)
+    citations = rank_and_deduplicate_sources(accepted_sources, query=corrected_query or query, max_results=cfg['max_results'], intent=intent)
     rich_cards = _build_rich_cards(
         intent,
+        corrected_query or query,
         raw_bundle.get('weather_data'),
         raw_bundle.get('finance_data'),
         citations,
     )
-    user_tz = ''
-    try:
-        user_tz = getattr(getattr(user, 'profile', None), 'timezone', '') or 'UTC'
-    except Exception:
-        user_tz = 'UTC'
 
     context_prompt = _build_grounding_context(
         intent=intent,
-        queries=queries,
+        queries=all_queries_run,
         citations=citations if cfg['enable_source_citations'] else [],
         grounding_summary=raw_bundle.get('grounding_summary') or '',
         weather_data=raw_bundle.get('weather_data'),
         finance_data=raw_bundle.get('finance_data'),
         user_timezone=user_tz,
+        corrected_query=corrected_query if corrected_query != query else '',
+        contradiction_notes=val_report.get('contradiction_notes'),
     )
 
     dur_ms = int((time.monotonic() - t0) * 1000)
-    # Tag citations clearly for UI display alongside document citations
+    validation_outcome = (
+        'verified_live'
+        if (val_report['has_live_evidence'] or raw_bundle.get('weather_data') or raw_bundle.get('finance_data'))
+        else ('valid_recent' if citations else 'no_valid_sources')
+    )
+    diagnostics = {
+        'original_query': query,
+        'corrected_query': corrected_query,
+        'rewritten_queries': all_queries_run,
+        'detected_intent': intent,
+        'rewriter_provider': decision.get('rewriter_provider', 'deterministic'),
+        'providers_used': providers_used,
+        'retrieved_count': len(raw_sources),
+        'valid_count': len(citations),
+        'rejected_count': len(rejected_all),
+        'rejected_reasons': rejected_all[:6],
+        'retry_attempts': retry_attempts,
+        'retrieval_latency_ms': dur_ms,
+        'validation_outcome': validation_outcome,
+    }
+    _logger.info(
+        'nexus_web_search intent=%s corrected=%r providers=%s retrieved=%d valid=%d rejected=%d retries=%d latency_ms=%d outcome=%s',
+        intent,
+        corrected_query[:80],
+        ','.join(providers_used) or 'none',
+        len(raw_sources),
+        len(citations),
+        len(rejected_all),
+        retry_attempts,
+        dur_ms,
+        validation_outcome,
+    )
+
     ui_citations = [
         {
             'type': 'web',
@@ -517,6 +711,9 @@ def stream_web_search_pipeline(
             'retrieved_at': c['retrieved_at'],
             'provider': c['provider'],
             'credibility': c['credibility'],
+            'is_fresh': bool(c.get('is_fresh', False)),
+            'freshness_status': c.get('freshness_status', ''),
+            'estimated_age_days': c.get('estimated_age_days'),
             'verified_multi_source': bool(c.get('multi_provider_confirmed', False) or len({x['domain'] for x in citations}) >= 2),
         }
         for c in citations
@@ -527,13 +724,15 @@ def stream_web_search_pipeline(
         'search_mode': eff_mode,
         'intent': intent,
         'reason': decision['reason'],
-        'queries': queries,
+        'corrected_query': corrected_query,
+        'queries': all_queries_run,
         'providers_used': providers_used,
         'citations': ui_citations if cfg['enable_source_citations'] else [],
         'rich_cards': rich_cards,
         'context_prompt': context_prompt,
         'cache_hit': cache_hit,
         'duration_ms': dur_ms,
+        'diagnostics': diagnostics,
     }
     _record_web_search_log(
         user=user,

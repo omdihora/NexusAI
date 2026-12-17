@@ -1808,3 +1808,82 @@ class UniversalWebSearchAndGroundingTests(TestCase):
         ws_stats = adm_ai.json()['web_search_analytics']
         self.assertGreaterEqual(ws_stats['total_searches'], 1)
         self.assertFalse(ws_stats['config']['enable_paid_apis'])
+
+    def test_short_misspelled_query_validation_retries_and_scorecard(self):
+        import datetime
+        from services.model_router.router import classify_prompt
+        from services.web_search import classify_search_need, run_web_search_sync
+        from services.web_search.validator import extract_verified_sports_card
+
+        # 1. Model router & search classifier handle short/misspelled matchup accurately
+        self.assertEqual(classify_prompt('ind vs scrilanka?'), 'web_research')
+        cls_fixed = classify_search_need('ind vs scrilanka?', search_mode='auto', use_ai_rewriter=False)
+        self.assertTrue(cls_fixed['should_search'])
+        self.assertEqual(cls_fixed['intent'], 'sports')
+        self.assertIn('India', cls_fixed['corrected_query'])
+        self.assertIn('Sri Lanka', cls_fixed['corrected_query'])
+
+        # 2. Truly ambiguous query requests clarification rather than guessing
+        cls_amb = classify_search_need('ind vs?', search_mode='auto', use_ai_rewriter=False)
+        self.assertFalse(cls_amb['should_search'])
+        self.assertTrue(cls_amb['clarification_needed'])
+
+        # 3. Scorecard builder NEVER fabricates scores from outdated/non-score articles
+        self.assertIsNone(
+            extract_verified_sports_card(
+                [{'title': 'India vs Sri Lanka Squad Announcement 2025', 'snippet': 'Players selected.', 'estimated_age_days': 30.0}],
+                'India vs Sri Lanka',
+            )
+        )
+
+        # 4. Outdated squad announcement triggers bounded search retry and recovers live score
+        today_iso = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d')
+        call_count = {'n': 0}
+
+        def _fake_ddgs_with_retry(queries, max_results=10, include_news=True):
+            call_count['n'] += 1
+            if call_count['n'] == 1:
+                return [
+                    {
+                        'title': 'India vs Sri Lanka Squad Announcement 2025',
+                        'url': 'https://www.bcci.tv/articles/2025-squad-announcement',
+                        'canonical_url': 'https://bcci.tv/articles/2025-squad-announcement',
+                        'domain': 'bcci.tv',
+                        'snippet': 'India vs Sri Lanka squad announced for 2025 tour.',
+                        'published_at': '2025-01-10',
+                        'retrieved_at': f'{today_iso}T10:00:00+00:00',
+                        'provider': 'ddgs_text',
+                        'credibility': 'high',
+                        'credibility_score': 1.0,
+                        'query': queries[0],
+                    }
+                ]
+            return [
+                {
+                    'title': 'IND vs SL 2nd ODI Live Score: SL 385/6 (47.2) vs IND 384/5 (47)',
+                    'url': 'https://www.cricbuzz.com/live-cricket-scores/999/ind-vs-sl-2nd-odi',
+                    'canonical_url': 'https://cricbuzz.com/live-cricket-scores/999/ind-vs-sl-2nd-odi',
+                    'domain': 'cricbuzz.com',
+                    'snippet': 'Sri Lanka 385/6 in 47.2 overs win by 4 wickets against India 384/5.',
+                    'published_at': today_iso,
+                    'retrieved_at': f'{today_iso}T10:01:00+00:00',
+                    'provider': 'ddgs_news',
+                    'credibility': 'high',
+                    'credibility_score': 1.0,
+                    'query': queries[0],
+                }
+            ]
+
+        with patch('services.web_search.classifier.rewrite_and_route_with_ai', return_value=None), \
+             patch('services.web_search.orchestrator.search_ddgs', side_effect=_fake_ddgs_with_retry), \
+             patch('services.web_search.orchestrator.search_gemini_google_grounding', return_value=None), \
+             patch('services.web_search.orchestrator.fetch_and_extract_pages', return_value={}):
+            bundle = run_web_search_sync('ind vs scrilanka?', search_mode='auto')
+
+        self.assertTrue(bundle['used_search'])
+        self.assertGreaterEqual(bundle['diagnostics']['retry_attempts'], 1)
+        self.assertGreaterEqual(bundle['diagnostics']['rejected_count'], 1)
+        self.assertEqual(bundle['diagnostics']['validation_outcome'], 'verified_live')
+        self.assertEqual(bundle['citations'][0]['domain'], 'cricbuzz.com')
+        self.assertEqual(bundle['citations'][0]['freshness_status'], 'live_recent')
+        self.assertTrue(any(rc['type'] == 'sports_scorecard' for rc in bundle['rich_cards']))

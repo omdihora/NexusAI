@@ -1819,19 +1819,34 @@ def _apply_web_bundle_to_turn(msgs: list[dict], routing_info: dict, doc_citation
     if not web_bundle:
         return doc_citations, routing_info
     updated_routing = dict(routing_info or {})
-    if web_bundle.get('used_search'):
+    if web_bundle.get('clarification_needed'):
         ctx = web_bundle.get('context_prompt') or ''
         if ctx and msgs and msgs[-1].get('role') == 'user':
             msgs[-1] = {**msgs[-1], 'content': f"{ctx}\n\n{msgs[-1]['content']}"}
         updated_routing.update({
+            'category': 'clarification_needed',
+            'web_search_used': False,
+            'search_mode': web_bundle.get('search_mode', 'auto'),
+            'search_intent': 'clarification_needed',
+            'search_diagnostics': web_bundle.get('diagnostics') or {},
+        })
+    elif web_bundle.get('used_search'):
+        ctx = web_bundle.get('context_prompt') or ''
+        if ctx and msgs and msgs[-1].get('role') == 'user':
+            msgs[-1] = {**msgs[-1], 'content': f"{ctx}\n\n{msgs[-1]['content']}"}
+        if not updated_routing.get('category') or updated_routing.get('category') == 'general':
+            updated_routing['category'] = web_bundle.get('intent', 'web_research')
+        updated_routing.update({
             'web_search_used': True,
             'search_mode': web_bundle.get('search_mode', 'auto'),
             'search_intent': web_bundle.get('intent', 'general_web'),
+            'corrected_query': web_bundle.get('corrected_query', ''),
             'search_queries': web_bundle.get('queries') or [],
             'search_providers': web_bundle.get('providers_used') or [],
             'search_cache_hit': bool(web_bundle.get('cache_hit', False)),
             'search_duration_ms': int(web_bundle.get('duration_ms') or 0),
             'rich_cards': web_bundle.get('rich_cards') or [],
+            'search_diagnostics': web_bundle.get('diagnostics') or {},
         })
     else:
         updated_routing.setdefault('web_search_used', False)

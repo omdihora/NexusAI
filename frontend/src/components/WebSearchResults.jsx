@@ -112,6 +112,39 @@ function RichCards({ richCards }) {
           );
         }
 
+        if (card.type === 'sports_scorecard' && Array.isArray(card.rows) && card.rows.length > 0) {
+          return (
+            <div
+              key={`sc-${idx}`}
+              className="p-3.5 rounded-xl bg-gradient-to-br from-violet-500/10 to-cyan-500/10 border border-cyan-500/30 text-xs space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-cyan-300 truncate max-w-[80%]">{card.title}</span>
+                {card.source_url && (
+                  <a
+                    href={card.source_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[10px] text-violet-300 hover:underline inline-flex items-center gap-1"
+                  >
+                    {card.source_domain} <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                )}
+              </div>
+              <div className="grid sm:grid-cols-2 gap-2">
+                {card.rows.map((r, ri) => (
+                  <div key={ri} className="p-2 rounded-lg bg-black/20 border border-white/10 flex items-center justify-between gap-2">
+                    <span className="font-semibold text-white">{r.team}</span>
+                    <span className="font-mono text-cyan-300 font-bold">
+                      {r.score}{r.overs ? <span className="text-[10px] nexus-muted ml-1">({r.overs})</span> : null}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        }
+
         if ((card.type === 'news' || card.type === 'sports_sources') && Array.isArray(card.items) && card.items.length > 0) {
           return (
             <div

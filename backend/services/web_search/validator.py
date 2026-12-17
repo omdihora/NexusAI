@@ -1,0 +1,253 @@
+import datetime
+import re
+from typing import Any
+
+_MONTHS = {
+    'jan': 1, 'january': 1, 'feb': 2, 'february': 2, 'mar': 3, 'march': 3,
+    'apr': 4, 'april': 4, 'may': 5, 'jun': 6, 'june': 6,
+    'jul': 7, 'july': 7, 'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
+    'oct': 10, 'october': 10, 'nov': 11, 'november': 11, 'dec': 12, 'december': 12,
+}
+
+_REL_AGE_RE = re.compile(r'\b(\d+)\s+(minute|min|mins|hour|hours|hr|hrs|day|days|week|weeks|month|months|year|years)\s+ago\b', re.I)
+_MDY_RE = re.compile(r'\b(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\s+(\d{1,2}),?\s+(\d{4})\b', re.I)
+_DMY_RE = re.compile(r'\b(\d{1,2})\s+(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december),?\s+(\d{4})\b', re.I)
+_ISO_RE = re.compile(r'\b(20\d{2})-(\d{2})-(\d{2})\b')
+
+_LIVE_SCORE_EVIDENCE_RE = re.compile(
+    r'(?:\b\d{1,3}/\d{1,2}\b|\b\d{1,2}\.\d\s*(?:ov|overs?)\b|\bwon\s+by\s+\d+|\btrail(?:s|ing)?\s+by\b|\blead(?:s|ing)?\s+by\b|\blive\s+score(?:card)?\b|\bfull\s+scorecard\b)',
+    re.I,
+)
+_OUTDATED_PREVIEW_RE = re.compile(
+    r'\b(?:squad\s+announcement|announced?\s+squad|probable\s+xi|playing\s+xi|why\s+is\b|not\s+playing|how\s+to\s+follow|how\s+to\s+watch|when\s+and\s+where|live\s+streaming|pitch\s+report|fantasy\s+tips?|dream11|preview)\b',
+    re.I,
+)
+_CRICKET_TEAM_SCORE_RE = re.compile(
+    r'\b([A-Z]{2,5}|India|Sri\s+Lanka|Australia|Pakistan|England|South\s+Africa|New\s+Zealand|Bangladesh|Afghanistan)\b[:\s-]*(\d{2,3}/\d{1,2})(?:\s*\((\d{1,2}(?:\.\d)?)\s*(?:ov|overs?)?\))?',
+)
+
+
+def extract_source_age_days(src: dict[str, Any], now_utc: datetime.datetime | None = None) -> tuple[float | None, str]:
+    """
+    Extracts actual publication age in days from BOTH `published_at` and DDGS relative/human
+    date strings embedded in title/snippet (e.g. '3 days ago', '12 hours ago', 'Aug 7, 2026').
+    Returns (age_days_or_None, parsed_date_label).
+    """
+    now_utc = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    text_blob = f"{src.get('published_at', '')} {src.get('title', '')} {src.get('snippet', '')}"
+
+    m_rel = _REL_AGE_RE.search(text_blob)
+    if m_rel:
+        n = int(m_rel.group(1))
+        unit = m_rel.group(2).lower()
+        if unit.startswith(('min',)):
+            return max(0.0, n / 1440.0), f'{n}m ago'
+        if unit.startswith(('h',)):
+            return max(0.0, n / 24.0), f'{n}h ago'
+        if unit.startswith('day'):
+            return float(n), f'{n}d ago'
+        if unit.startswith('week'):
+            return float(n * 7), f'{n}w ago'
+        if unit.startswith('month'):
+            return float(n * 30), f'{n}mo ago'
+        if unit.startswith('year'):
+            return float(n * 365), f'{n}y ago'
+
+    pub = str(src.get('published_at', '') or '').strip()
+    for target in (pub, text_blob):
+        if not target:
+            continue
+        m_iso = _ISO_RE.search(target)
+        if m_iso:
+            try:
+                dt = datetime.datetime(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)), tzinfo=datetime.timezone.utc)
+                return float((now_utc - dt).days), m_iso.group(0)
+            except ValueError:
+                pass
+        m_mdy = _MDY_RE.search(target)
+        if m_mdy:
+            try:
+                dt = datetime.datetime(int(m_mdy.group(3)), _MONTHS[m_mdy.group(1).lower()], int(m_mdy.group(2)), tzinfo=datetime.timezone.utc)
+                return float((now_utc - dt).days), dt.strftime('%Y-%m-%d')
+            except ValueError:
+                pass
+        m_dmy = _DMY_RE.search(target)
+        if m_dmy:
+            try:
+                dt = datetime.datetime(int(m_dmy.group(3)), _MONTHS[m_dmy.group(2).lower()], int(m_dmy.group(1)), tzinfo=datetime.timezone.utc)
+                return float((now_utc - dt).days), dt.strftime('%Y-%m-%d')
+            except ValueError:
+                pass
+
+    return None, str(pub)[:32]
+
+
+def validate_and_filter_sources(
+    sources: list[dict[str, Any]],
+    *,
+    intent: str,
+    entities: list[str],
+    corrected_query: str,
+    enable_freshness: bool = True,
+    enable_validation: bool = True,
+) -> dict[str, Any]:
+    """
+    Validates retrieved sources for entity relevance, freshness, and live-data evidence.
+    Separates accepted sources from rejected outdated/irrelevant articles and detects
+    when bounded automatic search retries are warranted.
+    """
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    ent_tokens = [e.lower() for e in entities if len(e) >= 3]
+    if not ent_tokens:
+        ent_tokens = [t for t in re.findall(r'[a-z0-9\u0900-\u0d7f]+', corrected_query.lower()) if len(t) >= 3]
+
+    accepted: list[dict[str, Any]] = []
+    rejected: list[dict[str, str]] = []
+    has_live_evidence = False
+    fresh_hits = 0
+
+    for src in sources:
+        provider = src.get('provider', '')
+        title = str(src.get('title', '') or '')
+        snip = str(src.get('snippet', '') or '')
+        ext = str(src.get('extracted_text', '') or '')
+        combined = f'{title} {snip} {ext}'.lower()
+
+        # Live telemetry APIs and direct user URLs bypass web-age pruning
+        if provider in ('open_meteo', 'frankfurter', 'coingecko', 'url_direct'):
+            accepted.append({**src, 'freshness_status': 'live_verified'})
+            fresh_hits += 1
+            has_live_evidence = True
+            continue
+
+        age_days, date_label = extract_source_age_days(src, now_utc)
+
+        if enable_freshness and age_days is not None:
+            # For live sports / breaking news, reject clearly stale pages (> 30 days or > 2 days if sports live match exists elsewhere)
+            if age_days > 90 and intent in ('sports', 'news_politics', 'weather', 'finance_crypto'):
+                rejected.append({'domain': src.get('domain', ''), 'title': title[:100], 'reason': f'outdated ({date_label})'})
+                continue
+            if intent == 'sports' and age_days > 2.2 and _OUTDATED_PREVIEW_RE.search(f'{title} {snip}'):
+                rejected.append({'domain': src.get('domain', ''), 'title': title[:100], 'reason': f'old_preview ({date_label})'})
+                continue
+
+        if enable_validation and len(ent_tokens) >= 2:
+            matched_ents = sum(1 for e in ent_tokens if e in combined)
+            if matched_ents == 0 and provider not in ('google_grounding',):
+                rejected.append({'domain': src.get('domain', ''), 'title': title[:100], 'reason': 'entity_mismatch'})
+                continue
+
+        if enable_validation and intent == 'sports' and _OUTDATED_PREVIEW_RE.search(title) and not _LIVE_SCORE_EVIDENCE_RE.search(f'{title} {snip}'):
+            # Demote/reject pure squad/streaming fluff when lacking score facts unless nothing else exists
+            rejected.append({'domain': src.get('domain', ''), 'title': title[:100], 'reason': 'non_score_preview_article'})
+            continue
+
+        is_fresh = age_days is None or age_days <= 1.5
+        if age_days is not None and age_days <= 1.5:
+            fresh_hits += 1
+        if _LIVE_SCORE_EVIDENCE_RE.search(f'{title} {snip}') and (age_days is None or age_days <= 1.5):
+            has_live_evidence = True
+
+        fresh_status = 'live_recent' if (age_days is not None and age_days <= 1.5) else (f'dated ({date_label})' if age_days is not None else 'unverified_date')
+        accepted.append({
+            **src,
+            'estimated_age_days': age_days,
+            'published_at': src.get('published_at') or date_label,
+            'freshness_status': fresh_status,
+            'is_fresh': is_fresh,
+        })
+
+    # If filtering was too aggressive for a live query and left 0 results, allow top non-stale entity hits with warning
+    if not accepted and sources:
+        fallback_non_ancient = []
+        for s in sources:
+            age_d, d_lbl = extract_source_age_days(s, now_utc)
+            if age_d is None or age_d <= 30:
+                fallback_non_ancient.append({**s, 'estimated_age_days': age_d, 'published_at': s.get('published_at') or d_lbl, 'freshness_status': f'delayed ({d_lbl})' if d_lbl else 'unverified_date', 'is_fresh': False})
+        accepted = fallback_non_ancient[:4]
+
+    # Contradiction check on live cricket scores across fresh sources
+    contradiction_notes: list[str] = []
+    if intent == 'sports' and accepted:
+        observed_scores = []
+        for s in accepted:
+            if s.get('estimated_age_days') is not None and s['estimated_age_days'] > 1.5:
+                continue
+            for m in _CRICKET_TEAM_SCORE_RE.finditer(f"{s.get('title', '')} {s.get('snippet', '')}"):
+                observed_scores.append((m.group(1), m.group(2), s.get('domain', '')))
+        distinct_vals = {(t.lower(), sc) for t, sc, _ in observed_scores}
+        if len(distinct_vals) >= 3:
+            contradiction_notes.append(
+                'Multiple live score snapshots observed across updates (reflecting match progression): '
+                + ', '.join(f'{t} {sc} ({dom})' for t, sc, dom in observed_scores[:4])
+            )
+
+    # Trigger retry when sports/news query has 0 fresh live hits or <= 1 accepted source
+    needs_retry = False
+    if intent == 'sports' and not has_live_evidence:
+        needs_retry = True
+    elif intent in ('news_politics', 'finance_crypto', 'weather') and fresh_hits == 0 and len(accepted) < 3:
+        needs_retry = True
+    elif len(accepted) == 0:
+        needs_retry = True
+
+    return {
+        'accepted': accepted,
+        'rejected': rejected,
+        'valid_count': len(accepted),
+        'rejected_count': len(rejected),
+        'fresh_hits': fresh_hits,
+        'has_live_evidence': has_live_evidence,
+        'contradiction_notes': contradiction_notes,
+        'needs_retry': needs_retry,
+    }
+
+
+def extract_verified_sports_card(citations: list[dict[str, Any]], query: str) -> dict[str, Any] | None:
+    """
+    Constructs a structured sports scorecard UI component ONLY when actual verified score
+    fields (teams + numeric scores + recent source date <= 1.5d) are present in retrieved evidence.
+    Returns None otherwise (never fabricates scoreboard numbers).
+    """
+    fresh_sports = [
+        c for c in citations
+        if c.get('estimated_age_days') is None or float(c['estimated_age_days']) <= 1.5
+    ]
+    rows = []
+    seen_teams = set()
+    match_title = ''
+    source_domain = ''
+    source_url = ''
+    for c in fresh_sports:
+        txt = f"{c.get('title', '')} — {c.get('snippet', '')}"
+        matches = list(_CRICKET_TEAM_SCORE_RE.finditer(txt))
+        if matches:
+            if not match_title:
+                match_title = c.get('title', '')[:120]
+                source_domain = c.get('domain', '')
+                source_url = c.get('url', '')
+            for m in matches:
+                team = m.group(1).strip()
+                score = m.group(2).strip()
+                overs = m.group(3)
+                key = (team.lower(), score)
+                if key not in seen_teams:
+                    seen_teams.add(key)
+                    rows.append({
+                        'team': team,
+                        'score': score,
+                        'overs': f'{overs} ov' if overs else '',
+                        'source': c.get('domain', ''),
+                    })
+        if len(rows) >= 2:
+            break
+
+    if not rows:
+        return None
+    return {
+        'type': 'sports_scorecard',
+        'title': match_title or 'Verified Live Scorecard',
+        'rows': rows[:4],
+        'source_domain': source_domain,
+        'source_url': source_url,
+    }

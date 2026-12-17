@@ -125,10 +125,10 @@ def sanitize_untrusted_web_text(text: str, max_chars: int = 2400) -> str:
 
 
 _LEAKED_BLOCK_RE = re.compile(
-    r'<(?:search|untrusted_web_source|untrusted_web_info|live_verified_data|tool_code|tool_output)[^>]*>[\s\S]*?</(?:search|untrusted_web_source|untrusted_web_info|live_verified_data|tool_code|tool_output)>',
+    r'<(?:search|untrusted_web_source|untrusted_web_info|live_verified_data|tool_code|tool_output|think)[^>]*>[\s\S]*?</(?:search|untrusted_web_source|untrusted_web_info|live_verified_data|tool_code|tool_output|think)>',
     re.I,
 )
-_LEAKED_TAG_RE = re.compile(r'</?(?:search|untrusted_web_source|untrusted_web_info|live_verified_data)[^>]*>', re.I)
+_LEAKED_TAG_RE = re.compile(r'</?(?:search|untrusted_web_source|untrusted_web_info|live_verified_data|think)[^>]*>', re.I)
 _HTML_LINK_RE = re.compile(r'<a\s+[^>]*href=["\']([^"\']+)["\'][^>]*>([\s\S]*?)</a>', re.I)
 
 
