@@ -29,6 +29,7 @@ import {
   Presentation,
   RefreshCw,
   ScanText,
+  Search,
   Square,
   ThumbsDown,
   ThumbsUp,
@@ -314,9 +315,13 @@ export default function ChatWorkspace({
     }
   };
 
-  const sendPrompt = async (promptOverride = null) => {
+  const sendPrompt = async (promptOverride = null, attachmentOverride = null) => {
     const raw = (promptOverride ?? text).trim();
-    const attachmentIds = promptOverride ? [] : readyStaged.map((a) => a.serverId);
+    const attachmentIds = Array.isArray(attachmentOverride)
+      ? attachmentOverride
+      : promptOverride
+      ? []
+      : readyStaged.map((a) => a.serverId);
     if ((!raw && attachmentIds.length === 0) || busy || uploadingAny) return;
     const finalPrompt = !raw
       ? ''
@@ -851,7 +856,18 @@ export default function ChatWorkspace({
                           </>
                         );
                       })()}
-                      <WebSearchResults citations={m.citations} routingInfo={m.routing_info} />
+                      <WebSearchResults
+                        citations={m.citations}
+                        routingInfo={m.routing_info}
+                        onFindSimilar={
+                          m.role === 'assistant'
+                            ? (img, idx) =>
+                                sendPrompt(
+                                  `Find similar images like #${idx + 1}${img?.title ? ` (${img.title.slice(0, 60)})` : ''}`
+                                )
+                            : null
+                        }
+                      />
                     </>
                   )}
 
@@ -1000,7 +1016,7 @@ export default function ChatWorkspace({
                       <span>{searchStatus.phase}…</span>
                     </div>
                   )}
-                  {streamingText ? (
+                  {(streamingText ? (
                     <MarkdownView
                       content={streamingText}
                       dir={streamingMeta?.language?.rtl ? 'rtl' : ''}
@@ -1011,6 +1027,14 @@ export default function ChatWorkspace({
                       <div className="h-3 bg-[#F3F4F6] rounded-full w-3/4" />
                       <div className="h-3 bg-[#F3F4F6] rounded-full w-1/2" />
                     </div>
+                  ))}
+                  {(searchStatus?.rich_cards?.length > 0 || streamingMeta?.routing_info?.rich_cards?.length > 0) && (
+                    <WebSearchResults
+                      citations={searchStatus?.citations || streamingMeta?.citations || []}
+                      routingInfo={{
+                        rich_cards: searchStatus?.rich_cards || streamingMeta?.routing_info?.rich_cards || [],
+                      }}
+                    />
                   )}
                 </article>
               )}
@@ -1299,12 +1323,29 @@ export default function ChatWorkspace({
 
               <div className="p-5 overflow-y-auto space-y-4">
                 {inspectAtt.preview_url && (
-                  <div className="rounded-2xl overflow-hidden border border-[#E5E7EB] bg-[#F8F9FC] flex justify-center">
-                    <img
-                      src={resolveApiUrl(inspectAtt.preview_url)}
-                      alt={inspectAtt.filename}
-                      className="max-h-96 object-contain"
-                    />
+                  <div className="space-y-2">
+                    <div className="rounded-2xl overflow-hidden border border-[#E5E7EB] bg-[#F8F9FC] flex justify-center">
+                      <img
+                        src={resolveApiUrl(inspectAtt.preview_url)}
+                        alt={inspectAtt.filename}
+                        className="max-h-96 object-contain"
+                      />
+                    </div>
+                    {inspectAtt.kind === 'image' && inspectAtt.id && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetId = inspectAtt.id;
+                            setInspectAtt(null);
+                            sendPrompt('Find visually similar images based on this uploaded reference image.', [targetId]);
+                          }}
+                          className="px-3.5 py-1.5 rounded-xl bg-[#F5F3FF] hover:bg-[#EDE9FE] border border-[#DDD6FE] text-[#6D28D9] text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                        >
+                          <Search className="w-3.5 h-3.5" /> Find similar images
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 

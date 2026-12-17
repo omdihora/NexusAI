@@ -1352,6 +1352,46 @@ export default function AdminPortal() {
                       </table>
                     </div>
                   </div>
+
+                  {aiData.web_search_analytics.image_search_analytics && (
+                    <div className="p-5 rounded-2xl bg-white border border-[#E5E7EB] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+                          Visual Discovery &amp; Image Search Usage
+                        </h3>
+                        <span className="text-[11px] text-[#6B7280]">
+                          Keyless Providers: DDGS Images · Openverse · Wikimedia Commons
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs">
+                        {[
+                          ['Image Searches', aiData.web_search_analytics.image_search_analytics.total_image_searches || 0],
+                          ['Similar Lookups', aiData.web_search_analytics.image_search_analytics.similar_image_searches || 0],
+                          ['Successful', aiData.web_search_analytics.image_search_analytics.successful_searches || 0],
+                          ['Cache Hits', aiData.web_search_analytics.image_search_analytics.cache_hits || 0],
+                          ['Avg Latency', `${aiData.web_search_analytics.image_search_analytics.avg_duration_ms || 0} ms`],
+                          ['Failed', aiData.web_search_analytics.image_search_analytics.failed_searches || 0],
+                        ].map(([lbl, val]) => (
+                          <div key={lbl} className="p-3 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB]">
+                            <div className="text-[11px] text-[#6B7280]">{lbl}</div>
+                            <div className="text-base font-bold mt-0.5 text-[#111827]">{val}</div>
+                          </div>
+                        ))}
+                      </div>
+                      {Array.isArray(aiData.web_search_analytics.image_search_analytics.recent_errors) &&
+                        aiData.web_search_analytics.image_search_analytics.recent_errors.length > 0 && (
+                          <div className="space-y-1 pt-1">
+                            <div className="text-[11px] font-medium text-rose-700">Sanitized Image Search Errors</div>
+                            {aiData.web_search_analytics.image_search_analytics.recent_errors.slice(0, 5).map((err) => (
+                              <div key={err.id} className="text-[11px] px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 flex justify-between gap-2">
+                                <span className="truncate">{err.intent} · {err.provider_used}: {err.error_message || 'No valid images'}</span>
+                                <span className="shrink-0 font-mono">{err.duration_ms}ms</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

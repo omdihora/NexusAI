@@ -2588,3 +2588,154 @@ class CentralizedAPIManagementTests(TestCase):
             self.assertTrue(tjson['probe_results']['tested'][0]['ok'])
             # Restore clean health row state
             self.assertEqual(cat_check := len(catalog()['models']) > 0, True)
+
+
+class VisualImageSearchAndDiscoveryTests(TestCase):
+    def tearDown(self):
+        from django.core.cache import cache
+        cache.clear()
+        super().tearDown()
+
+    def test_intent_filtering_ranking_ssrf_and_similarity_workflows(self):
+        import io
+        from PIL import Image
+        from services.image_search.analyzer import detect_image_search_intent
+        from services.image_search.providers import rank_and_deduplicate_images
+        from services.agent_engine.engine import run_agent_workflow
+
+        # 1. Casual greetings & coding questions NEVER trigger unwanted images
+        self.assertFalse(detect_image_search_intent('Hello, how are you?')['should_search_images'])
+        self.assertFalse(detect_image_search_intent('Write a Python React component to sort a table')['should_search_images'])
+
+        # 2. Generation request without active generator explicitly marks reference alternative
+        gen_dec = detect_image_search_intent('Generate a minimalist coffee shop logo')
+        self.assertTrue(gen_dec['should_search_images'])
+        self.assertEqual(gen_dec['mode'], 'generation_alternative')
+        self.assertTrue(gen_dec['generation_requested_no_model'])
+
+        # 3. Contextual follow-up resolves ordinal (#2 / second) + color refinement
+        prior_cards = [{
+            'type': 'image_gallery',
+            'topic': 'Scandinavian living room interior',
+            'images': [
+                {'title': 'Warm Oak Nordic Sofa', 'image_url': 'https://images.unsplash.com/photo-1'},
+                {'title': 'Minimalist Ceramic Accent Lamp', 'image_url': 'https://images.unsplash.com/photo-2'},
+            ],
+        }]
+        fup_dec = detect_image_search_intent('find similar images like the second one in white', prior_image_cards=prior_cards)
+        self.assertTrue(fup_dec['should_search_images'])
+        self.assertEqual(fup_dec['mode'], 'followup_visual')
+        self.assertEqual(fup_dec['color_hint'], 'White')
+        self.assertIn('Ceramic Accent Lamp', fup_dec['referenced_title'])
+        self.assertTrue(any('white' in q.lower() for q in fup_dec['queries']))
+
+        # 4. Ranking filters out off-topic/NSFW spam and demotes watermarked stock domains
+        ranked, rejected = rank_and_deduplicate_images([
+            {'title': 'Hot cleavage spam unrelated', 'image_url': 'https://in.pinterest.com/spam.jpg', 'source_url': 'https://in.pinterest.com/1', 'source_domain': 'in.pinterest.com', 'provider': 'ddgs_images', 'width': 800, 'height': 1000},
+            {'title': 'Eiffel Tower Paris sunset stock watermarked', 'image_url': 'https://www.shutterstock.com/eiffel.jpg', 'source_url': 'https://www.shutterstock.com/eiffel', 'source_domain': 'shutterstock.com', 'provider': 'ddgs_images', 'width': 1200, 'height': 900},
+            {'title': 'Eiffel Tower Paris at Dusk', 'image_url': 'https://upload.wikimedia.org/wikipedia/commons/eiffel.jpg', 'thumbnail_url': 'https://upload.wikimedia.org/wikipedia/commons/eiffel.jpg', 'source_url': 'https://commons.wikimedia.org/wiki/File:Eiffel.jpg', 'source_domain': 'wikimedia.org', 'provider': 'wikimedia', 'width': 1600, 'height': 1200, 'license': 'CC BY 4.0'},
+            {'title': 'Eiffel Tower Paris Dusk Duplicate', 'image_url': 'https://upload.wikimedia.org/wikipedia/commons/eiffel.jpg?w=800', 'source_url': 'https://commons.wikimedia.org/wiki/File:Eiffel.jpg', 'source_domain': 'wikimedia.org', 'provider': 'wikimedia', 'width': 800, 'height': 600},
+        ], query='Eiffel Tower Paris', max_results=5)
+        self.assertGreaterEqual(rejected, 1)
+        self.assertEqual(len(ranked), 2)
+        self.assertEqual(ranked[0]['source_domain'], 'wikimedia.org')
+
+        # 5. Auth + SSRF Proxy blocking + Chat Stream + Uploaded Reference Similarity + Agent + Admin Telemetry
+        u = User.objects.create_user(username='imguser@example.com', email='imguser@example.com', password='StrongPassword123!', is_active=True)
+        UserProfile.objects.update_or_create(user=u, defaults={'email_verified': True, 'role': 'user'})
+        adm = User.objects.create_user(username='imgadmin@example.com', email='imgadmin@example.com', password='StrongAdminPassword123!', is_active=True, is_staff=True)
+        UserProfile.objects.update_or_create(user=adm, defaults={'email_verified': True, 'role': 'admin'})
+
+        c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
+        self.assertEqual(c.post('/api/v1/auth/login/', {'email': 'imguser@example.com', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf).status_code, 200)
+        csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
+
+        # Proxy blocks loopback/SSRF & metadata IPs
+        self.assertEqual(c.get('/api/v1/images/proxy/?url=http://127.0.0.1:8000/admin/').status_code, 400)
+        self.assertEqual(c.get('/api/v1/images/proxy/?url=http://169.254.169.254/latest/meta-data/').status_code, 400)
+
+        fake_ddgs_imgs = [
+            {'title': 'Kyoto Arashiyama Bamboo Forest', 'image_url': 'https://images.unsplash.com/bamboo1.jpg', 'thumbnail_url': 'https://images.unsplash.com/bamboo1.jpg', 'source_url': 'https://unsplash.com/photos/bamboo1', 'source_domain': 'unsplash.com', 'attribution': 'Unsplash', 'license': 'Web Source', 'width': 1200, 'height': 800, 'aspect_ratio': 1.5, 'provider': 'ddgs_images', 'query': 'Kyoto bamboo forest'},
+            {'title': 'Kyoto Green Bamboo Grove Path', 'image_url': 'https://upload.wikimedia.org/bamboo2.jpg', 'thumbnail_url': 'https://upload.wikimedia.org/bamboo2.jpg', 'source_url': 'https://commons.wikimedia.org/wiki/File:Bamboo2.jpg', 'source_domain': 'wikimedia.org', 'attribution': 'Wikimedia Author', 'license': 'CC BY-SA 4.0', 'width': 1400, 'height': 930, 'aspect_ratio': 1.5, 'provider': 'wikimedia', 'query': 'Kyoto bamboo forest'},
+        ]
+        conv = c.post('/api/v1/conversations/', {'provider': 'groq', 'model_id': 'openai/gpt-oss-20b'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()
+        cid = conv['id']
+
+        with patch('services.image_search.service.search_ddgs_images', return_value=[fake_ddgs_imgs[0]]), \
+             patch('services.image_search.service.search_openverse_images', return_value=[]), \
+             patch('services.image_search.service.search_wikimedia_images', return_value=[fake_ddgs_imgs[1]]), \
+             patch('services.image_search.service.probe_image_accessibility', side_effect=lambda imgs, **kw: imgs), \
+             patch('core.views.stream_reply', return_value=iter(['Here are curated real-world photographs of the Arashiyama Bamboo Forest in Kyoto.'])):
+            resp = c.post(
+                f'/api/v1/conversations/{cid}/stream/',
+                {'message': 'Show me photos of Kyoto bamboo forest', 'provider': 'groq', 'model_id': 'openai/gpt-oss-20b'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+            self.assertEqual(resp.status_code, 200)
+            body = b''.join(resp.streaming_content).decode('utf-8')
+            self.assertIn('"type": "image_gallery"', body)
+            self.assertIn('Bamboo Grove Path', body)
+
+        # Follow-up in the same conversation referencing image #2
+        with patch('services.image_search.service.search_ddgs_images', return_value=[fake_ddgs_imgs[1]]), \
+             patch('services.image_search.service.search_openverse_images', return_value=[]), \
+             patch('services.image_search.service.search_wikimedia_images', return_value=[]), \
+             patch('services.image_search.service.probe_image_accessibility', side_effect=lambda imgs, **kw: imgs), \
+             patch('core.views.stream_reply', return_value=iter(['More grove pathways matching #2 in autumn light.'])):
+            resp2 = c.post(
+                f'/api/v1/conversations/{cid}/stream/',
+                {'message': 'find similar images like the second one', 'provider': 'groq', 'model_id': 'openai/gpt-oss-20b'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+            self.assertEqual(resp2.status_code, 200)
+            b2 = b''.join(resp2.streaming_content).decode('utf-8')
+            self.assertIn('"is_similar_visual_search": true', b2)
+
+        # Upload a real reference image and trigger /api/v1/images/search/ with Gemini description mock
+        buf = io.BytesIO()
+        Image.new('RGB', (120, 120), (245, 245, 245)).save(buf, format='JPEG')
+        buf.seek(0)
+        up = SimpleUploadedFile('white-chair.jpg', buf.getvalue(), content_type='image/jpeg')
+        att_res = c.post(f'/api/v1/conversations/{cid}/attachments/', {'files': up}, HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(att_res.status_code, 201)
+        att_id = att_res.json()[0]['id']
+
+        with patch('services.image_search.service.analyze_reference_image_for_search', return_value={'description': 'Subject: minimalist white armchair; Colors: white, oak', 'queries': ['minimalist white armchair wood legs'], 'method': 'gemini_multimodal_description'}), \
+             patch('services.image_search.service.search_ddgs_images', return_value=fake_ddgs_imgs), \
+             patch('services.image_search.service.search_openverse_images', return_value=[]), \
+             patch('services.image_search.service.search_wikimedia_images', return_value=[]), \
+             patch('services.image_search.service.probe_image_accessibility', side_effect=lambda imgs, **kw: imgs):
+            sim_res = c.post(
+                '/api/v1/images/search/',
+                {'query': 'similar designs', 'attachment_id': att_id, 'conversation_id': cid, 'intent': 'similar_image'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+            self.assertEqual(sim_res.status_code, 200)
+            sjson = sim_res.json()
+            self.assertIn('minimalist white armchair', sjson['visual_analysis_summary'])
+            self.assertTrue(sjson['rich_cards'][0]['is_similar_visual_search'])
+
+        # Agent workflow inherits image_gallery card seamlessly
+        with patch('services.image_search.service.search_ddgs_images', return_value=fake_ddgs_imgs), \
+             patch('services.image_search.service.search_openverse_images', return_value=[]), \
+             patch('services.image_search.service.search_wikimedia_images', return_value=[]), \
+             patch('services.image_search.service.probe_image_accessibility', side_effect=lambda imgs, **kw: imgs), \
+             patch('services.agent_engine.engine.reply', return_value={'content': 'Here are travel photos.', 'provider': 'groq', 'model': 'openai/gpt-oss-20b', 'duration_ms': 90, 'token_count': 20}):
+            ex = run_agent_workflow(u, 'research-agent', 'Show me Kyoto bamboo photos')
+            s2 = ex.steps.get(step_number=2)
+            self.assertTrue(any(rc.get('type') == 'image_gallery' for rc in (s2.output_data.get('rich_cards') or [])))
+
+        # Regular user blocked from admin analytics; verified admin sees image_search_analytics
+        self.assertEqual(c.get('/api/v1/admin/ai-analytics/').status_code, 403)
+        ca = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        ca_csrf = ca.get('/api/v1/auth/bootstrap/').json()['csrf']
+        self.assertEqual(ca.post('/api/v1/admin/auth/login/', {'email': 'imgadmin@example.com', 'password': 'StrongAdminPassword123!'}, format='json', HTTP_X_CSRFTOKEN=ca_csrf).status_code, 200)
+        adm_ai = ca.get('/api/v1/admin/ai-analytics/').json()
+        img_stats = adm_ai['web_search_analytics']['image_search_analytics']
+        self.assertGreaterEqual(img_stats['total_image_searches'], 3)
+        self.assertGreaterEqual(img_stats['similar_image_searches'], 2)
+

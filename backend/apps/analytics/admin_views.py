@@ -1434,6 +1434,34 @@ def admin_ai_analytics(r):
     today_tavily_calls = WebSearchLog.objects.filter(created_at__gte=today_start, provider_used__icontains='tavily').count()
     mem_cache_stats = get_cache_stats()
 
+    img_qs = wqs.filter(intent__in=('image_search', 'similar_image'))
+    img_tot = img_qs.count()
+    img_ok = img_qs.filter(success=True).count()
+    img_similar = img_qs.filter(intent='similar_image').count()
+    img_cache = img_qs.filter(cache_hit=True).count()
+    img_avg_ms = img_qs.aggregate(avg_ms=Avg('duration_ms')).get('avg_ms') or 0
+    img_by_provider = list(
+        img_qs.values('provider_used').annotate(
+            searches=Count('id'),
+            errors=Count('id', filter=Q(success=False)),
+        ).order_by('-searches')[:10]
+    )
+    img_recent_errors = list(
+        img_qs.filter(success=False).order_by('-created_at')[:15].values(
+            'id', 'intent', 'provider_used', 'model_id', 'error_message', 'duration_ms', 'created_at'
+        )
+    )
+    image_search_analytics = {
+        'total_image_searches': img_tot,
+        'similar_image_searches': img_similar,
+        'successful_searches': img_ok,
+        'failed_searches': max(0, img_tot - img_ok),
+        'cache_hits': img_cache,
+        'avg_duration_ms': round(float(img_avg_ms), 1),
+        'by_provider': img_by_provider,
+        'recent_errors': img_recent_errors,
+    }
+
     web_search_analytics = {
         'total_searches': w_tot,
         'successful_searches': w_ok,
@@ -1449,6 +1477,7 @@ def admin_ai_analytics(r):
         'by_model': ws_by_model,
         'by_intent': ws_by_intent,
         'recent_errors': ws_recent_errors,
+        'image_search_analytics': image_search_analytics,
         'circuit_breakers': get_circuit_snapshots(),
         'quotas': {
             'google_grounding_today': today_google_calls,

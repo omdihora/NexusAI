@@ -248,11 +248,17 @@ def stream_web_search_pipeline(
     history: list[dict] | None = None,
     has_documents: bool = False,
     skip_google_grounding: bool = False,
+    visual_parts: list[dict[str, Any]] | None = None,
+    prior_image_cards: list[dict[str, Any]] | None = None,
+    has_non_image_doc: bool = False,
 ) -> Iterator[dict[str, Any]]:
     """
     Yields real-time execution status events (`phase`, `detail`, ...) and finally yields
     `{'type': 'bundle', 'bundle': ...}` containing ranked citations, rich cards, and grounding context.
     """
+    from services.image_search.analyzer import detect_image_search_intent
+    from services.image_search.service import IMAGE_RETRIEVAL_SYSTEM_RULES, execute_image_search
+
     cfg = get_search_config()
     eff_mode = (search_mode or cfg['default_search_mode'] or 'auto').strip().lower()
     if not cfg['enable_web_search']:
@@ -266,6 +272,42 @@ def stream_web_search_pipeline(
     except Exception:
         user_tz = 'UTC'
 
+    img_decision = (
+        detect_image_search_intent(
+            query,
+            history=history,
+            has_image_attachment=bool(visual_parts),
+            prior_image_cards=prior_image_cards,
+            has_non_image_doc=has_non_image_doc,
+        )
+        if eff_mode != 'off'
+        else {'should_search_images': False}
+    )
+
+    image_bundle = None
+    if img_decision.get('should_search_images'):
+        yield {
+            'type': 'status',
+            'phase': (
+                'Analyzing Reference Image'
+                if img_decision.get('needs_vision_analysis')
+                else 'Searching Visual Sources'
+            ),
+            'intent': img_decision.get('intent', 'image_search'),
+            'queries': img_decision.get('queries') or [],
+        }
+        image_bundle = execute_image_search(
+            query,
+            user=user,
+            search_mode=eff_mode,
+            selected_provider=selected_provider,
+            selected_model=selected_model,
+            history=history,
+            visual_parts=visual_parts,
+            prior_image_cards=prior_image_cards,
+            has_non_image_doc=has_non_image_doc,
+        )
+
     decision = classify_search_need(
         query,
         search_mode=eff_mode,
@@ -273,6 +315,41 @@ def stream_web_search_pipeline(
         has_documents=has_documents,
         user_timezone=user_tz,
     )
+
+    # Pure visual discovery / similar-image requests do not need redundant text search unless a strong
+    # non-visual factual intent (news, weather, finance, sports, URLs) or Always Search is also active.
+    if image_bundle and (
+        not decision.get('should_search')
+        or (eff_mode != 'always' and decision.get('confidence', 0.0) < 0.88 and decision.get('intent') not in ('news_politics', 'sports', 'finance_crypto', 'weather', 'url_analysis'))
+    ):
+        yield {
+            'type': 'bundle',
+            'bundle': {
+                'used_search': True,
+                'search_mode': eff_mode,
+                'intent': image_bundle.get('intent', 'image_search'),
+                'reason': img_decision.get('reason', 'Visual image discovery executed.'),
+                'corrected_query': (image_bundle.get('queries') or [query])[0],
+                'queries': image_bundle.get('queries') or [],
+                'providers_used': image_bundle.get('providers_used') or [],
+                'citations': image_bundle.get('citations') if cfg['enable_source_citations'] else [],
+                'rich_cards': image_bundle.get('rich_cards') or [],
+                'context_prompt': f"{IMAGE_RETRIEVAL_SYSTEM_RULES}\n\n{image_bundle.get('context_prompt', '')}",
+                'cache_hit': bool(image_bundle.get('cache_hit', False)),
+                'duration_ms': int(image_bundle.get('duration_ms') or 0),
+                'image_search_used': True,
+                'generation_requested_no_model': bool(image_bundle.get('generation_requested_no_model')),
+                'diagnostics': {
+                    'original_query': query,
+                    'detected_intent': image_bundle.get('intent', 'image_search'),
+                    'providers_used': image_bundle.get('providers_used') or [],
+                    'valid_count': len(image_bundle.get('images') or []),
+                    'retrieval_latency_ms': int(image_bundle.get('duration_ms') or 0),
+                    'validation_outcome': 'images_verified' if image_bundle.get('images') else 'no_valid_images',
+                },
+            },
+        }
+        return
     if decision.get('clarification_needed'):
         q_clarify = decision.get('clarification_question') or 'Could you clarify what event or team you mean?'
         yield {
@@ -681,6 +758,11 @@ def stream_web_search_pipeline(
         rejected_outdated_count=len(rejected_all),
         cache_hit=cache_hit,
     )
+    if image_bundle and image_bundle.get('rich_cards'):
+        rich_cards = list(image_bundle['rich_cards']) + list(rich_cards)
+        for p_img in image_bundle.get('providers_used') or []:
+            if p_img not in providers_used:
+                providers_used.append(p_img)
 
     context_prompt = _build_grounding_context(
         intent=intent,
@@ -693,6 +775,8 @@ def stream_web_search_pipeline(
         corrected_query=corrected_query if corrected_query != query else '',
         contradiction_notes=val_report.get('contradiction_notes'),
     )
+    if image_bundle and image_bundle.get('context_prompt'):
+        context_prompt = f"{context_prompt}\n\n{IMAGE_RETRIEVAL_SYSTEM_RULES}\n\n{image_bundle['context_prompt']}"
 
     dur_ms = int((time.monotonic() - t0) * 1000)
     validation_outcome = (
@@ -788,6 +872,9 @@ def run_web_search_sync(
     selected_model: str = '',
     history: list[dict] | None = None,
     has_documents: bool = False,
+    visual_parts: list[dict[str, Any]] | None = None,
+    prior_image_cards: list[dict[str, Any]] | None = None,
+    has_non_image_doc: bool = False,
 ) -> dict[str, Any]:
     final = {}
     for evt in stream_web_search_pipeline(
@@ -798,6 +885,9 @@ def run_web_search_sync(
         selected_model=selected_model,
         history=history,
         has_documents=has_documents,
+        visual_parts=visual_parts,
+        prior_image_cards=prior_image_cards,
+        has_non_image_doc=has_non_image_doc,
     ):
         if evt.get('type') == 'bundle':
             final = evt['bundle']

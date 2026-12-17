@@ -72,6 +72,8 @@ urlpatterns = [
     path('api/v1/models/', v.models_view),
     path('api/v1/models/route/', v.route_model),
     path('api/v1/news/live/', v.live_news_feed),
+    path('api/v1/images/search/', v.image_search_view),
+    path('api/v1/images/proxy/', v.image_proxy_view),
     path('api/v1/languages/', v.languages_catalog_view),
     path('api/v1/translate/', v.translate_text_view),
     # Conversations & Chat

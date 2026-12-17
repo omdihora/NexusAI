@@ -9,6 +9,8 @@ import {
   TrendingUp,
 } from 'lucide-react';
 
+import ImageGalleryCard from './ImageGalleryCard';
+
 function fmtTime(val) {
   if (!val) return '';
   try {
@@ -20,12 +22,15 @@ function fmtTime(val) {
   }
 }
 
-function RichCards({ richCards }) {
+function RichCards({ richCards, onFindSimilar }) {
   if (!Array.isArray(richCards) || richCards.length === 0) return null;
 
   return (
     <div className="mt-3 grid gap-2.5">
       {richCards.map((card, idx) => {
+        if (card.type === 'image_gallery') {
+          return <ImageGalleryCard key={`img-${idx}`} card={card} onFindSimilar={onFindSimilar} />;
+        }
         if (card.type === 'weather') {
           return (
             <div
@@ -138,7 +143,7 @@ function RichCards({ richCards }) {
   );
 }
 
-export default function WebSearchResults({ citations = [], routingInfo = null }) {
+export default function WebSearchResults({ citations = [], routingInfo = null, onFindSimilar = null }) {
   const [sourcesOpen, setSourcesOpen] = useState(false);
 
   const docCitations = Array.isArray(citations)
@@ -157,7 +162,7 @@ export default function WebSearchResults({ citations = [], routingInfo = null })
 
   return (
     <div className="mt-3 space-y-2">
-      <RichCards richCards={richCards} />
+      <RichCards richCards={richCards} onFindSimilar={onFindSimilar} />
 
       {webCitations.length > 0 && (
         <div className="pt-1">

@@ -2061,6 +2061,22 @@ def _resolve_provider_and_messages(
     return chosen_provider, chosen_model, prof.creativity, msgs, routing_info, candidates, '\n'.join(sys_parts), history, lang_ctx
 
 
+def _extract_prior_image_cards(conv: Conversation) -> list[dict]:
+    cards: list[dict] = []
+    try:
+        recent_infos = list(
+            conv.messages.filter(role='assistant').order_by('-id').values_list('routing_info', flat=True)[:6]
+        )
+        for info in reversed(recent_infos):
+            if isinstance(info, dict):
+                for rc in info.get('rich_cards') or []:
+                    if isinstance(rc, dict) and rc.get('type') == 'image_gallery' and (rc.get('images') or []):
+                        cards.append(rc)
+    except Exception:
+        pass
+    return cards[-2:]
+
+
 def _apply_web_bundle_to_turn(msgs: list[dict], routing_info: dict, doc_citations: list[dict], web_bundle: dict | None):
     if not web_bundle:
         return doc_citations, routing_info
@@ -2084,6 +2100,8 @@ def _apply_web_bundle_to_turn(msgs: list[dict], routing_info: dict, doc_citation
             updated_routing['category'] = web_bundle.get('intent', 'web_research')
         updated_routing.update({
             'web_search_used': True,
+            'image_search_used': bool(web_bundle.get('image_search_used') or any(isinstance(rc, dict) and rc.get('type') == 'image_gallery' for rc in (web_bundle.get('rich_cards') or []))),
+            'generation_requested_no_model': bool(web_bundle.get('generation_requested_no_model', False)),
             'search_mode': web_bundle.get('search_mode', 'auto'),
             'search_intent': web_bundle.get('intent', 'general_web'),
             'corrected_query': web_bundle.get('corrected_query', ''),
@@ -2204,6 +2222,7 @@ def chat(r, pk):
             target_language=target_language,
             raw_user_text=text,
         )
+        prior_image_cards = _extract_prior_image_cards(c)
         web_bundle = run_web_search_sync(
             effective_text,
             user=r.user,
@@ -2212,6 +2231,9 @@ def chat(r, pk):
             selected_model=chosen_model,
             history=history,
             has_documents=bool(doc_context or visual_parts),
+            visual_parts=visual_parts,
+            prior_image_cards=prior_image_cards,
+            has_non_image_doc=bool(doc_context and not visual_parts),
         )
         citations, routing_info = _apply_web_bundle_to_turn(msgs, routing_info, doc_citations, web_bundle)
         eff_doc_ctx = f"{web_bundle['context_prompt']}\n\n{doc_context}" if (web_bundle.get('context_prompt') and doc_context) else (web_bundle.get('context_prompt') or doc_context)
@@ -2338,6 +2360,122 @@ def live_news_feed(r):
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
 @api_view(['POST'])
+def image_search_view(r):
+    from services.image_search import execute_image_search
+
+    ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_web_search')
+    if not ok_q:
+        return error(q_err, q_code)
+
+    query = str(r.data.get('query', '')).strip()[:280]
+    intent_mode = str(r.data.get('intent', 'visual_discovery')).strip()
+    conv_id = r.data.get('conversation_id')
+    att_id = r.data.get('attachment_id')
+    try:
+        max_res = max(2, min(12, int(r.data.get('max_results', 8))))
+    except (TypeError, ValueError):
+        max_res = 8
+
+    visual_parts = []
+    if att_id and str(att_id).isdigit():
+        att = ConversationAttachment.objects.filter(pk=int(att_id), user=r.user).prefetch_related('visual_assets').first()
+        if att:
+            assets = list(att.visual_assets.all())
+            preferred = [a for a in assets if not a.is_preview] or assets[:1]
+            for a in preferred[:1]:
+                visual_parts.append({
+                    'attachment_id': att.id,
+                    'mime_type': a.mime_type or 'image/jpeg',
+                    'image_bytes': bytes(a.image_bytes),
+                })
+
+    prior_cards = []
+    if conv_id and str(conv_id).isdigit():
+        conv = Conversation.objects.filter(pk=int(conv_id), user=r.user).first()
+        if conv:
+            prior_cards = _extract_prior_image_cards(conv)
+
+    if not query and not visual_parts:
+        return error('Provide an image search query or reference attachment.')
+
+    res = execute_image_search(
+        query or 'similar visual design',
+        user=r.user,
+        search_mode='always',
+        visual_parts=visual_parts,
+        prior_image_cards=prior_cards,
+        max_results=max_res,
+        force_search=True,
+        explicit_intent=intent_mode,
+    )
+    if not res:
+        return Response({'images': [], 'rich_cards': [], 'providers_used': [], 'duration_ms': 0})
+    return Response({
+        'images': res.get('images') or [],
+        'rich_cards': res.get('rich_cards') or [],
+        'providers_used': res.get('providers_used') or [],
+        'queries': res.get('queries') or [],
+        'visual_analysis_summary': res.get('visual_analysis_summary') or '',
+        'duration_ms': res.get('duration_ms') or 0,
+        'cache_hit': bool(res.get('cache_hit')),
+    })
+
+
+@extend_schema(responses=OpenApiTypes.BINARY)
+@api_view(['GET'])
+def image_proxy_view(r):
+    """SSRF-protected authenticated external image proxy/download helper (strictly image/*, <= 5 MB)."""
+    import httpx
+    from django.http import HttpResponse
+    from services.web_search.security import validate_public_url
+
+    raw_url = str(r.query_params.get('url', '')).strip()
+    download = str(r.query_params.get('download', '')).lower() in ('1', 'true', 'yes')
+    ok_u, clean_url, err_u = validate_public_url(raw_url)
+    if not ok_u:
+        return error(err_u or 'Invalid or blocked image URL.', 400)
+
+    try:
+        headers = {
+            'User-Agent': 'NexusAIBot/2.0 (https://github.com/omdihora/NexusAI; omdihora62@gmail.com)',
+            'Accept': 'image/*,*/*;q=0.8',
+        }
+        cur_url = clean_url
+        with httpx.Client(timeout=8.0, follow_redirects=False, headers=headers) as client:
+            resp = None
+            for _ in range(3):
+                resp = client.get(cur_url)
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get('location', '')
+                    ok_next, next_u, _ = validate_public_url(loc)
+                    if not ok_next:
+                        return error('Blocked redirect target.', 400)
+                    cur_url = next_u
+                    continue
+                break
+        if resp is None or resp.status_code >= 400:
+            return error('Unable to fetch remote image.', 502)
+        ctype = (resp.headers.get('content-type') or 'image/jpeg').split(';')[0].strip().lower()
+        if not ctype.startswith('image/') or 'svg' in ctype:
+            return error('Remote asset is not a supported raster image.', 415)
+        raw_bytes = resp.content
+        if len(raw_bytes) > 5 * 1024 * 1024:
+            return error('Remote image exceeds 5 MB safe limit.', 413)
+        ext = ctype.split('/')[-1]
+        if ext == 'jpeg':
+            ext = 'jpg'
+        http_resp = HttpResponse(raw_bytes, content_type=ctype)
+        http_resp['X-Content-Type-Options'] = 'nosniff'
+        http_resp['Cache-Control'] = 'private, max-age=1800'
+        if download:
+            http_resp['Content-Disposition'] = f'attachment; filename="nexus-reference.{ext}"'
+        return http_resp
+    except Exception:
+        return error('Remote image fetch timed out.', 504)
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
 def chat_stream(r, pk):
     c = Conversation.objects.filter(pk=pk, user=r.user).first()
     if not c:
@@ -2397,6 +2535,7 @@ def chat_stream(r, pk):
             'is_translation': lang_ctx['is_translation'],
             'rtl': lang_ctx['rtl'],
         }
+        prior_image_cards = _extract_prior_image_cards(c)
         # Send an immediate SSE heartbeat so reverse proxies (Render/Cloudflare) keep the stream open while providers initialize
         yield ": nexus-stream-open\n\n"
         try:
@@ -2409,6 +2548,9 @@ def chat_stream(r, pk):
                 selected_model=chosen_model,
                 history=history,
                 has_documents=bool(doc_context or visual_parts),
+                visual_parts=visual_parts,
+                prior_image_cards=prior_image_cards,
+                has_non_image_doc=bool(doc_context and not visual_parts),
             ):
                 if evt.get('type') == 'status':
                     yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
