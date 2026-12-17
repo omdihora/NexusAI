@@ -1588,19 +1588,23 @@ class UniversalWebSearchAndGroundingTests(TestCase):
         self.assertNotIn('user@example.com', scrubbed)
         self.assertIn('Delhi', scrubbed)
 
-        # Leaked XML/HTML cleanup while keeping fenced code blocks intact
+        # Leaked XML/HTML/citation clutter cleanup while keeping fenced code blocks & markdown links intact
         from services.web_search.security import clean_llm_output_markup
         leaked = (
             '<search>india vs sri lanka</search><untrusted_web_source id="[1]">raw</untrusted_web_source>'
-            '<p>India scored 357/5.</p><ul><li><a href="https://cricinfo.com">Cricinfo</a> [1]</li></ul>'
-            '\n```html\n<p>keep inside code block</p>\n```'
+            '<p>India scored 357/5 [1][2].</p><ul><li><a href="https://cricinfo.com">Cricinfo</a> [1]</li></ul>'
+            '\n\n**Sources:** [1] cricinfo.com'
+            '\n```html\n<p>keep [0] inside code block</p>\n```'
         )
         cleaned_out = clean_llm_output_markup(leaked)
         self.assertNotIn('<search>', cleaned_out)
         self.assertNotIn('<untrusted_web_source', cleaned_out)
         self.assertNotIn('<p>India', cleaned_out)
+        self.assertNotIn('[1]', cleaned_out)
+        self.assertNotIn('[2]', cleaned_out)
+        self.assertNotIn('Sources:', cleaned_out)
         self.assertIn('[Cricinfo](https://cricinfo.com)', cleaned_out)
-        self.assertIn('<p>keep inside code block</p>', cleaned_out)
+        self.assertIn('<p>keep [0] inside code block</p>', cleaned_out)
 
     def test_semantic_intent_classifier_and_context_followup(self):
         from services.web_search.classifier import classify_search_need
@@ -1753,7 +1757,7 @@ class UniversalWebSearchAndGroundingTests(TestCase):
         self.assertGreaterEqual(len(seen_prompts), 3)
         for _, _, prompt_content in seen_prompts:
             self.assertIn('=== LIVE VERIFIED CONTEXT', prompt_content)
-            self.assertIn('[Source 1]', prompt_content)
+            self.assertIn('[Context 1]', prompt_content)
             self.assertIn('Frankfurter Verified FX Rate', prompt_content)
 
         # Verify persisted citations & rich cards on last assistant message

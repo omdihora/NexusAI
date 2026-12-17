@@ -172,6 +172,10 @@ function sanitizeMarkdownText(raw) {
       s = s.replace(/<br\s*\/?>/gi, '\n');
       s = s.replace(/<p[^>]*>/gi, '\n\n');
       s = s.replace(/<\/p>/gi, '');
+      // Strip Sources footer and inline numeric citation clutter like [1], [2], 【1】 outside code blocks
+      s = s.replace(/(?:^|\n{1,2})(?:\*\*|__)?(?:Sources?|References?|Source\s+Citations?)(?:\*\*|__)?:[ \t]*(?:\n[\s\S]*|[^\n]*)$/i, '');
+      s = s.replace(/(^|[^\w])(?:[ \t]*(?:\[\s*\d{1,2}(?:\s*[,;-]\s*\d{1,2})*\s*\]|【\s*\d{1,2}(?:\s*[,;-]\s*\d{1,2})*\s*】))+(?!\()/g, '$1');
+      s = s.replace(/ +([.,;:!?])/g, '$1');
       return s.replace(/\n{3,}/g, '\n\n').trimStart();
     })
     .join('');

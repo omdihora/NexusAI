@@ -132,10 +132,15 @@ _LEAKED_TAG_RE = re.compile(r'</?(?:search|untrusted_web_source|untrusted_web_in
 _HTML_LINK_RE = re.compile(r'<a\s+[^>]*href=["\']([^"\']+)["\'][^>]*>([\s\S]*?)</a>', re.I)
 
 
+_INLINE_CIT_RE = re.compile(r'(?<!\w)(?:[ \t]*(?:\[\s*\d{1,2}(?:\s*[,;-]\s*\d{1,2})*\s*\]|【\s*\d{1,2}(?:\s*[,;-]\s*\d{1,2})*\s*】))+(?!\()')
+_SOURCES_FOOTER_RE = re.compile(r'(?:^|\n{1,2})(?:\*\*|__)?(?:Sources?|References?|Source\s+Citations?)(?:\*\*|__)?:[ \t]*(?:\n[\s\S]*|[^\n]*)$', re.I)
+
+
 def clean_llm_output_markup(text: str) -> str:
     """
-    Removes accidental leaked search/grounding XML wrappers and converts accidental prose HTML
-    tags (<p>, <ul>, <li>, <a>, <strong>) into clean Markdown while preserving fenced code blocks.
+    Removes accidental leaked search/grounding XML wrappers, converts accidental prose HTML
+    tags (<p>, <ul>, <li>, <a>, <strong>) into clean Markdown, and strips inline numeric
+    citation clutter ([1], [2], Sources: ...) while preserving fenced code blocks and URLs.
     """
     raw = str(text or '')
     if not raw:
@@ -157,6 +162,9 @@ def clean_llm_output_markup(text: str) -> str:
         s = re.sub(r'<br\s*/?>', '\n', s, flags=re.I)
         s = re.sub(r'<p[^>]*>', '\n\n', s, flags=re.I)
         s = re.sub(r'</p>', '', s, flags=re.I)
+        s = _SOURCES_FOOTER_RE.sub('', s)
+        s = _INLINE_CIT_RE.sub('', s)
+        s = re.sub(r' +([.,;:!?])', r'\1', s)
         s = re.sub(r'\n{3,}', '\n\n', s)
         cleaned_parts.append(s)
     return ''.join(cleaned_parts).strip()

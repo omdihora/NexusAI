@@ -740,25 +740,6 @@ export default function ChatWorkspace({
                           {m.routing_info.target_language_name}
                         </span>
                       )}
-                      {m.role === 'assistant' && m.routing_info?.web_search_used && (
-                        <span
-                          className={`px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${
-                            (m.citations || []).some((c) => c.type === 'web' || c.url)
-                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                              : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                          }`}
-                          title={
-                            (m.routing_info.search_queries || []).length
-                              ? `Queries: ${m.routing_info.search_queries.join(' | ')}`
-                              : 'Live internet search'
-                          }
-                        >
-                          <span className={`w-1.5 h-1.5 rounded-full ${(m.citations || []).some((c) => c.type === 'web' || c.url) ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                          {(m.citations || []).filter((c) => c.type === 'web' || c.url).length > 0
-                            ? `${m.routing_info.search_cache_hit ? 'Cached Web' : 'Live Web'} · ${(m.routing_info.search_providers || ['web']).join('+')}`
-                            : 'Web Search: 0 results'}
-                        </span>
-                      )}
                       {m.routing_info?.reason && (
                         <span className="px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 truncate max-w-[260px]" title={m.routing_info.reason}>
                           {t('chat.routed', 'Routed: {{category}}', { category: m.routing_info.category })}
@@ -1003,16 +984,7 @@ export default function ChatWorkspace({
                   {searchStatus?.queries?.length > 0 && !streamingText && (
                     <div className="mb-2 text-[11px] text-cyan-300/90 flex items-center gap-1.5 flex-wrap">
                       <Globe className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{searchStatus.queries.join(' · ')}</span>
-                    </div>
-                  )}
-                  {(streamingMeta?.citations?.length > 0 || searchStatus?.citations?.length > 0) && (
-                    <div className="mb-2 flex flex-wrap gap-1">
-                      {(streamingMeta?.citations || searchStatus?.citations || []).slice(0, 4).map((c, idx) => (
-                        <span key={idx} className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
-                          [{c.index || idx + 1}] {c.domain || c.filename}
-                        </span>
-                      ))}
+                      <span className="truncate">{searchStatus.queries[0]}</span>
                     </div>
                   )}
                   {streamingText ? (
