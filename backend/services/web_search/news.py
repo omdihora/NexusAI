@@ -183,6 +183,39 @@ def _clean_rss_title_and_publisher(raw_title: str, source_obj: Any) -> tuple[str
     return title[:220], publisher[:90]
 
 
+_DIRECT_PUBLISHER_FEEDS = {
+    'All News': [
+        ('https://feeds.bbci.co.uk/news/world/rss.xml', 'bbc_world'),
+        ('https://www.thehindu.com/news/national/feeder/default.rss', 'thehindu_india'),
+    ],
+    'India': [
+        ('https://www.thehindu.com/news/national/feeder/default.rss', 'thehindu_india'),
+        ('https://timesofindia.indiatimes.com/rssfeeds/-2128936835.cms', 'toi_india'),
+    ],
+    'World': [
+        ('https://feeds.bbci.co.uk/news/world/rss.xml', 'bbc_world'),
+    ],
+    'Technology': [
+        ('https://feeds.bbci.co.uk/news/technology/rss.xml', 'bbc_tech'),
+        ('https://www.thehindu.com/sci-tech/technology/feeder/default.rss', 'thehindu_tech'),
+    ],
+    'Business': [
+        ('https://feeds.bbci.co.uk/news/business/rss.xml', 'bbc_business'),
+        ('https://www.thehindu.com/business/feeder/default.rss', 'thehindu_business'),
+    ],
+    'Sports': [
+        ('https://feeds.bbci.co.uk/sport/rss.xml', 'bbc_sport'),
+        ('https://www.thehindu.com/sport/feeder/default.rss', 'thehindu_sport'),
+    ],
+    'Science': [
+        ('https://feeds.bbci.co.uk/news/science_and_environment/rss.xml', 'bbc_science'),
+    ],
+    'Entertainment': [
+        ('https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml', 'bbc_ent'),
+    ],
+}
+
+
 def _build_rss_feed_urls(queries: list[str], category: str, freshness: str) -> list[tuple[str, str]]:
     when_tok = {'1h': 'when:1h', '24h': 'when:1d', '7d': 'when:7d', '30d': 'when:30d'}.get(freshness, 'when:1d')
     urls: list[tuple[str, str]] = []
@@ -195,11 +228,11 @@ def _build_rss_feed_urls(queries: list[str], category: str, freshness: str) -> l
         hl, gl, ceid = 'en-IN', 'IN', 'IN:en'
 
     if is_generic or category != 'All News':
+        for direct_u, direct_tag in _DIRECT_PUBLISHER_FEEDS.get(category, [])[:2]:
+            urls.append((direct_u, direct_tag))
         topic_url = _GNEWS_TOPIC_URLS.get(category)
         if topic_url:
             urls.append((topic_url, f'rss_topic_{category.lower()}'))
-        if category == 'All News':
-            urls.append((_GNEWS_TOPIC_URLS['World'], 'rss_topic_world'))
 
     seen_q = set()
     for q in (queries or [])[:2]:
@@ -210,7 +243,7 @@ def _build_rss_feed_urls(queries: list[str], category: str, freshness: str) -> l
         seen_q.add(target_q.lower())
         encoded = quote_plus(f'{target_q} {when_tok}')
         urls.append((f'https://news.google.com/rss/search?q={encoded}&hl={hl}&gl={gl}&ceid={ceid}', 'rss_search'))
-    return urls[:4]
+    return urls[:5]
 
 
 async def _fetch_feeds_async(feed_specs: list[tuple[str, str]], timeout_s: float) -> list[tuple[str, str, str]]:

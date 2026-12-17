@@ -162,7 +162,7 @@ def _server_date_strings(user_timezone: str = 'UTC') -> tuple[str, str, str]:
 def _select_free_rewriter_provider() -> tuple[str, str] | None:
     """Picks the fastest available already-configured free-tier AI key for lightweight query rewriting."""
     if os.getenv('GROQ_API_KEY', '').strip() and os.getenv('CONFIRM_GROQ_FREE', 'false').lower() == 'true':
-        return 'groq', 'openai/gpt-oss-20b'
+        return 'groq', 'qwen/qwen3.8-27b'
     if os.getenv('GEMINI_API_KEY', '').strip() and os.getenv('CONFIRM_GEMINI_FREE', 'false').lower() == 'true':
         return 'gemini', 'gemini-flash-lite-latest'
     if os.getenv('OPENROUTER_API_KEY', '').strip():

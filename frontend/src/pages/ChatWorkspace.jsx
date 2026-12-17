@@ -740,11 +740,6 @@ export default function ChatWorkspace({
                           {m.routing_info.target_language_name}
                         </span>
                       )}
-                      {m.routing_info?.reason && (
-                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 truncate max-w-[260px]" title={m.routing_info.reason}>
-                          {t('chat.routed', 'Routed: {{category}}', { category: m.routing_info.category })}
-                        </span>
-                      )}
                     </div>
                   </div>
 
@@ -982,21 +977,9 @@ export default function ChatWorkspace({
                     )}
                   </div>
                   {searchStatus?.phase && !streamingText && (
-                    <div className="mb-2.5 text-[11px] text-cyan-300/90 flex items-center gap-2 flex-wrap">
+                    <div className="mb-2 text-[11px] text-cyan-300/90 flex items-center gap-1.5">
                       <Globe className="w-3.5 h-3.5 shrink-0" />
-                      {searchStatus.news_category && (
-                        <span className="px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/30 text-[10px]">
-                          {searchStatus.news_category}
-                        </span>
-                      )}
-                      {searchStatus.freshness && (
-                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/25 text-[10px]">
-                          Window: {searchStatus.freshness}
-                        </span>
-                      )}
-                      {searchStatus?.queries?.[0] && (
-                        <span className="truncate">{searchStatus.queries[0]}</span>
-                      )}
+                      <span>{searchStatus.phase}…</span>
                     </div>
                   )}
                   {streamingText ? (

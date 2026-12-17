@@ -1975,7 +1975,7 @@ class UniversalWebSearchAndGroundingTests(TestCase):
         self.assertEqual(rej_cnt, 1)  # 12-day-old article filtered out
         self.assertEqual(len(deduped), 1)  # Duplicate syndicated headline collapsed cleanly
 
-        # 3. Full news orchestrator produces structured Generative UI 'news' card & logs telemetry
+        # 3. Full news orchestrator produces internal research context + clean citations (without news card grid clutter)
         with patch('services.web_search.classifier.rewrite_and_route_with_ai', return_value=None), \
              patch('services.web_search.orchestrator.fetch_google_news_rss', return_value=parsed), \
              patch('services.web_search.orchestrator.search_ddgs', return_value=[]), \
@@ -1985,10 +1985,10 @@ class UniversalWebSearchAndGroundingTests(TestCase):
 
         self.assertEqual(nbundle['intent'], 'news_politics')
         self.assertEqual(nbundle['news_category'], 'India')
-        news_cards = [rc for rc in nbundle['rich_cards'] if rc['type'] == 'news']
-        self.assertEqual(len(news_cards), 1)
-        self.assertEqual(news_cards[0]['articles'][0]['publisher'], 'Reuters')
-        self.assertGreaterEqual(news_cards[0]['rejected_outdated_count'], 1)
+        self.assertIn('Internal Verified Research Material', nbundle['context_prompt'])
+        self.assertEqual(nbundle['citations'][0]['publisher'], 'Reuters')
+        self.assertGreaterEqual(nbundle['diagnostics']['rejected_count'], 1)
+        self.assertFalse(any(rc['type'] == 'news' for rc in nbundle['rich_cards']))
 
         # 4. /api/v1/news/live/ refresh & category endpoint + Admin portal rejected/category telemetry
         u = User.objects.create_user(username='news_u@example.com', email='news_u@example.com', password='StrongPassword123!', is_active=True)

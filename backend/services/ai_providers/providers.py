@@ -431,75 +431,90 @@ def _format_provider_error(status_code: int, resp_text: str) -> str:
 def reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 2048, user=None, endpoint: str = 'chat', lang_meta: dict | None = None) -> dict:
     chosen_model = _verify_zero_cost(provider, model_id)
     url, headers, payload = _build_request(provider, chosen_model, messages, temperature, max_tokens, stream=False)
-    t0 = time.monotonic()
-    try:
-        r = requests.post(url, headers=headers, json=payload, timeout=(10, 45))
-    except requests.RequestException as exc:
+    attempts = 2 if (provider == 'openrouter' and chosen_model == 'openrouter/free') else 1
+    for attempt in range(attempts):
+        t0 = time.monotonic()
+        try:
+            r = requests.post(url, headers=headers, json=payload, timeout=(10, 45))
+        except requests.RequestException as exc:
+            dur = int((time.monotonic() - t0) * 1000)
+            if attempt + 1 < attempts:
+                continue
+            _log_usage(user, provider, chosen_model, endpoint, 503, dur, False, error_message=str(exc), lang_meta=lang_meta)
+            raise ValueError('Network error reaching AI provider. No paid fallback was used.')
         dur = int((time.monotonic() - t0) * 1000)
-        _log_usage(user, provider, chosen_model, endpoint, 503, dur, False, error_message=str(exc), lang_meta=lang_meta)
-        raise ValueError('Network error reaching AI provider. No paid fallback was used.')
-    dur = int((time.monotonic() - t0) * 1000)
-    r.encoding = 'utf-8'
-    if r.status_code != 200:
-        msg = _format_provider_error(r.status_code, r.text)
-        _log_usage(user, provider, chosen_model, endpoint, r.status_code, dur, False, error_message=msg, lang_meta=lang_meta)
-        raise ValueError(msg)
-    data = json.loads(r.content.decode('utf-8', errors='replace'))
-    choices = data.get('choices') or [{}]
-    content = _extract_message_text(choices[0].get('message') or {})
-    if not str(content or '').strip():
-        _log_usage(user, provider, data.get('model') or chosen_model, endpoint, 502, dur, False, error_message='Empty model response', lang_meta=lang_meta)
-        raise ValueError('Model returned an empty response. Try again or select another free model.')
-    usage = data.get('usage') or {}
-    actual_model = data.get('model') or chosen_model
-    _log_usage(user, provider, actual_model, endpoint, 200, dur, True, usage=usage, lang_meta=lang_meta)
-    return {
-        'content': content,
-        'provider': provider,
-        'model': actual_model,
-        'duration_ms': dur,
-        'token_count': int(usage.get('total_tokens') or (usage.get('prompt_tokens', 0) + usage.get('completion_tokens', 0))),
-    }
+        r.encoding = 'utf-8'
+        if r.status_code != 200:
+            if attempt + 1 < attempts and r.status_code in (429, 502, 503):
+                continue
+            msg = _format_provider_error(r.status_code, r.text)
+            _log_usage(user, provider, chosen_model, endpoint, r.status_code, dur, False, error_message=msg, lang_meta=lang_meta)
+            raise ValueError(msg)
+        data = json.loads(r.content.decode('utf-8', errors='replace'))
+        choices = data.get('choices') or [{}]
+        content = _extract_message_text(choices[0].get('message') or {})
+        if not str(content or '').strip():
+            if attempt + 1 < attempts:
+                continue
+            _log_usage(user, provider, data.get('model') or chosen_model, endpoint, 502, dur, False, error_message='Empty model response', lang_meta=lang_meta)
+            raise ValueError('Model returned an empty response. Try again or select another free model.')
+        usage = data.get('usage') or {}
+        actual_model = data.get('model') or chosen_model
+        _log_usage(user, provider, actual_model, endpoint, 200, dur, True, usage=usage, lang_meta=lang_meta)
+        return {
+            'content': content,
+            'provider': provider,
+            'model': actual_model,
+            'duration_ms': dur,
+            'token_count': int(usage.get('total_tokens') or (usage.get('prompt_tokens', 0) + usage.get('completion_tokens', 0))),
+        }
 
 
 def stream_reply(provider: str, messages: list[dict], model_id: str | None = None, temperature: float = 0.7, max_tokens: int = 2048, user=None, lang_meta: dict | None = None):
     chosen_model = _verify_zero_cost(provider, model_id)
     url, headers, payload = _build_request(provider, chosen_model, messages, temperature, max_tokens, stream=True)
+    attempts = 2 if (provider == 'openrouter' and chosen_model == 'openrouter/free') else 1
     t0 = time.monotonic()
     emitted_content = False
-    reasoning_chunks = []
-    try:
-        with requests.post(url, headers=headers, json=payload, stream=True, timeout=(10, 60)) as r:
-            r.encoding = 'utf-8'
-            if r.status_code != 200:
-                dur = int((time.monotonic() - t0) * 1000)
-                msg = _format_provider_error(r.status_code, r.text)
-                _log_usage(user, provider, chosen_model, 'chat_stream', r.status_code, dur, False, error_message=msg, lang_meta=lang_meta)
-                raise ValueError(msg)
-            # Always decode raw SSE bytes strictly as UTF-8 so Indic/RTL/Unicode never becomes Latin-1 mojibake
-            for raw_line in r.iter_lines(decode_unicode=False):
-                if not raw_line:
-                    continue
-                line = raw_line.decode('utf-8', errors='replace') if isinstance(raw_line, (bytes, bytearray)) else str(raw_line)
-                if line.startswith('data:'):
-                    data_str = line[5:].strip()
-                    if data_str == '[DONE]':
-                        break
-                    try:
-                        parsed = json.loads(data_str)
-                    except json.JSONDecodeError:
+    for attempt in range(attempts):
+        try:
+            with requests.post(url, headers=headers, json=payload, stream=True, timeout=(10, 60)) as r:
+                r.encoding = 'utf-8'
+                if r.status_code != 200:
+                    if attempt + 1 < attempts and r.status_code in (429, 502, 503):
                         continue
-                    delta_obj = (parsed.get('choices') or [{}])[0].get('delta') or {}
-                    content_delta = delta_obj.get('content')
-                    if content_delta:
-                        emitted_content = True
-                        yield content_delta
-    except ValueError:
-        raise
-    except requests.RequestException as exc:
-        dur = int((time.monotonic() - t0) * 1000)
-        _log_usage(user, provider, chosen_model, 'chat_stream', 503, dur, False, error_message=str(exc), lang_meta=lang_meta)
-        raise ValueError('Streaming connection interrupted.')
+                    dur = int((time.monotonic() - t0) * 1000)
+                    msg = _format_provider_error(r.status_code, r.text)
+                    _log_usage(user, provider, chosen_model, 'chat_stream', r.status_code, dur, False, error_message=msg, lang_meta=lang_meta)
+                    raise ValueError(msg)
+                # Always decode raw SSE bytes strictly as UTF-8 so Indic/RTL/Unicode never becomes Latin-1 mojibake
+                for raw_line in r.iter_lines(decode_unicode=False):
+                    if not raw_line:
+                        continue
+                    line = raw_line.decode('utf-8', errors='replace') if isinstance(raw_line, (bytes, bytearray)) else str(raw_line)
+                    if line.startswith('data:'):
+                        data_str = line[5:].strip()
+                        if data_str == '[DONE]':
+                            break
+                        try:
+                            parsed = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        delta_obj = (parsed.get('choices') or [{}])[0].get('delta') or {}
+                        content_delta = delta_obj.get('content')
+                        if content_delta:
+                            emitted_content = True
+                            yield content_delta
+            if emitted_content or attempt + 1 >= attempts:
+                break
+        except ValueError:
+            raise
+        except requests.RequestException as exc:
+            if not emitted_content and attempt + 1 < attempts:
+                continue
+            dur = int((time.monotonic() - t0) * 1000)
+            _log_usage(user, provider, chosen_model, 'chat_stream', 503, dur, False, error_message=str(exc), lang_meta=lang_meta)
+            raise ValueError('Streaming connection interrupted.')
     dur = int((time.monotonic() - t0) * 1000)
     _log_usage(user, provider, chosen_model, 'chat_stream', 200, dur, True, lang_meta=lang_meta)
 
