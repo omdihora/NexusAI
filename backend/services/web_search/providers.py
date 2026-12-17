@@ -29,6 +29,7 @@ HIGH_CREDIBILITY_DOMAINS = (
 MEDIUM_CREDIBILITY_DOMAINS = (
     'wikipedia.org', 'forbes.com', 'bloomberg.com', 'cnbc.com', 'thehindu.com', 'indianexpress.com',
     'ndtv.com', 'hindustantimes.com', 'timesofindia.indiatimes.com', 'outlookindia.com', 'indiatoday.in',
+    'indiatvnews.com', 'livemint.com', 'economictimes.indiatimes.com', 'news18.com', 'timesnownews.com',
     'techcrunch.com', 'theverge.com', 'arstechnica.com', 'stackoverflow.com', 'gsmarena.com',
 )
 DICTIONARY_DOMAINS = (
@@ -292,7 +293,7 @@ def search_ddgs(queries: list[str], max_results: int = 8, include_news: bool = T
     futures = []
     for idx, q in enumerate(queries[:3]):
         futures.append((_SHARED_EXECUTOR.submit(_run_one, q, False), 'text', q))
-        if include_news and idx == 0:
+        if include_news and idx < 2:
             futures.append((_SHARED_EXECUTOR.submit(_run_one, q, True), 'news', q))
 
     for fut, kind, q in futures:
@@ -564,16 +565,18 @@ def _freshness_adjustment(published_at: str, blob: str, now_utc: datetime.dateti
             try:
                 pub_dt = datetime.datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), tzinfo=datetime.timezone.utc)
                 age_days = (now_utc - pub_dt).days
-                if age_days <= 1:
-                    adj += 0.25
+                if age_days <= 0:
+                    adj += 0.40
+                elif age_days == 1:
+                    adj += 0.18
                 elif age_days <= 3:
-                    adj += 0.12
+                    adj += -0.10 if intent in ('news_politics', 'sports') else 0.08
                 elif age_days > 365:
-                    adj -= 0.50
+                    adj -= 0.55
                 elif age_days > 14 and intent in ('sports', 'news_politics', 'weather', 'finance_crypto'):
-                    adj -= 0.28
-                elif age_days > 5 and intent == 'sports':
-                    adj -= 0.22
+                    adj -= 0.35
+                elif age_days > 3 and intent in ('sports', 'news_politics'):
+                    adj -= 0.25
             except ValueError:
                 pass
     return adj

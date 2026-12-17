@@ -345,7 +345,7 @@ def stream_web_search_pipeline(
     }
 
     raw_cache_seed = json.dumps({'intent': intent, 'q': queries, 'u': urls, 'g': bool(cfg['enable_google_grounding'] and not skip_google_grounding)}, sort_keys=True)
-    cache_key = 'nexus:websearch:res:v4:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
+    cache_key = 'nexus:websearch:res:v5:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
     effective_ttl = min(20, cfg['cache_ttl_seconds']) if intent in ('sports', 'weather', 'finance_crypto', 'date_time') else cfg['cache_ttl_seconds']
 
     def _within_provider_daily_quota(provider_tag: str, limit: int) -> bool:

@@ -130,8 +130,9 @@ def _build_optimized_queries(
             queries.append(f'{clean} live score {year}')
         elif intent == 'finance_crypto' and 'price' not in clean.lower() and 'rate' not in clean.lower():
             queries.append(f'{clean} live price market')
-        elif intent == 'news_politics' and 'news' not in clean.lower():
-            queries.append(f'{clean} latest news {year}')
+        elif intent == 'news_politics':
+            cleaned_topic = re.sub(r'\b(latest|breaking|top|today|headlines|news)\b', '', clean, flags=re.I).strip() or clean
+            queries.append(f'{cleaned_topic} top breaking news headlines {day_month_year}'.strip())
 
     # Deduplicate preserving order, max 3 queries
     unique = []

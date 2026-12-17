@@ -12,7 +12,7 @@ _MONTHS = {
 _REL_AGE_RE = re.compile(r'\b(\d+)\s+(minute|min|mins|hour|hours|hr|hrs|day|days|week|weeks|month|months|year|years)\s+ago\b', re.I)
 _MDY_RE = re.compile(r'\b(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\s+(\d{1,2}),?\s+(\d{4})\b', re.I)
 _DMY_RE = re.compile(r'\b(\d{1,2})\s+(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december),?\s+(\d{4})\b', re.I)
-_ISO_RE = re.compile(r'\b(20\d{2})-(\d{2})-(\d{2})\b')
+_ISO_RE = re.compile(r'(?<!\d)(20\d{2})-(\d{2})-(\d{2})(?!\d)')
 
 _LIVE_SCORE_EVIDENCE_RE = re.compile(
     r'(?:\b\d{1,3}/\d{1,2}\b|\b\d{1,2}\.\d\s*(?:ov|overs?)\b|\bwon\s+by\s+\d+|\btrail(?:s|ing)?\s+by\b|\blead(?:s|ing)?\s+by\b|\blive\s+score(?:card)?\b|\bfull\s+scorecard\b)',
@@ -123,9 +123,12 @@ def validate_and_filter_sources(
         age_days, date_label = extract_source_age_days(src, now_utc)
 
         if enable_freshness and age_days is not None:
-            # For live sports / breaking news, reject clearly stale pages (> 30 days or > 2 days if sports live match exists elsewhere)
+            # For live sports / breaking news, reject clearly stale pages
             if age_days > 90 and intent in ('sports', 'news_politics', 'weather', 'finance_crypto'):
                 rejected.append({'domain': src.get('domain', ''), 'title': title[:100], 'reason': f'outdated ({date_label})'})
+                continue
+            if intent == 'news_politics' and age_days > 3.0:
+                rejected.append({'domain': src.get('domain', ''), 'title': title[:100], 'reason': f'old_news ({date_label})'})
                 continue
             if intent == 'sports' and age_days > 2.2 and _OUTDATED_PREVIEW_RE.search(f'{title} {snip}'):
                 rejected.append({'domain': src.get('domain', ''), 'title': title[:100], 'reason': f'old_preview ({date_label})'})

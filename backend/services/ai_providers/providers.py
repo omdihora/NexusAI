@@ -48,7 +48,7 @@ PROVIDERS = {
         'url': 'https://integrate.api.nvidia.com/v1/chat/completions',
         'models_url': 'https://integrate.api.nvidia.com/v1/models',
         'key_env': 'NVIDIA_API_KEY',
-        'default_model': 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        'default_model': 'qwen/qwen4-35b-a3b',
         'description': 'NVIDIA NIM developer endpoint (requires CONFIRM_NVIDIA_FREE=true).',
         'requires_confirm': True,
         'confirm_env': 'CONFIRM_NVIDIA_FREE',
@@ -135,20 +135,11 @@ STATIC_FREE_MODELS = {
     ],
     'nvidia': [
         {
-            'id': 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            'id': 'qwen/qwen4-35b-a3b',
             'provider': 'nvidia',
-            'name': 'NVIDIA · nemotron-3.5-lightning-30b',
-            'description': 'Fast Nemotron 3.5 Lightning model on NVIDIA NIM.',
-            'capabilities': ['general', 'coding', 'reasoning'],
-            'context_window': 128000,
-            'free_tier': True,
-        },
-        {
-            'id': 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
-            'provider': 'nvidia',
-            'name': 'NVIDIA · nemotron-3-nano-omni-30b',
-            'description': 'Nemotron 3 Nano Omni reasoning model on NVIDIA NIM.',
-            'capabilities': ['general', 'reasoning', 'research'],
+            'name': 'NVIDIA · Qwen4 35B A3B',
+            'description': 'Fast Qwen4 35B MoE chat, multilingual, and live web synthesis model on NVIDIA NIM.',
+            'capabilities': ['general', 'coding', 'reasoning', 'research', 'multilingual'],
             'context_window': 128000,
             'free_tier': True,
         },
@@ -167,9 +158,10 @@ STATIC_FREE_MODELS = {
 }
 
 _VERIFIED_PROVIDER_IDS = {
+    'openrouter': {'openrouter/free'},
     'groq': {'openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-120b'},
     'gemini': {'gemini-2.5-flash', 'gemini-flash-lite-latest'},
-    'nvidia': {'nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'},
+    'nvidia': {'qwen/qwen4-35b-a3b'},
 }
 
 
@@ -206,27 +198,18 @@ def _fetch_openrouter_free_models() -> list[dict]:
                 timeout=4,
             )
             if resp.status_code == 200:
+                live_free_ids = set()
                 for item in resp.json().get('data', []):
                     pricing = item.get('pricing') or {}
                     mid = item.get('id', '')
-                    if (
-                        str(pricing.get('prompt')) == '0'
-                        and str(pricing.get('completion')) == '0'
-                        and mid
-                        and mid != 'openrouter/free'
-                        and not mid.startswith('~')
-                    ):
-                        models.append({
-                            'id': mid,
-                            'provider': 'openrouter',
-                            'name': f"OpenRouter · {item.get('name', mid)}",
-                            'description': (item.get('description') or 'Verified zero-cost OpenRouter model')[:160],
-                            'capabilities': ['general', 'coding', 'reasoning'],
-                            'context_window': item.get('context_length') or None,
-                            'free_tier': True,
-                        })
-                    if len(models) >= 5:
-                        break
+                    if str(pricing.get('prompt')) == '0' and str(pricing.get('completion')) == '0' and mid:
+                        live_free_ids.add(mid)
+                filtered = [
+                    m for m in STATIC_FREE_MODELS['openrouter']
+                    if m['id'] == 'openrouter/free' or m['id'] in live_free_ids
+                ]
+                if filtered:
+                    models = filtered
         except Exception:
             pass
     _CACHE['openrouter'] = (models, now)
@@ -373,17 +356,19 @@ def _build_request(provider: str, model_id: str, messages: list[dict], temperatu
     payload = {
         'model': model_id,
         'messages': messages,
-        'max_tokens': max_tokens,
+        'max_tokens': max(max_tokens, 2048) if provider == 'openrouter' else max_tokens,
         'temperature': temperature,
         'stream': stream,
     }
+    if provider == 'openrouter':
+        payload['reasoning'] = {'effort': 'low', 'exclude': True}
     return url, headers, payload
 
 
 def _extract_message_text(msg: dict) -> str:
     if not isinstance(msg, dict):
         return ''
-    return msg.get('content') or msg.get('reasoning') or msg.get('reasoning_content') or ''
+    return msg.get('content') or ''
 
 
 def _extract_lang_fields(lang_meta: dict | None) -> tuple[str, str, bool]:
@@ -506,12 +491,6 @@ def stream_reply(provider: str, messages: list[dict], model_id: str | None = Non
                     if content_delta:
                         emitted_content = True
                         yield content_delta
-                    elif not emitted_content:
-                        r_delta = delta_obj.get('reasoning') or delta_obj.get('reasoning_content')
-                        if r_delta:
-                            reasoning_chunks.append(r_delta)
-        if not emitted_content and reasoning_chunks:
-            yield ''.join(reasoning_chunks)
     except ValueError:
         raise
     except requests.RequestException as exc:
