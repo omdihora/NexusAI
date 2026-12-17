@@ -54,6 +54,11 @@ def _register_with_email_otp(testcase, client, email, password, name='User', ori
 
 
 class NexusPlatformTests(TestCase):
+    def tearDown(self):
+        from django.core.cache import cache
+        cache.clear()
+        super().tearDown()
+
     def test_inactive_login_blocked(self):
         User.objects.create_user(username='a@example.com', password='long-test-password', is_active=False)
         res = APIClient(HTTP_HOST='localhost').post(
@@ -499,16 +504,19 @@ class NexusPlatformTests(TestCase):
         )
         csrf = ver.json()['csrf']
 
-        # Build 3 distinct JPEG frames to satisfy live temporal diversity
-        frames = []
-        for delta in (0, 6, 12):
-            img = np.full((240, 240, 3), 120 + delta, dtype=np.uint8)
-            cv2.rectangle(img, (60, 60), (180, 180), (200, 180, 160), -1)
-            cv2.circle(img, (95, 105), 10, (40, 40, 40), -1)
-            cv2.circle(img, (145, 105), 10, (40, 40, 40), -1)
-            cv2.ellipse(img, (120, 145), (20, 10), 0, 0, 180, (60, 40, 40), 2)
-            _, buf = cv2.imencode('.jpg', img)
-            frames.append('data:image/jpeg;base64,' + base64.b64encode(buf.tobytes()).decode('ascii'))
+        def _make_frames(base_offset: int):
+            out_frames = []
+            for delta in (0, 7, 15):
+                img = np.full((240, 240, 3), 100 + base_offset + delta, dtype=np.uint8)
+                cv2.rectangle(img, (60, 60), (180, 180), (200, 180, 160), -1)
+                cv2.circle(img, (95, 105), 10, (40, 40, 40), -1)
+                cv2.circle(img, (145, 105), 10, (40, 40, 40), -1)
+                cv2.ellipse(img, (120, 145), (20, 10), 0, 0, 180, (60, 40, 40), 2)
+                _, buf = cv2.imencode('.jpg', img)
+                out_frames.append('data:image/jpeg;base64,' + base64.b64encode(buf.tobytes()).decode('ascii'))
+            return out_frames
+
+        frames = _make_frames(0)
 
         user_emb = np.zeros(512, dtype=np.float32)
         user_emb[0] = 0.8
@@ -516,12 +524,16 @@ class NexusPlatformTests(TestCase):
         other_emb = np.zeros(512, dtype=np.float32)
         other_emb[10] = 1.0
 
-        # 1. Reject without explicit consent
+        # 1. Reject without explicit consent and reject missing challenge nonce (no bypass)
         no_consent = c.post('/api/auth/face/enroll/', {'frames': frames, 'consent': False}, format='json', HTTP_X_CSRFTOKEN=csrf)
         self.assertEqual(no_consent.status_code, 400)
 
+        no_chal_enr = c.post('/api/auth/face/enroll/', {'frames': frames, 'consent': True}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(no_chal_enr.status_code, 400)
+
         # 2. Reject static replayed frames (identical frame burst)
-        static_res = c.post('/api/auth/face/enroll/', {'frames': [frames[0], frames[0]], 'consent': True}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        chal_st = c.post('/api/auth/face/challenge/', {'op': 'enroll'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+        static_res = c.post('/api/auth/face/enroll/', {'frames': [frames[0], frames[0]], 'challenge': chal_st, 'consent': True}, format='json', HTTP_X_CSRFTOKEN=csrf)
         self.assertEqual(static_res.status_code, 400)
         self.assertIn('Static or replayed', static_res.json()['error'])
 
@@ -531,16 +543,19 @@ class NexusPlatformTests(TestCase):
             'engine': 'insightface',
             'model_name': 'buffalo_sc',
             'box': {'x': 60, 'y': 60, 'w': 120, 'h': 120, 'img_w': 240, 'img_h': 240},
+            'kps': [[95.0, 105.0], [145.0, 105.0], [120.0, 125.0], [105.0, 145.0], [135.0, 145.0]],
             'embedding': user_emb,
             'det_score': 0.96,
             'quality': {'blur_score': 120.0},
             'antispoof_real': True,
             'antispoof_score': 0.89,
+            'antispoof_detail': {'p_print': 0.05, 'p_real': 0.89, 'p_screen': 0.06, 'label': 1},
+            'forensics': {'screen_risk': 0.0, 'print_risk': 0.0, 'flags': []},
         }
         with patch('services.face_engine.face.analyze_face_frame', return_value=mock_analysis):
             ok_enroll = c.post(
                 '/api/auth/face/enroll/',
-                {'frames': frames, 'challenge': enr_chal, 'consent': True, 'allow_login': True},
+                {'frames': frames, 'frame_timestamps': [1000, 1220, 1460], 'challenge': enr_chal, 'consent': True, 'allow_login': True},
                 format='json',
                 HTTP_X_CSRFTOKEN=csrf,
             )
@@ -564,12 +579,18 @@ class NexusPlatformTests(TestCase):
         self.assertFalse(hit1)
         out = c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
         csrf = out.json()['csrf']
+
+        # Missing challenge or single photograph blocked
+        self.assertEqual(c.post('/api/auth/face/login/', {'image': frames[0]}, format='json', HTTP_X_CSRFTOKEN=csrf).status_code, 400)
+
         chal = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+        login_frames = _make_frames(15)
         with patch('services.face_engine.face.analyze_face_frame', return_value=mock_analysis):
             face_ok = c.post(
                 '/api/auth/face/login/',
                 {
-                    'frames': frames,
+                    'frames': login_frames,
+                    'frame_timestamps': [2000, 2220, 2450],
                     'challenge': chal,
                     'client_liveness': {'blink_detected': True},
                     'perf': {'camera_init_ms': 140.0, 'face_detect_ms': 22.5, 'frame_prep_ms': 3.1},
@@ -578,6 +599,7 @@ class NexusPlatformTests(TestCase):
                 HTTP_X_CSRFTOKEN=csrf,
             )
             self.assertEqual(face_ok.status_code, 200)
+            self.assertTrue(face_ok.json()['success'])
             self.assertGreaterEqual(face_ok.json()['similarity'], 0.95)
             csrf = face_ok.json()['csrf']
 
@@ -587,25 +609,122 @@ class NexusPlatformTests(TestCase):
         self.assertTrue(perf_logged.get('cache_hit'))
         self.assertEqual(perf_logged.get('face_detect_ms'), 22.5)
 
-        # 6. Challenge replay rejected
+        # 6. Challenge replay & frame-sequence replay rejected
         c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
         csrf = c.get('/api/auth/me/').json()['csrf']
-        replay = c.post('/api/auth/face/login/', {'frames': frames, 'challenge': chal}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        replay = c.post('/api/auth/face/login/', {'frames': _make_frames(22), 'challenge': chal}, format='json', HTTP_X_CSRFTOKEN=csrf)
         self.assertEqual(replay.status_code, 400)
 
-        # 7. Spoof attack rejected
+        chal_fr = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+        frame_replay = c.post('/api/auth/face/login/', {'frames': login_frames, 'challenge': chal_fr}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(frame_replay.status_code, 400)
+        self.assertIn('Replayed camera frame', frame_replay.json()['error'])
+
+        # 7. Mobile-screen spoof attack rejected even when confidence score on class-2 is high (0.92!)
         chal2 = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
-        spoof_analysis = {**mock_analysis, 'antispoof_real': False, 'antispoof_score': 0.14}
-        with patch('services.face_engine.face.analyze_face_frame', return_value=spoof_analysis):
-            spoof_res = c.post('/api/auth/face/login/', {'frames': frames, 'challenge': chal2}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        screen_spoof = {
+            **mock_analysis,
+            'antispoof_real': False,
+            'antispoof_score': 0.04,
+            'antispoof_detail': {'p_print': 0.04, 'p_real': 0.04, 'p_screen': 0.92, 'label': 2},
+            'forensics': {'screen_risk': 0.82, 'print_risk': 0.0, 'flags': ['screen_bezel_edges', 'screen_moire_grid']},
+        }
+        with patch('services.face_engine.face.analyze_face_frame', return_value=screen_spoof):
+            spoof_res = c.post('/api/auth/face/login/', {'frames': _make_frames(30), 'challenge': chal2}, format='json', HTTP_X_CSRFTOKEN=csrf)
             self.assertEqual(spoof_res.status_code, 400)
             self.assertIn('Anti-spoofing', spoof_res.json()['error'])
+
+        # 7b. Verify REAL MiniFASNet + OpenCV Forensics reject simulated mobile phone screen directly (no mock on _run_antispoof!)
+        from services.face_engine.face import _run_antispoof, _analyze_presentation_forensics
+        screen_img = np.full((360, 480, 3), 40, dtype=np.uint8)
+        cv2.rectangle(screen_img, (95, 25), (385, 335), (242, 245, 252), -1)
+        cv2.rectangle(screen_img, (95, 25), (385, 335), (12, 12, 12), 6)
+        cv2.circle(screen_img, (240, 175), 75, (190, 165, 150), -1)
+        screen_img[::2, :, :] = np.clip(screen_img[::2, :, :].astype(np.int16) + 10, 0, 255).astype(np.uint8)
+        s_real, s_score, s_det = _run_antispoof(screen_img, {'x': 165, 'y': 100, 'w': 150, 'h': 150})
+        self.assertFalse(s_real)
+        self.assertGreater(s_det['p_screen'], 0.45)
+        for_det = _analyze_presentation_forensics(screen_img, {'x': 165, 'y': 100, 'w': 150, 'h': 150})
+        self.assertGreater(for_det['screen_risk'], 0.40)
+
+        # 7c. MiniFASNet failure must FAIL CLOSED (never authorize on error)
+        chal_fc = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+        with patch('services.face_engine.face._get_fasnet_model', side_effect=RuntimeError('onnx crashed')), \
+             patch('services.face_engine.face._extract_with_insightface', return_value={'box': mock_analysis['box'], 'embedding': user_emb, 'det_score': 0.96, 'kps': mock_analysis['kps']}):
+            fc_res = c.post('/api/auth/face/login/', {'frames': _make_frames(38), 'challenge': chal_fc}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            self.assertEqual(fc_res.status_code, 400)
+            self.assertFalse(c.get('/api/auth/me/').json()['authenticated'])
+
+        # 7d. Borderline passive score escalates to Active Challenge -> wrong/flat response blocked -> valid active sequence succeeds!
+        chal_bord = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+        borderline_analysis = {
+            **mock_analysis,
+            'antispoof_real': True,
+            'antispoof_score': 0.56,
+            'antispoof_detail': {'p_print': 0.22, 'p_real': 0.56, 'p_screen': 0.22, 'label': 1},
+        }
+        with patch('services.face_engine.face.analyze_face_frame', return_value=borderline_analysis):
+            step_res = c.post('/api/auth/face/login/', {'frames': _make_frames(46), 'challenge': chal_bord}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            self.assertEqual(step_res.status_code, 200)
+            step_json = step_res.json()
+            self.assertTrue(step_json['requires_active_challenge'])
+            self.assertFalse(step_json['authenticated'])
+            self.assertFalse(c.get('/api/auth/me/').json()['authenticated'])
+
+            act_chal = step_json['active_challenge']
+            # Submit flat motionless 2D frames for active challenge -> must fail!
+            flat_kps_seq = [
+                {**borderline_analysis, 'kps': [[95.0, 105.0], [145.0, 105.0], [120.0, 125.0], [105.0, 145.0], [135.0, 145.0]]},
+                {**borderline_analysis, 'kps': [[97.0, 105.0], [147.0, 105.0], [122.0, 125.0], [107.0, 145.0], [137.0, 145.0]]},
+                {**borderline_analysis, 'kps': [[95.0, 105.0], [145.0, 105.0], [120.0, 125.0], [105.0, 145.0], [135.0, 145.0]]},
+            ]
+            # First create a controlled active challenge in session via mock of pick_random_active_challenge='turn_left'
+            with patch('core.views.pick_random_active_challenge', return_value={'action': 'turn_left', 'instruction': 'Turn left', 'hint': 'Turn'}):
+                # Real 3D turn_left keypoint foreshortening shift -> passes!
+                chal_b3 = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+                step3 = c.post('/api/auth/face/login/', {'frames': _make_frames(64), 'challenge': chal_b3}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['active_challenge']
+                live_kps_seq = [
+                    {**borderline_analysis, 'kps': [[95.0, 105.0], [145.0, 105.0], [120.0, 125.0], [105.0, 145.0], [135.0, 145.0]]},
+                    {**borderline_analysis, 'kps': [[96.0, 105.0], [146.0, 105.0], [134.0, 125.0], [112.0, 145.0], [140.0, 145.0]]},
+                    {**borderline_analysis, 'kps': [[95.0, 105.0], [145.0, 105.0], [120.0, 125.0], [105.0, 145.0], [135.0, 145.0]]},
+                ]
+                with patch('services.face_engine.face.analyze_face_frame', side_effect=live_kps_seq):
+                    good_act = c.post('/api/auth/face/login/', {'frames': _make_frames(70), 'frame_timestamps': [3000, 3300, 3620], 'challenge': step3['challenge']}, format='json', HTTP_X_CSRFTOKEN=csrf)
+                    self.assertEqual(good_act.status_code, 200)
+                    self.assertTrue(good_act.json()['success'])
+                    self.assertIn('verified_active', good_act.json()['liveness_verdict'])
+                    csrf = good_act.json()['csrf']
+
+                c.post('/api/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)
+                csrf = c.get('/api/auth/me/').json()['csrf']
+
+                # Submit flat motionless 2D frames for active challenge -> must fail!
+                chal_b2 = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+                step2 = c.post('/api/auth/face/login/', {'frames': _make_frames(52), 'challenge': chal_b2}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['active_challenge']
+                with patch('services.face_engine.face.analyze_face_frame', side_effect=flat_kps_seq):
+                    bad_act = c.post('/api/auth/face/login/', {'frames': _make_frames(58), 'challenge': step2['challenge']}, format='json', HTTP_X_CSRFTOKEN=csrf)
+                    self.assertEqual(bad_act.status_code, 400)
+                    self.assertFalse(c.get('/api/auth/me/').json()['authenticated'])
+
+        # 7e. Repeated spoof attempts trigger progressive 120s cooldown (429), then clean up cooldown state for next checks
+        with patch('services.face_engine.face.analyze_face_frame', return_value=screen_spoof):
+            for idx in range(4):
+                ch_cd = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
+                cd_res = c.post('/api/auth/face/login/', {'frames': _make_frames(90 + idx * 5), 'challenge': ch_cd}, format='json', HTTP_X_CSRFTOKEN=csrf)
+                if cd_res.status_code == 429:
+                    break
+            self.assertEqual(cd_res.status_code, 429)
+            self.assertIn('Email OTP', cd_res.json()['error'])
+        from django.core.cache import cache as dj_cache
+        from apps.analytics.telemetry import hash_ip as _hip
+        dj_cache.delete(f"nexus:face:cooldown:{_hip('127.0.0.1')}")
+        dj_cache.delete(f"nexus:face:spoof_cnt:{_hip('127.0.0.1')}")
 
         # 8. Unauthorized different person rejected (401)
         chal3 = c.post('/api/auth/face/challenge/', {'op': 'login'}, format='json', HTTP_X_CSRFTOKEN=csrf).json()['challenge']
         other_analysis = {**mock_analysis, 'embedding': other_emb}
         with patch('services.face_engine.face.analyze_face_frame', return_value=other_analysis):
-            bad_face = c.post('/api/auth/face/login/', {'email': 'face@example.com', 'frames': frames, 'challenge': chal3}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            bad_face = c.post('/api/auth/face/login/', {'email': 'face@example.com', 'frames': _make_frames(78), 'challenge': chal3}, format='json', HTTP_X_CSRFTOKEN=csrf)
             self.assertEqual(bad_face.status_code, 401)
 
         # 9. Biometric data deletion works with recent auth
@@ -615,6 +734,7 @@ class NexusPlatformTests(TestCase):
         del_res = c.delete('/api/auth/face/status/', format='json', HTTP_X_CSRFTOKEN=csrf)
         self.assertEqual(del_res.status_code, 204)
         self.assertFalse(FaceTemplate.objects.filter(user__email='face@example.com').exists())
+        dj_cache.clear()
 
     @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
     def test_full_platform_workflows(self):
@@ -859,6 +979,11 @@ class NexusPlatformTests(TestCase):
 
 
 class AdminRBACAndTelemetryTests(TestCase):
+    def tearDown(self):
+        from django.core.cache import cache
+        cache.clear()
+        super().tearDown()
+
     def test_admin_rbac_2fa_sanitization_and_tamper_resistance(self):
         from apps.accounts.models import UserProfile
         from apps.analytics.models import AdminAuditLog, UserActivityEvent
@@ -1085,6 +1210,11 @@ class AdminRBACAndTelemetryTests(TestCase):
 
 
 class UniversalMultilingualTests(TestCase):
+    def tearDown(self):
+        from django.core.cache import cache
+        cache.clear()
+        super().tearDown()
+
     def test_language_detection_scripts_hinglish_precedence_and_rag(self):
         from apps.knowledge_base.models import KnowledgeDocument
         from services.multilingual import (
@@ -1464,6 +1594,7 @@ class UniversalMultilingualTests(TestCase):
         sample_jpeg = encode_face_photo_jpeg(sample_bgr)
         fake_emb = np.ones(512, dtype=np.float32) / np.sqrt(512.0)
 
+        ch_enr = c_owner.post('/api/auth/face/challenge/', {'op': 'enroll'}, format='json', HTTP_X_CSRFTOKEN=csrf_o).json()['challenge']
         with patch(
             'core.views.verify_burst_frames',
             return_value={
@@ -1480,7 +1611,7 @@ class UniversalMultilingualTests(TestCase):
         ):
             enr = c_owner.post(
                 '/api/auth/face/enroll/',
-                {'frames': ['data:image/jpeg;base64,a', 'data:image/jpeg;base64,b'], 'consent': True, 'allow_login': True},
+                {'frames': ['data:image/jpeg;base64,a', 'data:image/jpeg;base64,b'], 'challenge': ch_enr, 'consent': True, 'allow_login': True},
                 format='json',
                 HTTP_X_CSRFTOKEN=csrf_o,
             )
@@ -1555,6 +1686,11 @@ class UniversalMultilingualTests(TestCase):
 
 
 class UniversalWebSearchAndGroundingTests(TestCase):
+    def tearDown(self):
+        from django.core.cache import cache
+        cache.clear()
+        super().tearDown()
+
     def test_ssrf_url_validation_injection_scrubbing_and_privacy(self):
         from services.web_search.security import (
             sanitize_untrusted_web_text,

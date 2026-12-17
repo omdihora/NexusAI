@@ -79,6 +79,7 @@ export default function FaceCamera({
   mode = 'login', // 'enroll' | 'login'
   onCapture,
   onClose,
+  onFallbackAuth,
   busy = false,
   consentChecked = true,
   externalError = '',
@@ -91,12 +92,19 @@ export default function FaceCamera({
   const rafRef = useRef(null);
   const challengeRef = useRef('');
   const challengePromiseRef = useRef(null);
+  const activeChallengeRef = useRef(null); // { challenge, action, instruction, hint }
+  const activeStartTsRef = useRef(0);
+  const activeBaselineCapturedRef = useRef(false);
+  const activePeakCapturedRef = useRef(false);
+
   const submittingRef = useRef(false);
   const cooldownUntilRef = useRef(0);
   const attemptsRef = useRef(0);
   const burstFramesRef = useRef([]);
+  const frameTimestampsRef = useRef([]);
   const lastCaptureTsRef = useRef(0);
   const enrollSamplesRef = useRef([]);
+  const enrollTimestampsRef = useRef([]);
   const enrollStepIdxRef = useRef(0);
   const stepStartTsRef = useRef(0);
   const onCaptureRef = useRef(onCapture);
@@ -105,18 +113,24 @@ export default function FaceCamera({
   onCaptureRef.current = onCapture;
   consentCheckedRef.current = consentChecked;
   busyRef.current = busy;
+
   const livenessStatsRef = useRef({
     blinkDetected: false,
     minYaw: 0,
     maxYaw: 0,
+    minPitch: 0,
+    maxPitch: 0,
+    minSmile: 1,
+    maxSmile: 0,
     lastNose: null,
     landmarkMotion: 0,
   });
 
   const [camReady, setCamReady] = useState(false);
   const [camError, setCamError] = useState('');
-  const [engineBadge, setEngineBadge] = useState('MediaPipe + ArcFace');
-  const [stage, setStage] = useState('initializing'); // initializing | aligning | capturing | verifying | verified | paused
+  const [engineBadge, setEngineBadge] = useState('MediaPipe + MiniFASNet + ArcFace');
+  const [stage, setStage] = useState('initializing'); // initializing | aligning | capturing | active_challenge | verifying | verified | paused
+  const [activePrompt, setActivePrompt] = useState(null);
   const stageRef = useRef('initializing');
   const updateStage = useCallback((next) => {
     stageRef.current = next;
@@ -126,9 +140,22 @@ export default function FaceCamera({
   const coldStartTimerRef = useRef(null);
   const [statusText, setStatusText] = useState('Starting Face ID…');
   const [progressPct, setProgressPct] = useState(0);
-  const [enrollStepIdx, setEnrollStepIdx] = useState(0);
   const [faceTracking, setFaceTracking] = useState({ detected: false, count: 0, x: 50, y: 50, size: 0 });
   const [usingFallbackDetector, setUsingFallbackDetector] = useState(false);
+
+  const resetLivenessStats = useCallback(() => {
+    livenessStatsRef.current = {
+      blinkDetected: false,
+      minYaw: 0,
+      maxYaw: 0,
+      minPitch: 0,
+      maxPitch: 0,
+      minSmile: 1,
+      maxSmile: 0,
+      lastNose: null,
+      landmarkMotion: 0,
+    };
+  }, []);
 
   const stopCamera = useCallback(() => {
     if (coldStartTimerRef.current) {
@@ -152,7 +179,7 @@ export default function FaceCamera({
         challengeRef.current = data?.challenge || '';
         if (data?.engine) {
           setEngineBadge(
-            `MediaPipe + ${data.engine === 'insightface' ? 'InsightFace ArcFace' : `DeepFace ${data.model_name || ''}`}`
+            `MediaPipe + MiniFASNet + ${data.engine === 'insightface' ? 'ArcFace' : data.model_name || 'DeepFace'}`
           );
         }
         return challengeRef.current;
@@ -165,54 +192,46 @@ export default function FaceCamera({
     return p;
   }, [mode]);
 
-  const grabFrameDataUrl = useCallback((bbox = null) => {
+  /**
+   * Captures full 480px scene context (no tight face-crop) so dual-scale MiniFASNetV2/V1SE
+   * (2.7x and 4.0x context) and bezel/glare/moiré detectors see screen boundaries clearly.
+   */
+  const grabFrameDataUrl = useCallback(() => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas || video.videoWidth === 0) return null;
     const t0 = performance.now();
     const vw = video.videoWidth;
     const vh = video.videoHeight;
-
-    if (bbox && bbox.maxX > bbox.minX && bbox.maxY > bbox.minY) {
-      // Crop detected face with +55% context margin so liveness/anti-spoofing sees boundary & natural lighting
-      const bw = (bbox.maxX - bbox.minX) * vw;
-      const bh = (bbox.maxY - bbox.minY) * vh;
-      const cx = ((bbox.minX + bbox.maxX) / 2) * vw;
-      const cy = ((bbox.minY + bbox.maxY) / 2) * vh;
-      const side = Math.min(Math.max(bw, bh) * 1.9, Math.max(vw, vh));
-      const sx = Math.max(0, Math.round(cx - side / 2));
-      const sy = Math.max(0, Math.round(cy - side / 2));
-      const sw = Math.min(vw - sx, Math.round(side));
-      const sh = Math.min(vh - sy, Math.round(side));
-      canvas.width = 320;
-      canvas.height = Math.max(240, Math.round((sh / Math.max(1, sw)) * 320));
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-    } else {
-      const targetW = Math.min(480, vw);
-      const scale = targetW / vw;
-      canvas.width = targetW;
-      canvas.height = Math.round(vh * scale);
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    }
-    const url = canvas.toDataURL('image/jpeg', 0.82);
+    const targetW = Math.min(480, vw);
+    const scale = targetW / vw;
+    canvas.width = targetW;
+    canvas.height = Math.max(240, Math.round(vh * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const url = canvas.toDataURL('image/jpeg', 0.85);
     perfRef.current.lastPrepMs = performance.now() - t0;
     return url;
   }, []);
 
   const submitCapturedBurst = useCallback(
-    async (frames) => {
+    async (frames, timestamps) => {
       if (submittingRef.current || !frames.length) return;
       submittingRef.current = true;
       updateStage('verifying');
       setProgressPct(92);
-      setStatusText(mode === 'enroll' ? 'Saving Face ID profile…' : 'Verifying Face ID…');
+      setStatusText(
+        activeChallengeRef.current
+          ? 'Verifying live challenge & identity…'
+          : mode === 'enroll'
+          ? 'Saving Face ID profile…'
+          : 'Verifying Face ID & anti-spoofing…'
+      );
 
       if (coldStartTimerRef.current) clearTimeout(coldStartTimerRef.current);
       coldStartTimerRef.current = setTimeout(() => {
         if (submittingRef.current && stageRef.current === 'verifying') {
-          setStatusText('Waking backend server (Render cold start) — please hold…');
+          setStatusText('Waking backend server — verifying liveness…');
         }
       }, 3200);
 
@@ -229,11 +248,14 @@ export default function FaceCamera({
       const avgDetectMs = p.detectCount > 0 ? p.detectSumMs / p.detectCount : 0;
       const payload = {
         frames,
+        frame_timestamps: timestamps,
         image: frames[0],
         challenge: challengeRef.current,
         client_liveness: {
           blink_detected: ls.blinkDetected,
           pose_delta: Math.round(Math.abs(ls.maxYaw - ls.minYaw) * 100) / 100,
+          pitch_delta: Math.round(Math.abs(ls.maxPitch - ls.minPitch) * 100) / 100,
+          smile_delta: Math.round(Math.max(0, ls.maxSmile - ls.minSmile) * 1000) / 1000,
           landmark_motion: Math.round(ls.landmarkMotion * 10000) / 10000,
         },
         perf: {
@@ -244,16 +266,39 @@ export default function FaceCamera({
       };
 
       try {
-        const ok = await onCaptureRef.current(payload);
+        const result = await onCaptureRef.current(payload);
         if (coldStartTimerRef.current) {
           clearTimeout(coldStartTimerRef.current);
           coldStartTimerRef.current = null;
         }
-        if (ok) {
+
+        if (result === true) {
+          activeChallengeRef.current = null;
+          setActivePrompt(null);
           updateStage('verified');
           setProgressPct(100);
-          setStatusText(mode === 'enroll' ? 'Face ID enrolled!' : 'Face ID verified!');
+          setStatusText(mode === 'enroll' ? 'Face ID enrolled!' : 'Face ID & liveness verified!');
           stopCamera();
+          return;
+        }
+
+        // Backend escalated to randomized Active Liveness Challenge
+        if (result && typeof result === 'object' && result.requires_active_challenge && result.active_challenge) {
+          const ac = result.active_challenge;
+          activeChallengeRef.current = ac;
+          challengeRef.current = ac.challenge;
+          activeStartTsRef.current = Date.now();
+          activeBaselineCapturedRef.current = false;
+          activePeakCapturedRef.current = false;
+          burstFramesRef.current = [];
+          frameTimestampsRef.current = [];
+          resetLivenessStats();
+          setActivePrompt(ac);
+          submittingRef.current = false;
+          cooldownUntilRef.current = Date.now() + 250;
+          updateStage('active_challenge');
+          setProgressPct(38);
+          setStatusText(ac.instruction || 'Complete live verification challenge');
           return;
         }
       } catch {
@@ -263,27 +308,31 @@ export default function FaceCamera({
         }
       }
 
+      activeChallengeRef.current = null;
+      setActivePrompt(null);
       challengeRef.current = '';
       burstFramesRef.current = [];
+      frameTimestampsRef.current = [];
       enrollSamplesRef.current = [];
+      enrollTimestampsRef.current = [];
       enrollStepIdxRef.current = 0;
-      setEnrollStepIdx(0);
+      resetLivenessStats();
       attemptsRef.current += 1;
-      if (attemptsRef.current >= 5 && mode === 'login') {
+      if (attemptsRef.current >= 4 && mode === 'login') {
         submittingRef.current = false;
         updateStage('paused');
         setProgressPct(0);
-        setStatusText('Automatic attempts paused. Tap Retry Scan or sign in with password/passkey.');
+        setStatusText('Face verification paused. Retry Scan or use Email OTP / Password.');
         return;
       }
       await fetchChallenge();
       submittingRef.current = false;
-      cooldownUntilRef.current = Date.now() + 900;
+      cooldownUntilRef.current = Date.now() + 1100;
       updateStage('aligning');
       setProgressPct(20);
-      setStatusText('Retrying scan — look at camera…');
+      setStatusText('Retrying live scan — look directly at camera…');
     },
-    [fetchChallenge, mode, stopCamera, updateStage]
+    [fetchChallenge, mode, resetLivenessStats, stopCamera, updateStage]
   );
 
   const startCamera = useCallback(async () => {
@@ -294,12 +343,15 @@ export default function FaceCamera({
     setProgressPct(0);
     attemptsRef.current = 0;
     submittingRef.current = false;
+    activeChallengeRef.current = null;
+    setActivePrompt(null);
     burstFramesRef.current = [];
+    frameTimestampsRef.current = [];
     enrollSamplesRef.current = [];
+    enrollTimestampsRef.current = [];
     enrollStepIdxRef.current = 0;
-    setEnrollStepIdx(0);
     perfRef.current = { cameraInitMs: 0, detectSumMs: 0, detectCount: 0, lastPrepMs: 0 };
-    livenessStatsRef.current = { blinkDetected: false, minYaw: 0, maxYaw: 0, lastNose: null, landmarkMotion: 0 };
+    resetLivenessStats();
 
     if (!navigator.mediaDevices?.getUserMedia) {
       setCamError('Camera access is not supported in this browser.');
@@ -338,7 +390,7 @@ export default function FaceCamera({
       setStatusText(
         mode === 'enroll' && !consentCheckedRef.current
           ? 'Check the consent box to begin automatic enrollment'
-          : 'Scanning face…'
+          : 'Scanning live face…'
       );
     } catch (err) {
       if (err?.name === 'NotAllowedError') {
@@ -349,7 +401,7 @@ export default function FaceCamera({
         setCamError(err?.message || 'Unable to access camera.');
       }
     }
-  }, [fetchChallenge, mode, stopCamera, updateStage]);
+  }, [fetchChallenge, mode, resetLivenessStats, stopCamera, updateStage]);
 
   useEffect(() => {
     startCamera();
@@ -364,7 +416,7 @@ export default function FaceCamera({
     }
   }, [successState, stopCamera, updateStage]);
 
-  // Throttled ~12 FPS MediaPipe detector loop (targeting <50ms detection, zero 60FPS CPU churn)
+  // Throttled ~12 FPS MediaPipe detector loop
   useEffect(() => {
     if (!camReady || usingFallbackDetector) return;
     let alive = true;
@@ -399,17 +451,19 @@ export default function FaceCamera({
         const faces = res?.faceLandmarks || [];
         if (faces.length === 0) {
           setFaceTracking({ detected: false, count: 0, x: 50, y: 50, size: 0 });
-          if (!submittingRef.current) {
+          if (!submittingRef.current && !activeChallengeRef.current) {
             updateStage('aligning');
-            setStatusText('Look at the camera…');
+            setStatusText('Look directly at the camera…');
             setProgressPct(10);
             burstFramesRef.current = [];
+            frameTimestampsRef.current = [];
           }
         } else if (faces.length > 1) {
           setFaceTracking({ detected: false, count: faces.length, x: 50, y: 50, size: 0 });
           burstFramesRef.current = [];
+          frameTimestampsRef.current = [];
           if (!submittingRef.current) {
-            updateStage('aligning');
+            if (!activeChallengeRef.current) updateStage('aligning');
             setStatusText('Multiple faces detected. Keep only 1 face in frame.');
             setProgressPct(0);
           }
@@ -425,19 +479,24 @@ export default function FaceCamera({
           const cx = ((minX + maxX) / 2) * 100;
           const cy = ((minY + maxY) / 2) * 100;
           const widthRatio = maxX - minX;
-          const bbox = { minX, maxX, minY, maxY };
 
           const matrix = res?.facialTransformationMatrixes?.[0]?.data;
           const pose = extractPoseFromMatrix(matrix);
           const blend = res?.faceBlendshapes?.[0]?.categories || [];
-          const leftBlink = blend.find((b) => b.categoryName === 'eyeBlinkLeft')?.score || 0;
-          const rightBlink = blend.find((b) => b.categoryName === 'eyeBlinkRight')?.score || 0;
+          const scoreOf = (name) => blend.find((b) => b.categoryName === name)?.score || 0;
+          const leftBlink = scoreOf('eyeBlinkLeft');
+          const rightBlink = scoreOf('eyeBlinkRight');
+          const smileScore = (scoreOf('mouthSmileLeft') + scoreOf('mouthSmileRight')) / 2;
           const nose = pts[1];
 
           const ls = livenessStatsRef.current;
           if (leftBlink > 0.36 || rightBlink > 0.36) ls.blinkDetected = true;
           ls.minYaw = Math.min(ls.minYaw, pose.yaw);
           ls.maxYaw = Math.max(ls.maxYaw, pose.yaw);
+          ls.minPitch = Math.min(ls.minPitch, pose.pitch);
+          ls.maxPitch = Math.max(ls.maxPitch, pose.pitch);
+          ls.minSmile = Math.min(ls.minSmile, smileScore);
+          ls.maxSmile = Math.max(ls.maxSmile, smileScore);
           if (ls.lastNose && nose) {
             const d = Math.hypot(nose.x - ls.lastNose.x, nose.y - ls.lastNose.y);
             ls.landmarkMotion = Math.max(ls.landmarkMotion, d);
@@ -447,7 +506,7 @@ export default function FaceCamera({
           // Mirror X coordinate to match selfie video CSS transform scaleX(-1)
           setFaceTracking({ detected: true, count: 1, x: 100 - cx, y: cy, size: widthRatio * 100 });
 
-          const centered = cx > 18 && cx < 82 && cy > 16 && cy < 84 && widthRatio >= 0.14 && widthRatio <= 0.82;
+          const centered = cx > 16 && cx < 84 && cy > 14 && cy < 86 && widthRatio >= 0.13 && widthRatio <= 0.84;
           const canCapture =
             !submittingRef.current &&
             !busyRef.current &&
@@ -455,12 +514,50 @@ export default function FaceCamera({
             (mode === 'login' || consentCheckedRef.current);
 
           if (!centered) {
-            updateStage('aligning');
-            setStatusText(widthRatio < 0.14 ? 'Move slightly closer to camera' : 'Center your face inside the circle');
-            setProgressPct(22);
+            if (!activeChallengeRef.current) updateStage('aligning');
+            setStatusText(widthRatio < 0.13 ? 'Move slightly closer to camera' : 'Center your face inside the circle');
+            if (!activeChallengeRef.current) setProgressPct(22);
           } else if (canCapture) {
             const tNow = Date.now();
-            if (mode === 'login') {
+            if (activeChallengeRef.current) {
+              // Active Liveness Challenge Sequence (baseline -> peak -> completion)
+              const ac = activeChallengeRef.current;
+              const elapsedAc = tNow - activeStartTsRef.current;
+              const act = ac.action;
+
+              if (!activeBaselineCapturedRef.current) {
+                const frame = grabFrameDataUrl();
+                if (frame) {
+                  activeBaselineCapturedRef.current = true;
+                  lastCaptureTsRef.current = tNow;
+                  burstFramesRef.current.push(frame);
+                  frameTimestampsRef.current.push(tNow);
+                  setProgressPct(52);
+                }
+              } else if (tNow - lastCaptureTsRef.current >= 220) {
+                const actionHit =
+                  (act === 'blink' && ls.blinkDetected) ||
+                  (act === 'turn_left' && Math.abs(ls.maxYaw - ls.minYaw) >= 8.5) ||
+                  (act === 'turn_right' && Math.abs(ls.maxYaw - ls.minYaw) >= 8.5) ||
+                  (act === 'look_up' && Math.abs(ls.maxPitch - ls.minPitch) >= 6.0) ||
+                  (act === 'smile' && smileScore >= 0.36);
+
+                if (actionHit || (activePeakCapturedRef.current && elapsedAc >= 700) || elapsedAc >= 1900) {
+                  const frame = grabFrameDataUrl();
+                  if (frame) {
+                    lastCaptureTsRef.current = tNow;
+                    burstFramesRef.current.push(frame);
+                    frameTimestampsRef.current.push(tNow);
+                    if (actionHit) activePeakCapturedRef.current = true;
+                    const count = burstFramesRef.current.length;
+                    setProgressPct(Math.min(88, 52 + count * 12));
+                    if (count >= 4) {
+                      submitCapturedBurst([...burstFramesRef.current], [...frameTimestampsRef.current]);
+                    }
+                  }
+                }
+              }
+            } else if (mode === 'login') {
               const frontal = Math.abs(pose.yaw) <= 25 && Math.abs(pose.pitch) <= 25;
               if (!frontal) {
                 updateStage('aligning');
@@ -468,41 +565,42 @@ export default function FaceCamera({
                 setProgressPct(30);
               } else {
                 updateStage('capturing');
-                const needDelay = burstFramesRef.current.length === 0 ? 0 : 85;
+                const needDelay = burstFramesRef.current.length === 0 ? 0 : 190;
                 if (tNow - lastCaptureTsRef.current >= needDelay) {
-                  const frame = grabFrameDataUrl(bbox);
+                  const frame = grabFrameDataUrl();
                   if (frame) {
                     lastCaptureTsRef.current = tNow;
                     burstFramesRef.current.push(frame);
+                    frameTimestampsRef.current.push(tNow);
                     const count = burstFramesRef.current.length;
-                    setProgressPct(count === 1 ? 58 : 88);
-                    setStatusText(count < 2 ? 'Face locked — scanning…' : 'Completing Face ID check…');
-                    if (count >= 2) {
-                      submitCapturedBurst([...burstFramesRef.current]);
+                    setProgressPct(Math.min(88, 35 + count * 18));
+                    setStatusText(count < 3 ? `Verifying live presence (${count}/3)…` : 'Running anti-spoofing checks…');
+                    if (count >= 3) {
+                      submitCapturedBurst([...burstFramesRef.current], [...frameTimestampsRef.current]);
                     }
                   }
                 }
               }
             } else {
-              // Fast 4-angle automatic enrollment
+              // 4-angle automatic enrollment
               const idx = enrollStepIdxRef.current;
               const step = ENROLL_STEPS[idx] || ENROLL_STEPS[0];
               const elapsed = tNow - stepStartTsRef.current;
-              const angleMatched = step.check(pose) || elapsed > 850;
+              const angleMatched = step.check(pose) || elapsed > 900;
               updateStage('capturing');
               setStatusText(`Step ${idx + 1}/4: ${step.label}`);
-              if (angleMatched && tNow - lastCaptureTsRef.current >= 180) {
-                const frame = grabFrameDataUrl(bbox);
+              if (angleMatched && tNow - lastCaptureTsRef.current >= 220) {
+                const frame = grabFrameDataUrl();
                 if (frame) {
                   lastCaptureTsRef.current = tNow;
                   enrollSamplesRef.current.push(frame);
+                  enrollTimestampsRef.current.push(tNow);
                   const nextIdx = idx + 1;
                   setProgressPct(Math.min(88, Math.round((nextIdx / ENROLL_STEPS.length) * 85)));
                   if (nextIdx >= ENROLL_STEPS.length) {
-                    submitCapturedBurst([...enrollSamplesRef.current]);
+                    submitCapturedBurst([...enrollSamplesRef.current], [...enrollTimestampsRef.current]);
                   } else {
                     enrollStepIdxRef.current = nextIdx;
-                    setEnrollStepIdx(nextIdx);
                     stepStartTsRef.current = tNow;
                   }
                 }
@@ -536,25 +634,29 @@ export default function FaceCamera({
         if (data?.detected) {
           setFaceTracking({ detected: true, count: 1, x: 50, y: 50, size: 42 });
           burstFramesRef.current.push(frame);
-          const need = mode === 'enroll' ? 3 : 3;
+          frameTimestampsRef.current.push(Date.now());
+          const need = mode === 'enroll' ? 4 : 3;
           setProgressPct(Math.min(85, Math.round((burstFramesRef.current.length / need) * 80)));
-          setStatusText(`Capturing frame ${burstFramesRef.current.length}/${need}…`);
+          setStatusText(
+            activePrompt?.instruction || `Capturing live frame ${burstFramesRef.current.length}/${need}…`
+          );
           if (burstFramesRef.current.length >= need) {
-            submitCapturedBurst([...burstFramesRef.current]);
+            submitCapturedBurst([...burstFramesRef.current], [...frameTimestampsRef.current]);
           }
         } else {
           burstFramesRef.current = [];
+          frameTimestampsRef.current = [];
           setStatusText(data?.message || 'Look into the camera…');
         }
       } catch {
         // ignore transient detect error
       }
-    }, 550);
+    }, 520);
     return () => {
       alive = false;
       clearInterval(timer);
     };
-  }, [busy, camReady, consentChecked, grabFrameDataUrl, mode, stage, submitCapturedBurst, usingFallbackDetector]);
+  }, [activePrompt, busy, camReady, consentChecked, grabFrameDataUrl, mode, stage, submitCapturedBurst, usingFallbackDetector]);
 
   const totalTicks = 40;
   const filledTicks = Math.round((progressPct / 100) * totalTicks);
@@ -563,16 +665,18 @@ export default function FaceCamera({
       ? '#059669'
       : faceTracking.count > 1 || camError
       ? '#DC2626'
+      : stage === 'active_challenge'
+      ? '#7C3AED'
       : faceTracking.detected
       ? '#7C3AED'
       : '#6D28D9';
 
   return (
     <div className="rounded-2xl bg-[#F8F9FC] border border-[#E5E7EB] p-5 space-y-4 shadow-nexus-sm">
-      <div className="flex items-center justify-between text-xs">
+      <div className="flex items-center justify-between text-xs gap-2 flex-wrap">
         <span className="font-semibold text-[#111827] inline-flex items-center gap-1.5">
           <ScanFace className="w-4 h-4 text-[#7C3AED]" />
-          {mode === 'enroll' ? 'Automatic Multi-Angle Face Setup' : 'Hands-Free Face ID'}
+          {mode === 'enroll' ? 'Multi-Angle Liveness Face Setup' : 'Live Liveness Face ID'}
         </span>
         <div className="flex items-center gap-2">
           <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#F5F3FF] text-[#6D28D9] border border-[#DDD6FE]">
@@ -594,10 +698,24 @@ export default function FaceCamera({
         </div>
       </div>
 
+      {/* Active Challenge Banner */}
+      {activePrompt && stage !== 'verified' && (
+        <motion.div
+          initial={{ opacity: 0, y: -4 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="p-3 rounded-xl bg-[#F5F3FF] border border-[#DDD6FE] text-center space-y-1"
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7C3AED]">
+            Active Liveness Verification
+          </div>
+          <div className="text-xs font-semibold text-[#111827]">{activePrompt.instruction}</div>
+          {activePrompt.hint && <div className="text-[11px] text-[#6B7280]">{activePrompt.hint}</div>}
+        </motion.div>
+      )}
+
       {/* Apple Face ID Circular Scanner */}
       <div className="flex flex-col items-center justify-center py-2">
         <div className="relative w-60 h-60 sm:w-68 sm:h-68 flex items-center justify-center">
-          {/* Animated Radial Ticks Ring */}
           <svg viewBox="0 0 240 240" className="absolute inset-0 w-full h-full pointer-events-none">
             {Array.from({ length: totalTicks }).map((_, idx) => {
               const angle = (idx / totalTicks) * 360 - 90;
@@ -618,7 +736,6 @@ export default function FaceCamera({
             })}
           </svg>
 
-          {/* Circular Video Viewport */}
           <div className="relative w-48 h-48 sm:w-52 sm:h-52 rounded-full overflow-hidden bg-white border-2 border-[#E5E7EB] shadow-nexus-md flex items-center justify-center">
             {camError ? (
               <div className="p-5 text-center space-y-3 bg-white">
@@ -649,7 +766,6 @@ export default function FaceCamera({
                   </div>
                 )}
 
-                {/* Real-Time Face Centering Reticle */}
                 {camReady && faceTracking.detected && stage !== 'verified' && (
                   <motion.div
                     animate={{
@@ -661,8 +777,7 @@ export default function FaceCamera({
                   />
                 )}
 
-                {/* Scanning Beam */}
-                {camReady && stage === 'capturing' && (
+                {camReady && (stage === 'capturing' || stage === 'active_challenge') && (
                   <motion.div
                     animate={{ y: [-90, 90, -90] }}
                     transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
@@ -670,7 +785,6 @@ export default function FaceCamera({
                   />
                 )}
 
-                {/* Verified Checkmark Overlay */}
                 {stage === 'verified' && (
                   <motion.div
                     initial={{ scale: 0.7, opacity: 0 }}
@@ -678,7 +792,7 @@ export default function FaceCamera({
                     className="absolute inset-0 bg-emerald-50/90 backdrop-blur-sm flex flex-col items-center justify-center gap-2 text-emerald-700"
                   >
                     <CheckCircle2 className="w-14 h-14 text-emerald-600" />
-                    <span className="text-xs font-semibold">Face ID Verified</span>
+                    <span className="text-xs font-semibold">Live Face ID Verified</span>
                   </motion.div>
                 )}
               </>
@@ -689,7 +803,6 @@ export default function FaceCamera({
 
       <canvas ref={canvasRef} className="hidden" />
 
-      {/* Live Status Indicator */}
       <div className="text-center space-y-2">
         <div
           className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-medium border ${
@@ -711,8 +824,8 @@ export default function FaceCamera({
           <p className="text-[11px] text-rose-700">{externalError}</p>
         )}
 
-        {stage === 'paused' && (
-          <div>
+        <div className="flex items-center justify-center gap-2 flex-wrap">
+          {stage === 'paused' && (
             <button
               type="button"
               onClick={startCamera}
@@ -720,11 +833,23 @@ export default function FaceCamera({
             >
               <RefreshCw className="w-3.5 h-3.5" /> Retry Face Scan
             </button>
-          </div>
-        )}
+          )}
+          {onFallbackAuth && stage !== 'verified' && (
+            <button
+              type="button"
+              onClick={() => {
+                stopCamera();
+                onFallbackAuth();
+              }}
+              className="px-3.5 py-1.5 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F3F4F6] text-[#374151] text-xs font-medium"
+            >
+              Use Email OTP / Password instead
+            </button>
+          )}
+        </div>
 
         <p className="text-[11px] text-[#6B7280]">
-          Hands-free liveness &amp; anti-spoofing active · No capture button needed.
+          Dual-model MiniFASNet anti-spoofing, 3D pose &amp; live challenge protection active.
         </p>
       </div>
     </div>

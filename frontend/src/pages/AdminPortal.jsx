@@ -1069,27 +1069,47 @@ export default function AdminPortal() {
               )}
 
               <div className="p-4 rounded-2xl bg-white border border-[#E5E7EB] overflow-x-auto">
-                <h2 className="text-sm font-semibold mb-3 flex items-center gap-2"><ScanFace className="w-4 h-4 text-[#7C3AED]" /> Authentication & Face ID Event Logs</h2>
+                <h2 className="text-sm font-semibold mb-3 flex items-center gap-2"><ScanFace className="w-4 h-4 text-[#7C3AED]" /> Authentication, Liveness &amp; Anti-Spoofing Event Logs</h2>
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="text-left text-[#6B7280] border-b border-[#E5E7EB]">
-                      <th className="py-2">Time</th>
-                      <th className="py-2">User</th>
-                      <th className="py-2">Event</th>
-                      <th className="py-2">Details (Sanitized)</th>
+                      <th className="py-2 pr-2">Time</th>
+                      <th className="py-2 pr-2">User / Target</th>
+                      <th className="py-2 pr-2">Event</th>
+                      <th className="py-2 pr-2">Device</th>
+                      <th className="py-2 pr-2">Sanitized Reason / Telemetry</th>
                       <th className="py-2">Status</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {securityData.results.map((e) => (
-                      <tr key={e.id} className="border-b border-[#E5E7EB]/50">
-                        <td className="py-2 text-[#6B7280]">{fmtDate(e.created_at)}</td>
-                        <td className="py-2">{e.user_email}</td>
-                        <td className="py-2 font-medium">{e.action}</td>
-                        <td className="py-2 font-mono text-[11px] text-[#6B7280]">{JSON.stringify(e.metadata)}</td>
-                        <td className="py-2">{e.status_code}</td>
-                      </tr>
-                    ))}
+                    {securityData.results.map((e) => {
+                      const isSpoof = String(e.action || '').includes('spoof');
+                      const isSuccess = String(e.action || '') === 'auth.face_login' && e.status === 'success';
+                      return (
+                        <tr key={e.id} className="border-b border-[#E5E7EB]/50 align-top">
+                          <td className="py-2 pr-2 text-[#6B7280] whitespace-nowrap">{fmtDate(e.created_at)}</td>
+                          <td className="py-2 pr-2">{e.user_email}</td>
+                          <td className="py-2 pr-2">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                              isSpoof
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : isSuccess
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : e.status === 'warning'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-[#F8F9FC] text-[#374151] border-[#E5E7EB]'
+                            }`}>
+                              {e.action}
+                            </span>
+                          </td>
+                          <td className="py-2 pr-2 text-[11px] text-[#374151]">
+                            {[e.browser, e.os, e.device_type].filter(Boolean).join(' · ') || '—'}
+                          </td>
+                          <td className="py-2 pr-2 font-mono text-[11px] text-[#6B7280] max-w-md break-words">{JSON.stringify(e.metadata)}</td>
+                          <td className="py-2">{e.status_code}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

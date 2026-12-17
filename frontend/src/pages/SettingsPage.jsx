@@ -140,6 +140,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
           ? { image: payload, consent: faceConsent, allow_login: true }
           : {
               frames: payload.frames,
+              frame_timestamps: payload.frame_timestamps,
               image: payload.image,
               challenge: payload.challenge,
               client_liveness: payload.client_liveness,

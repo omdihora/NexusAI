@@ -49,6 +49,7 @@ from apps.accounts.device_tracker import attach_device_cookie, mark_session_ende
 from apps.analytics.models import EmailDeliveryLog, PlatformSettings
 from apps.analytics.telemetry import (
     check_ai_quota_and_feature,
+    client_ip,
     extract_approx_location,
     get_user_role,
     hash_ip,
@@ -83,6 +84,7 @@ from services.face_engine.face import (
     get_configured_engine,
     get_threshold_for_engine,
     invalidate_face_template_cache,
+    pick_random_active_challenge,
     verify_burst_frames,
     warm_active_engine,
 )
@@ -3025,21 +3027,58 @@ def passkey_login(r):
 FACE_MATCH_THRESHOLD = 0.78
 
 
-def _consume_face_challenge(r, op: str, require_when_present: bool = True):
+def _consume_face_challenge(r, op: str, require_always: bool = True):
     chal = str(r.data.get('challenge', '')).strip() if isinstance(r.data, dict) else ''
     state = r.session.pop('face_challenge', None)
     if not chal:
-        if require_when_present and isinstance(r.data, dict) and isinstance(r.data.get('frames'), list):
-            return False, 'Face verification challenge is required. Reload camera and try again.'
-        return True, ''
+        if require_always or (isinstance(r.data, dict) and isinstance(r.data.get('frames'), list)):
+            return False, 'Security challenge nonce is required. Reload camera and try again.', None
+        return True, '', None
     if (
         not state
         or state.get('op') != op
         or not constant_time_compare(str(state.get('nonce', '')), chal)
         or float(state.get('expires', 0) or 0) < timezone.now().timestamp()
     ):
-        return False, 'Verification challenge expired or already used. Retrying scan…'
+        return False, 'Verification challenge expired or already used. Retrying scan…', None
+    # Verify challenge remains bound to originating client IP hash when recorded
+    stored_ip = state.get('ip_hash')
+    if stored_ip and not constant_time_compare(str(stored_ip), hash_ip(client_ip(r))):
+        return False, 'Challenge session mismatch. Refresh camera scan.', None
+    return True, '', state
+
+
+def _check_face_spoof_cooldown(r, email: str = '') -> tuple[bool, str]:
+    ih = hash_ip(client_ip(r))
+    try:
+        until_ts = float(cache.get(f'nexus:face:cooldown:{ih}') or 0)
+        if until_ts > timezone.now().timestamp():
+            rem = max(5, int(until_ts - timezone.now().timestamp()))
+            return False, f'Face authentication temporarily paused after repeated suspicious attempts ({rem}s remaining). Sign in using Email OTP or password.'
+        if email:
+            u_until = float(cache.get(f'nexus:face:cooldown:u:{hashlib.sha256(email.encode()).hexdigest()[:16]}') or 0)
+            if u_until > timezone.now().timestamp():
+                rem = max(5, int(u_until - timezone.now().timestamp()))
+                return False, f'Face authentication temporarily paused for this account ({rem}s remaining). Use Email OTP or password.'
+    except Exception:
+        pass
     return True, ''
+
+
+def _record_face_spoof_counter(r, email: str = '') -> int:
+    ih = hash_ip(client_ip(r))
+    cnt_key = f'nexus:face:spoof_cnt:{ih}'
+    try:
+        cnt = int(cache.get(cnt_key) or 0) + 1
+        cache.set(cnt_key, cnt, timeout=600)
+        if cnt >= 4:
+            until = timezone.now().timestamp() + 120.0
+            cache.set(f'nexus:face:cooldown:{ih}', until, timeout=125)
+            if email:
+                cache.set(f'nexus:face:cooldown:u:{hashlib.sha256(email.encode()).hexdigest()[:16]}', until, timeout=125)
+        return cnt
+    except Exception:
+        return 1
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
@@ -3052,19 +3091,20 @@ def face_challenge(r):
         op = 'login'
     nonce = secrets.token_urlsafe(24)
     eng, model = get_configured_engine()
-    # Pre-warm ONNX / DeepFace model in background while user camera opens
     threading.Thread(target=warm_active_engine, daemon=True).start()
     r.session['face_challenge'] = {
         'nonce': nonce,
         'op': op,
-        'expires': timezone.now().timestamp() + 90,
+        'ip_hash': hash_ip(client_ip(r)),
+        'is_active_step_up': False,
+        'expires': timezone.now().timestamp() + 75,
     }
     return Response({
         'challenge': nonce,
         'op': op,
         'engine': eng,
         'model_name': model,
-        'expires_in': 90,
+        'expires_in': 75,
     })
 
 
@@ -3142,26 +3182,26 @@ def face_enroll(r):
         return error('Recent authentication required. Confirm your password first.', 403)
     if not bool(r.data.get('consent', False)):
         return error('Explicit user consent is required before storing encrypted facial embeddings.')
-    ok_chal, chal_err = _consume_face_challenge(r, 'enroll', require_when_present=False)
+    ok_chal, chal_err, _ = _consume_face_challenge(r, 'enroll', require_always=True)
     if not ok_chal:
         return error(chal_err, 400)
 
     allow_login = bool(r.data.get('allow_login', True))
     raw_frames = r.data.get('frames')
-    if isinstance(raw_frames, list) and raw_frames:
-        frames_list = [str(x) for x in raw_frames]
-        multi = len(frames_list) >= 2
-    else:
-        frames_list = [str(r.data.get('image', ''))]
-        multi = False
+    if not isinstance(raw_frames, list) or len(raw_frames) < 2:
+        return error('At least 2 consecutive live camera frames are required to enroll your Face ID.')
+    frames_list = [str(x) for x in raw_frames]
+    timestamps = r.data.get('frame_timestamps') if isinstance(r.data.get('frame_timestamps'), list) else None
 
     try:
         res = verify_burst_frames(
             frames_list,
             client_liveness=r.data.get('client_liveness') if isinstance(r.data.get('client_liveness'), dict) else None,
-            require_multi_frame=multi,
+            require_multi_frame=True,
             fast_login=False,
             include_photo=True,
+            frame_timestamps=timestamps,
+            record_replay=True,
         )
         enc = encrypt_template_payload(res['engine'], res['model_name'], res['embeddings'])
         enc_photo = encrypt_face_photo(res['photo_bytes']) if res.get('photo_bytes') else None
@@ -3222,11 +3262,15 @@ def face_login(r):
 
     if not PlatformSettings.get_solo().feature_face_auth:
         return error('Facial authentication is currently disabled by an administrator.', 403)
-    ok_chal, chal_err = _consume_face_challenge(r, 'login', require_when_present=True)
+    email = str(r.data.get('email', '')).strip().lower()
+    ok_cd, cd_err = _check_face_spoof_cooldown(r, email)
+    if not ok_cd:
+        return error(cd_err, 429)
+
+    ok_chal, chal_err, chal_state = _consume_face_challenge(r, 'login', require_always=True)
     if not ok_chal:
         return error(chal_err, 400)
 
-    email = str(r.data.get('email', '')).strip().lower()
     client_perf = r.data.get('perf') if isinstance(r.data.get('perf'), dict) else {}
     def _clean_ms(val):
         try:
@@ -3240,23 +3284,28 @@ def face_login(r):
     }
 
     raw_frames = r.data.get('frames')
-    if isinstance(raw_frames, list) and raw_frames:
-        frames_list = [str(x) for x in raw_frames]
-        multi = True
-    else:
-        frames_list = [str(r.data.get('image', ''))]
-        multi = False
+    if not isinstance(raw_frames, list) or len(raw_frames) < 2:
+        return error('Live multi-frame camera burst required. Single photographs are not accepted.', 400)
+    frames_list = [str(x) for x in raw_frames]
+    timestamps = r.data.get('frame_timestamps') if isinstance(r.data.get('frame_timestamps'), list) else None
+    active_action = (chal_state or {}).get('active_action') if (chal_state or {}).get('is_active_step_up') else None
+    locked_user_id = (chal_state or {}).get('matched_user_id') if (chal_state or {}).get('is_active_step_up') else None
 
     try:
         res = verify_burst_frames(
             frames_list,
             client_liveness=r.data.get('client_liveness') if isinstance(r.data.get('client_liveness'), dict) else None,
-            require_multi_frame=multi,
+            require_multi_frame=True,
             fast_login=True,
+            frame_timestamps=timestamps,
+            active_challenge_action=active_action,
+            record_replay=True,
         )
     except ValueError as e:
         msg = str(e)
-        is_spoof = 'Anti-spoofing' in msg or 'Static or replayed' in msg
+        low = msg.lower()
+        is_spoof = any(k in low for k in ('anti-spoofing', 'static or replayed', 'replayed camera', 'screen', 'printed', 'active liveness', 'suspicious capture'))
+        spoof_cnt = _record_face_spoof_counter(r, email) if is_spoof else 0
         record_login_and_session(
             r,
             User.objects.filter(username=email).first() if email else None,
@@ -3271,7 +3320,13 @@ def face_login(r):
             feature='face_auth',
             status='warning',
             status_code=400,
-            metadata={'reason': msg[:140], 'email_attempted': email[:150], 'perf': perf_meta},
+            metadata={
+                'reason': msg[:140],
+                'email_attempted': email[:150],
+                'active_action': active_action or 'passive',
+                'spoof_streak': spoof_cnt,
+                'perf': perf_meta,
+            },
         )
         return error(msg, 400)
     except Exception:
@@ -3331,13 +3386,68 @@ def face_login(r):
             status_code=401,
             metadata={'reason': 'threshold_mismatch', 'engine': active_eng, 'perf': perf_meta},
         )
-        return error('Face verification uncertain or did not match. Look directly at the camera in clear lighting.', 401)
+        return error('Face verification uncertain or did not match. Look directly at the camera or sign in via Email OTP / password.', 401)
     if not email and len(scored) > 1 and (scored[0][0] - scored[1][0]) < 0.08:
         return error('Multiple similar faces matched; enter your email address for targeted verification.', 401)
 
     best_score, best_cand = scored[0]
-    t_db_upd0 = _t.perf_counter()
     best_tpl = FaceTemplate.objects.select_related('user', 'user__profile').get(pk=best_cand['template_id'])
+    if locked_user_id and int(best_tpl.user_id) != int(locked_user_id):
+        _record_face_spoof_counter(r, best_tpl.user.email)
+        record_activity_event(
+            request=r,
+            user=best_tpl.user,
+            category='security',
+            action='security.face_spoof_blocked',
+            feature='face_auth',
+            status='warning',
+            status_code=400,
+            metadata={'reason': 'identity_swap_during_active_challenge', 'active_action': active_action},
+        )
+        return error('Face identity changed during active verification. Scan cancelled for security.', 400)
+
+    # Adaptive Active Liveness Step-Up BEFORE granting session
+    if res.get('needs_active_challenge') and not active_action:
+        act = pick_random_active_challenge()
+        step_nonce = secrets.token_urlsafe(24)
+        r.session['face_challenge'] = {
+            'nonce': step_nonce,
+            'op': 'login',
+            'ip_hash': hash_ip(client_ip(r)),
+            'is_active_step_up': True,
+            'active_action': act['action'],
+            'matched_user_id': best_tpl.user_id,
+            'expires': timezone.now().timestamp() + 40,
+        }
+        record_activity_event(
+            request=r,
+            user=best_tpl.user,
+            category='auth',
+            action='auth.face_stepup_required',
+            feature='face_auth',
+            status='info',
+            status_code=200,
+            metadata={
+                'active_action': act['action'],
+                'antispoof_detail': res.get('antispoof_detail') or {},
+            },
+        )
+        return Response({
+            'authenticated': False,
+            'requires_active_challenge': True,
+            'active_challenge': {
+                'challenge': step_nonce,
+                'action': act['action'],
+                'instruction': act['instruction'],
+                'hint': act['hint'],
+                'expires_in': 40,
+            },
+        })
+
+    if not res.get('liveness_verified'):
+        return error('Liveness could not be confirmed. Use Email OTP or password authentication.', 400)
+
+    t_db_upd0 = _t.perf_counter()
     best_tpl.last_verified_at = timezone.now()
     best_tpl.save(update_fields=['last_verified_at'])
 
@@ -3346,6 +3456,7 @@ def face_login(r):
     track = _track_session(r, best_tpl.user, auth_method='face_recognition')
     perf_meta['db_query_ms'] = round(perf_meta['db_query_ms'] + (_t.perf_counter() - t_db_upd0) * 1000.0, 2)
     perf_meta['total_server_ms'] = round((_t.perf_counter() - t_req0) * 1000.0, 2)
+    liveness_verdict = f"verified_active:{active_action}" if active_action else 'verified_passive'
 
     _audit(
         r,
@@ -3356,6 +3467,8 @@ def face_login(r):
             'engine': active_eng,
             'model_name': active_model,
             'antispoof_score': res['antispoof_score'],
+            'antispoof_detail': res.get('antispoof_detail') or {},
+            'liveness_verdict': liveness_verdict,
         },
         user=best_tpl.user,
     )
@@ -3373,6 +3486,8 @@ def face_login(r):
             'engine': active_eng,
             'model_name': active_model,
             'antispoof_score': res['antispoof_score'],
+            'antispoof_detail': res.get('antispoof_detail') or {},
+            'liveness_verdict': liveness_verdict,
             'perf': perf_meta,
         },
     )
@@ -3382,6 +3497,7 @@ def face_login(r):
         'engine': active_eng,
         'model_name': active_model,
         'antispoof_score': res['antispoof_score'],
+        'liveness_verdict': liveness_verdict,
         'device_id': track['device_id'],
         'user': profile_dict(best_tpl.user),
         'csrf': get_token(r),

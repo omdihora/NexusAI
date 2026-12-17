@@ -372,6 +372,7 @@ export default function AuthPage() {
           ? { image: payload, consent: faceConsent, allow_login: true }
           : {
               frames: payload.frames,
+              frame_timestamps: payload.frame_timestamps,
               image: payload.image,
               challenge: payload.challenge,
               client_liveness: payload.client_liveness,
@@ -412,16 +413,26 @@ export default function AuthPage() {
           : {
               email: email.trim(),
               frames: payload.frames,
+              frame_timestamps: payload.frame_timestamps,
               image: payload.image,
               challenge: payload.challenge,
               client_liveness: payload.client_liveness,
               perf: payload.perf,
             };
       const { data } = await rootHttp.post('/api/auth/face/login/', body, { signal: controller.signal });
+      if (data?.requires_active_challenge && data?.active_challenge) {
+        return {
+          requires_active_challenge: true,
+          active_challenge: data.active_challenge,
+        };
+      }
+      if (!data?.success || !data?.user) {
+        return false;
+      }
       if (data?.csrf) setCsrfToken(data.csrf);
       setFaceVerified(true);
       sessionStorage.removeItem('nexus_just_logged_out');
-      setNotice(`Face ID verified (${data.engine || 'arcface'}). Opening workspace…`);
+      setNotice(`Face ID verified (${data.liveness_verdict || data.engine || 'arcface'}). Opening workspace…`);
       const nextUser = data?.user || (await refreshMe());
       setTimeout(() => {
         setShowLoginCam(false);
@@ -599,6 +610,10 @@ export default function AuthPage() {
                         busy={busy}
                         onCapture={handleCameraLogin}
                         onClose={() => setShowLoginCam(false)}
+                        onFallbackAuth={() => {
+                          setShowLoginCam(false);
+                          setNotice('Use Email OTP or password below to sign in.');
+                        }}
                         externalError={error}
                         successState={faceVerified}
                       />

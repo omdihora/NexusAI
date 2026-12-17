@@ -1223,6 +1223,7 @@ def admin_security_logs(r):
         'login_success_24h': UserActivityEvent.objects.filter(created_at__gte=last_24h, action='auth.face_login').count(),
         'login_failed_24h': UserActivityEvent.objects.filter(created_at__gte=last_24h, action='auth.face_login_failed').count(),
         'spoof_blocked_24h': UserActivityEvent.objects.filter(created_at__gte=last_24h, action='security.face_spoof_blocked').count(),
+        'stepup_challenges_24h': UserActivityEvent.objects.filter(created_at__gte=last_24h, action='auth.face_stepup_required').count(),
         'passkeys_active': PasskeyCredential.objects.filter(is_active=True).count(),
     }
 
