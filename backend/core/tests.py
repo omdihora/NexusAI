@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from types import SimpleNamespace
@@ -2021,3 +2022,291 @@ class UniversalWebSearchAndGroundingTests(TestCase):
         adm_stats = ca.get('/api/v1/admin/ai-analytics/').json()['web_search_analytics']
         self.assertGreaterEqual(adm_stats['news_searches'], 1)
         self.assertGreaterEqual(adm_stats['rejected_outdated_total'], 1)
+
+
+
+class DeviceDetectionAndSessionMonitoringTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.user = User.objects.create_user(
+            username='dev_user@example.com',
+            email='dev_user@example.com',
+            first_name='Dev User',
+            password='StrongPassword123!',
+            is_active=True,
+        )
+        UserProfile.objects.update_or_create(
+            user=self.user,
+            defaults={'email_verified': True, 'role': 'user'},
+        )
+        self.other_user = User.objects.create_user(
+            username='other_dev@example.com',
+            email='other_dev@example.com',
+            first_name='Other User',
+            password='StrongPassword123!',
+            is_active=True,
+        )
+        UserProfile.objects.update_or_create(
+            user=self.other_user,
+            defaults={'email_verified': True, 'role': 'user'},
+        )
+        self.admin = User.objects.create_user(
+            username='dev_admin@example.com',
+            email='dev_admin@example.com',
+            first_name='Sec Admin',
+            password='StrongAdminPassword123!',
+            is_active=True,
+            is_staff=True,
+        )
+        UserProfile.objects.update_or_create(
+            user=self.admin,
+            defaults={'email_verified': True, 'role': 'admin'},
+        )
+
+    def test_cross_platform_ua_and_client_hints_parsing_never_fabricates(self):
+        from django.test import RequestFactory
+        from apps.accounts.device_tracker import parse_device_metadata
+
+        rf = RequestFactory()
+
+        # 1. Android reduced Chromium UA ('K' placeholder should become 'Not Available')
+        r_android_reduced = rf.post(
+            '/api/v1/auth/login/',
+            HTTP_USER_AGENT='Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+            HTTP_X_NEXUS_DEVICE_META=json.dumps({
+                'screen_resolution': '412x915',
+                'browser_language': 'en-IN',
+                'timezone': 'Asia/Kolkata',
+                'imei': '999999999999999',
+                'mac_address': 'AA:BB:CC:DD:EE:FF',
+            }),
+        )
+        m1 = parse_device_metadata(r_android_reduced)
+        self.assertEqual(m1['device_category'], 'Mobile')
+        self.assertEqual(m1['device_model'], 'Not Available')
+        self.assertEqual(m1['os_name'], 'Android')
+        self.assertEqual(m1['browser_name'], 'Chrome Mobile')
+        self.assertEqual(m1['screen_resolution'], '412x915')
+        self.assertNotIn('imei', str(m1['client_hints']).lower())
+
+        # 2. Android with Client Hints model
+        r_android_ch = rf.post(
+            '/api/v1/auth/login/',
+            HTTP_USER_AGENT='Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+            HTTP_SEC_CH_UA_MODEL='"Pixel 8"',
+            HTTP_SEC_CH_UA_PLATFORM='"Android"',
+            HTTP_SEC_CH_UA_PLATFORM_VERSION='"14.0.0"',
+        )
+        m2 = parse_device_metadata(r_android_ch)
+        self.assertEqual(m2['device_category'], 'Mobile')
+        self.assertEqual(m2['device_model'], 'Pixel 8')
+        self.assertEqual(m2['os_version'], '14.0.0')
+
+        # 3. iPhone iOS Safari
+        r_ios = rf.post(
+            '/api/v1/auth/login/',
+            HTTP_USER_AGENT='Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+        )
+        m3 = parse_device_metadata(r_ios)
+        self.assertEqual(m3['device_category'], 'Mobile')
+        self.assertEqual(m3['device_brand'], 'Apple')
+        self.assertEqual(m3['device_model'], 'iPhone')
+        self.assertEqual(m3['os_name'], 'iOS')
+        self.assertEqual(m3['browser_name'], 'Safari')
+
+        # 4. iPad Tablet
+        r_ipad = rf.post(
+            '/api/v1/auth/login/',
+            HTTP_USER_AGENT='Mozilla/5.0 (iPad; CPU OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+        )
+        m4 = parse_device_metadata(r_ipad)
+        self.assertEqual(m4['device_category'], 'Tablet')
+        self.assertEqual(m4['device_brand'], 'Apple')
+        self.assertEqual(m4['device_model'], 'iPad')
+
+        # 5. Windows 11 Desktop Edge via Client Hints
+        r_win11 = rf.post(
+            '/api/v1/auth/login/',
+            HTTP_USER_AGENT='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0',
+            HTTP_SEC_CH_UA_PLATFORM='"Windows"',
+            HTTP_SEC_CH_UA_PLATFORM_VERSION='"15.0.0"',
+        )
+        m5 = parse_device_metadata(r_win11)
+        self.assertEqual(m5['device_category'], 'Desktop')
+        self.assertEqual(m5['os_name'], 'Windows')
+        self.assertEqual(m5['os_version'], '11')
+        self.assertEqual(m5['browser_name'], 'Microsoft Edge')
+
+        # 6. macOS Firefox + Linux Chrome
+        r_mac = rf.post(
+            '/api/v1/auth/login/',
+            HTTP_USER_AGENT='Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:131.0) Gecko/20100101 Firefox/131.0',
+        )
+        m6 = parse_device_metadata(r_mac)
+        self.assertEqual(m6['device_category'], 'Desktop')
+        self.assertEqual(m6['os_name'], 'macOS')
+        self.assertEqual(m6['browser_name'], 'Firefox')
+
+        r_linux = rf.post(
+            '/api/v1/auth/login/',
+            HTTP_USER_AGENT='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36',
+        )
+        m7 = parse_device_metadata(r_linux)
+        self.assertEqual(m7['device_category'], 'Desktop')
+        self.assertEqual(m7['os_name'], 'Linux')
+        self.assertEqual(m7['device_brand'], 'Not Available')
+        self.assertEqual(m7['device_model'], 'Not Available')
+
+    def test_end_to_end_device_recognition_heartbeat_logout_rbac_and_exports(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from django.utils import timezone
+        from apps.accounts.models import LoginHistory, UserDevice, UserSession
+
+        did_win = 'win_desktop_device_token_123456'
+        did_ios = 'ios_iphone_device_token_789012'
+        did_tab = 'ipad_tablet_device_token_345678'
+
+        ua_win = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36'
+        ua_ios = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1'
+        ua_tab = 'Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1'
+
+        # 1. First login on Windows Desktop (no new-device alert on brand new user's very first device)
+        c1 = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf1 = c1.get('/api/v1/auth/bootstrap/', HTTP_X_NEXUS_DEVICE_ID=did_win, HTTP_USER_AGENT=ua_win).json()['csrf']
+        with patch('apps.accounts.device_tracker.send_nexus_email') as mock_mail:
+            r1 = c1.post(
+                '/api/v1/auth/login/',
+                {'email': 'dev_user@example.com', 'password': 'StrongPassword123!'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf1,
+                HTTP_X_NEXUS_DEVICE_ID=did_win,
+                HTTP_X_NEXUS_DEVICE_META=json.dumps({'screen_resolution': '1920x1080', 'browser_language': 'en-US', 'timezone': 'America/New_York'}),
+                HTTP_USER_AGENT=ua_win,
+            )
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r1.json()['device_id'], did_win)
+            mock_mail.assert_not_called()
+
+        # Heartbeat updates last_active_at and last_path
+        csrf1b = c1.get('/api/v1/auth/bootstrap/').json()['csrf']
+        hb = c1.post('/api/v1/auth/heartbeat/', {'path': '/app/chat'}, format='json', HTTP_X_CSRFTOKEN=csrf1b)
+        self.assertEqual(hb.status_code, 200)
+        us_win = UserSession.objects.get(user=self.user, device__device_id=did_win)
+        self.assertEqual(us_win.status, 'active')
+        self.assertEqual(us_win.last_path, '/app/chat')
+
+        # 2. Second login on brand new iOS device -> flags is_new_device & triggers new-device alert email
+        c2 = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf2 = c2.get('/api/v1/auth/bootstrap/', HTTP_X_NEXUS_DEVICE_ID=did_ios, HTTP_USER_AGENT=ua_ios).json()['csrf']
+        with patch('apps.accounts.device_tracker.send_nexus_email', return_value={'provider': 'console', 'mode': 'testing', 'resend_email_id': '', 'credits_used': 0}) as mock_mail:
+            r2 = c2.post(
+                '/api/v1/auth/login/',
+                {'email': 'dev_user@example.com', 'password': 'StrongPassword123!'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf2,
+                HTTP_X_NEXUS_DEVICE_ID=did_ios,
+                HTTP_X_NEXUS_DEVICE_META=json.dumps({'screen_resolution': '393x852', 'browser_language': 'en-IN', 'timezone': 'Asia/Kolkata'}),
+                HTTP_USER_AGENT=ua_ios,
+            )
+            self.assertEqual(r2.status_code, 200)
+            self.assertEqual(mock_mail.call_count, 1)
+
+        lh_ios = LoginHistory.objects.filter(user=self.user, device__device_id=did_ios).first()
+        self.assertIsNotNone(lh_ios)
+        self.assertTrue(lh_ios.is_new_device)
+        self.assertEqual(lh_ios.device_brand, 'Apple')
+        self.assertEqual(lh_ios.device_model, 'iPhone')
+
+        # 3. Third login reusing did_ios -> recognized device, login_count incremented, no duplicate email alert
+        c2_again = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf2a = c2_again.get('/api/v1/auth/bootstrap/', HTTP_X_NEXUS_DEVICE_ID=did_ios, HTTP_USER_AGENT=ua_ios).json()['csrf']
+        with patch('apps.accounts.device_tracker.send_nexus_email') as mock_mail_again:
+            r2a = c2_again.post(
+                '/api/v1/auth/login/',
+                {'email': 'dev_user@example.com', 'password': 'StrongPassword123!'},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf2a,
+                HTTP_X_NEXUS_DEVICE_ID=did_ios,
+                HTTP_USER_AGENT=ua_ios,
+            )
+            self.assertEqual(r2a.status_code, 200)
+            mock_mail_again.assert_not_called()
+        dev_ios_obj = UserDevice.objects.get(user=self.user, device_id=did_ios)
+        self.assertEqual(dev_ios_obj.login_count, 2)
+
+        # Logout on c2_again marks UserSession as logged_out with logout_at timestamp
+        csrf2_out = c2_again.get('/api/v1/auth/bootstrap/').json()['csrf']
+        r_out = c2_again.post('/api/v1/auth/logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf2_out)
+        self.assertEqual(r_out.status_code, 200)
+        self.assertTrue(UserSession.objects.filter(user=self.user, device=dev_ios_obj, status='logged_out', logout_at__isnull=False).exists())
+
+        # Tablet user login for KPI distribution coverage
+        ctab = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        cs_tab = ctab.get('/api/v1/auth/bootstrap/', HTTP_X_NEXUS_DEVICE_ID=did_tab, HTTP_USER_AGENT=ua_tab).json()['csrf']
+        rtab = ctab.post(
+            '/api/v1/auth/login/',
+            {'email': 'other_dev@example.com', 'password': 'StrongPassword123!'},
+            format='json',
+            HTTP_X_CSRFTOKEN=cs_tab,
+            HTTP_X_NEXUS_DEVICE_ID=did_tab,
+            HTTP_USER_AGENT=ua_tab,
+        )
+        self.assertEqual(rtab.status_code, 200)
+
+        # 4. Self-service access & RBAC isolation checks
+        self.assertEqual(c1.get('/api/v1/admin/devices-activity/').status_code, 403)
+        self.assertEqual(c1.post(f'/api/v1/admin/users/{self.other_user.id}/force-logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf1b).status_code, 403)
+
+        my_devs = c1.get('/api/v1/auth/devices/').json()
+        self.assertGreaterEqual(len(my_devs['devices']), 2)
+        other_dev_pk = UserDevice.objects.get(user=self.other_user, device_id=did_tab).id
+        self.assertEqual(c1.delete(f'/api/v1/auth/devices/{other_dev_pk}/', HTTP_X_CSRFTOKEN=csrf1b).status_code, 404)
+
+        # Self revoke other session (c2's session on c1)
+        other_my_sess = UserSession.objects.filter(user=self.user, device__device_id=did_ios, status='active').first()
+        self.assertEqual(c1.post(f'/api/v1/auth/sessions/{other_my_sess.id}/revoke/', {}, format='json', HTTP_X_CSRFTOKEN=csrf1b).status_code, 200)
+        self.assertIn(c2.get('/api/v1/auth/sessions/').status_code, (401, 403))  # Revoked session blocked immediately
+        self.assertFalse(c2.get('/api/auth/me/').json()['authenticated'])
+
+        # 5. Admin Devices & Login Activity API, Filters, Force Logout, Export & Retention Purge
+        ca = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf_a = ca.get('/api/v1/auth/bootstrap/').json()['csrf']
+        self.assertEqual(ca.post('/api/v1/admin/auth/login/', {'email': 'dev_admin@example.com', 'password': 'StrongAdminPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf_a).status_code, 200)
+
+        adm_res = ca.get('/api/v1/admin/devices-activity/?tab=logins')
+        self.assertEqual(adm_res.status_code, 200)
+        adm_json = adm_res.json()
+        self.assertGreaterEqual(adm_json['kpis']['mobile_users'], 1)
+        self.assertGreaterEqual(adm_json['kpis']['desktop_users'], 1)
+        self.assertGreaterEqual(adm_json['kpis']['tablet_users'], 1)
+        self.assertGreaterEqual(adm_json['kpis']['new_devices'], 1)
+
+        # Filter by device_type=Tablet returns other_user's iPad login
+        tab_filtered = ca.get('/api/v1/admin/devices-activity/?tab=devices&device_type=Tablet').json()
+        self.assertTrue(any(d['user_email'] == 'other_dev@example.com' and d['device_model'] == 'iPad' for d in tab_filtered['results']))
+
+        # Per-user drawer includes devices, user_sessions, device_login_history
+        u_detail = ca.get(f'/api/v1/admin/users/{self.user.id}/').json()
+        self.assertGreaterEqual(len(u_detail['devices']), 2)
+        self.assertGreaterEqual(len(u_detail['user_sessions']), 2)
+        self.assertGreaterEqual(len(u_detail['device_login_history']), 3)
+
+        # Admin force logout terminates c1's Windows session
+        csrf_a2 = ca.get('/api/v1/auth/bootstrap/').json()['csrf']
+        fl_res = ca.post(f'/api/v1/admin/users/{self.user.id}/force-logout/', {}, format='json', HTTP_X_CSRFTOKEN=csrf_a2)
+        self.assertEqual(fl_res.status_code, 200)
+        self.assertIn(c1.get('/api/v1/auth/devices/').status_code, (401, 403))
+        self.assertFalse(c1.get('/api/auth/me/').json()['authenticated'])
+
+        # CSV & XLSX export endpoints
+        self.assertEqual(ca.get('/api/v1/admin/export/?report=devices&file_format=csv').status_code, 200)
+        self.assertEqual(ca.get('/api/v1/admin/export/?report=logins&file_format=xlsx').status_code, 200)
+
+        # Retention purge cleans old closed records without deleting active sessions
+        old_dt = timezone.now() - timedelta(days=365)
+        LoginHistory.objects.filter(id=lh_ios.id).update(login_at=old_dt)
+        purge_res = ca.post('/api/v1/admin/retention/purge/', {}, format='json', HTTP_X_CSRFTOKEN=csrf_a2)
+        self.assertEqual(purge_res.status_code, 200)
+        self.assertGreaterEqual(purge_res.json()['deleted_login_history'], 1)

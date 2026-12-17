@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, rootHttp, setCsrfToken } from '../services/api';
+import { primeHighEntropyHints, syncDeviceIdFromServer } from '../utils/deviceMeta';
 
 const AuthContext = createContext(null);
 
@@ -22,8 +23,10 @@ export function AuthProvider({ children }) {
 
   const bootstrap = useCallback(async () => {
     try {
+      await primeHighEntropyHints();
       const res = await api('auth/bootstrap/');
       if (res.csrf) setCsrfToken(res.csrf);
+      if (res.device_id) syncDeviceIdFromServer(res.device_id);
       if (res.platform_features) setPlatformFeatures(res.platform_features);
       setUser(res.user);
     } catch {
@@ -43,6 +46,29 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     bootstrap();
   }, [bootstrap]);
+
+  // Free-tier optimized visibility-aware 60s heartbeat updating UserSession.last_active_at
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    let cancelled = false;
+    const sendHeartbeat = () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      api('auth/heartbeat/', {
+        method: 'POST',
+        data: { path: window.location?.pathname || '/app' },
+      }).catch(() => {});
+    };
+    const id = window.setInterval(sendHeartbeat, 60000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') sendHeartbeat();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [user?.id]);
 
   const logout = useCallback(async () => {
     try {

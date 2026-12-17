@@ -11,12 +11,16 @@ import {
   Globe,
   Laptop,
   LogIn,
+  LogOut,
   MessageSquare,
+  Monitor,
   Search,
   Shield,
   ShieldAlert,
   Sliders,
+  Smartphone,
   Sparkles,
+  Tablet,
   Trash2,
   X,
 } from 'lucide-react';
@@ -41,6 +45,7 @@ const USER_TABS = [
   { id: 'files', label: 'File Activity', icon: FileText },
   { id: 'navigation', label: 'Navigation History', icon: Compass },
   { id: 'logins', label: 'Login History', icon: LogIn },
+  { id: 'devices', label: 'Devices', icon: Smartphone },
   { id: 'sessions', label: 'Sessions', icon: Laptop },
   { id: 'security', label: 'Security Logs', icon: ShieldAlert },
   { id: 'analytics', label: 'Usage Analytics', icon: BarChart3 },
@@ -161,6 +166,32 @@ export default function AdminUserDrawer({ userId, actorRole, onClose, onUserMuta
       const res = await api(`admin/sessions/${metaId}/revoke/`, 'POST', {});
       setNotice(res.message);
       await load();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const handleRevokeTrackedSession = async (sessionId) => {
+    setError('');
+    setNotice('');
+    try {
+      const res = await api(`admin/device-sessions/${sessionId}/revoke/`, 'POST', {});
+      setNotice(res.message);
+      await load();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const handleForceLogoutAll = async () => {
+    if (!window.confirm('Force sign out ALL active sessions for this user?')) return;
+    setError('');
+    setNotice('');
+    try {
+      const res = await api(`admin/users/${userId}/force-logout/`, 'POST', {});
+      setNotice(res.message);
+      await load();
+      onUserMutated?.();
     } catch (e) {
       setError(e.message);
     }
@@ -606,33 +637,169 @@ export default function AdminUserDrawer({ userId, actorRole, onClose, onUserMuta
               )}
 
               {subTab === 'navigation' && renderEventList(data.navigation_history, 'No navigation or feature events recorded.')}
-              {subTab === 'logins' && renderEventList(data.login_history, 'No login or account modification events recorded.')}
+              {subTab === 'logins' && (
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-semibold">Structured Device Login History</h3>
+                    {!(data.device_login_history || []).length ? (
+                      <div className="text-xs nexus-muted py-3">No device login history recorded yet.</div>
+                    ) : (
+                      (data.device_login_history || []).map((lh) => {
+                        const DevIcon = lh.device_category === 'Mobile' ? Smartphone : lh.device_category === 'Tablet' ? Tablet : Monitor;
+                        const modelStr = [lh.device_brand, lh.device_model].filter((x) => x && x !== 'Not Available').join(' ');
+                        return (
+                          <div key={`dlh-${lh.id}`} className="p-3 rounded-xl nexus-card border text-xs flex items-start justify-between gap-3">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <DevIcon className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                              <div className="space-y-0.5 min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="px-2 py-0.5 rounded bg-violet-500/15 text-violet-300 text-[10px] font-semibold uppercase">{(lh.auth_method || '').replace('_', ' ')}</span>
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${lh.outcome === 'success' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'}`}>{lh.outcome}</span>
+                                  {lh.is_new_device && <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px]">New Device</span>}
+                                  {lh.is_suspicious && <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">Suspicious</span>}
+                                  <span className="font-medium">{modelStr || `${lh.os_name} ${lh.device_category}`}</span>
+                                </div>
+                                <div className="text-[11px] nexus-muted">
+                                  OS: {lh.os_name} {lh.os_version} · Browser: {lh.browser_name} {lh.browser_version} · Screen: {lh.screen_resolution} · {lh.browser_language} ({lh.timezone})
+                                </div>
+                                <div className="text-[11px] nexus-muted">
+                                  Location: {lh.approx_location} {lh.suspicious_reason ? `· Alert: ${lh.suspicious_reason}` : ''}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-[11px] nexus-muted text-right shrink-0">
+                              <div>In: {fmtDate(lh.login_at)}</div>
+                              {lh.logout_at && <div>Out: {fmtDate(lh.logout_at)}</div>}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-semibold">Authentication Audit Events</h3>
+                    {renderEventList(data.login_history, 'No auth modification events recorded.')}
+                  </div>
+                </div>
+              )}
+
+              {subTab === 'devices' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="text-xs nexus-muted">
+                      Recognized browsers &amp; devices (unverified client-reported specs; restricted fields show Not Available).
+                    </div>
+                    {canWrite && (
+                      <button type="button" onClick={handleForceLogoutAll} className="px-3 py-1 rounded-xl border border-amber-500/40 text-amber-300 hover:bg-amber-500/15 text-xs inline-flex items-center gap-1">
+                        <LogOut className="w-3.5 h-3.5" /> Force Logout All Sessions
+                      </button>
+                    )}
+                  </div>
+                  {(data.devices || []).length === 0 ? (
+                    <div className="text-xs nexus-muted py-6 text-center">No recognized devices recorded yet.</div>
+                  ) : (
+                    (data.devices || []).map((d) => {
+                      const DevIcon = d.device_category === 'Mobile' ? Smartphone : d.device_category === 'Tablet' ? Tablet : Monitor;
+                      const modelStr = [d.device_brand, d.device_model].filter((x) => x && x !== 'Not Available').join(' ');
+                      return (
+                        <div key={`dev-${d.id}`} className="p-3.5 rounded-xl nexus-card border text-xs flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <DevIcon className="w-5 h-5 text-violet-400 shrink-0 mt-0.5" />
+                            <div className="space-y-1 min-w-0">
+                              <div className="font-semibold flex items-center gap-2 flex-wrap">
+                                <span>{d.device_category} · {modelStr || 'Model Not Available'}</span>
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] ${d.active_sessions > 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-500/20 text-slate-300'}`}>
+                                  {d.active_sessions > 0 ? `${d.active_sessions} Active` : 'Inactive'}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-slate-500/15 nexus-muted text-[10px]">Client Reported</span>
+                              </div>
+                              <div className="text-[11px] nexus-muted">
+                                OS: {d.os_name} ({d.os_version}) · Browser: {d.browser_name} ({d.browser_version})
+                              </div>
+                              <div className="text-[11px] nexus-muted">
+                                Screen: {d.screen_resolution} · Language: {d.browser_language} · Timezone: {d.timezone} · Location: {d.last_approx_location}
+                              </div>
+                              <div className="text-[10px] font-mono nexus-muted">
+                                First Login: {fmtDate(d.first_login_at)} · Last Login: {fmtDate(d.last_login_at)} · Total Logins: {d.login_count}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
 
               {subTab === 'sessions' && (
                 <div className="space-y-2">
-                  {(data.sessions || []).map((s) => (
-                    <div key={s.id} className="p-3 rounded-xl nexus-card border text-xs flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-medium flex items-center gap-2">
-                          <Globe className="w-3.5 h-3.5 text-cyan-400" />
-                          {s.browser} on {s.os} ({s.device_type}) · {s.approx_location}
+                  <div className="flex justify-end">
+                    {canWrite && (
+                      <button type="button" onClick={handleForceLogoutAll} className="px-3 py-1 rounded-xl border border-amber-500/40 text-amber-300 hover:bg-amber-500/15 text-xs inline-flex items-center gap-1">
+                        <LogOut className="w-3.5 h-3.5" /> Force Logout All
+                      </button>
+                    )}
+                  </div>
+                  {(data.user_sessions || []).length > 0 ? (
+                    (data.user_sessions || []).map((s) => {
+                      const DevIcon = s.device_category === 'Mobile' ? Smartphone : s.device_category === 'Tablet' ? Tablet : Monitor;
+                      const modelStr = [s.device_brand, s.device_model].filter((x) => x && x !== 'Not Available').join(' ');
+                      return (
+                        <div key={`us-${s.id}`} className="p-3 rounded-xl nexus-card border text-xs flex items-center justify-between gap-2">
+                          <div className="flex items-start gap-2.5">
+                            <DevIcon className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                            <div>
+                              <div className="font-medium flex items-center gap-2 flex-wrap">
+                                <span>{s.browser_name} {s.browser_version} on {s.os_name} {s.os_version} ({s.device_category})</span>
+                                {modelStr && <span className="nexus-muted">· {modelStr}</span>}
+                                <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 text-[10px] uppercase">{(s.auth_method || '').replace('_', ' ')}</span>
+                              </div>
+                              <div className="text-[11px] nexus-muted mt-0.5">
+                                {s.approx_location} · Path: <span className="font-mono">{s.last_path || '/'}</span> · Duration: {Math.round((s.duration_seconds || 0) / 60)} min
+                              </div>
+                              <div className="text-[11px] nexus-muted">
+                                Login: {fmtDate(s.login_at)} · Last active: {fmtDate(s.last_active_at)} {s.logout_at ? `· Ended: ${fmtDate(s.logout_at)}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] uppercase ${s.status === 'active' ? (s.is_online ? 'bg-emerald-500/20 text-emerald-300' : 'bg-cyan-500/20 text-cyan-300') : s.status === 'revoked' ? 'bg-rose-500/20 text-rose-300' : 'bg-slate-500/20 text-slate-300'}`}>
+                              {s.status === 'active' ? (s.is_online ? 'Active (Online)' : 'Active') : s.status}
+                            </span>
+                            {s.status === 'active' && canWrite && (
+                              <button type="button" onClick={() => handleRevokeTrackedSession(s.id)} className="px-2.5 py-1 rounded-lg border border-rose-500/40 text-rose-300 text-[11px]">
+                                Revoke
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <div className="text-[11px] nexus-muted mt-0.5">
-                          Last path: <span className="font-mono">{s.last_path || '/'}</span> · Duration: {Math.round((s.duration_seconds || 0) / 60)} min · Last seen: {fmtDate(s.last_seen_at)}
+                      );
+                    })
+                  ) : (
+                    (data.sessions || []).map((s) => (
+                      <div key={s.id} className="p-3 rounded-xl nexus-card border text-xs flex items-center justify-between gap-2">
+                        <div>
+                          <div className="font-medium flex items-center gap-2">
+                            <Globe className="w-3.5 h-3.5 text-cyan-400" />
+                            {s.browser} on {s.os} ({s.device_type}) · {s.approx_location}
+                          </div>
+                          <div className="text-[11px] nexus-muted mt-0.5">
+                            Last path: <span className="font-mono">{s.last_path || '/'}</span> · Duration: {Math.round((s.duration_seconds || 0) / 60)} min · Last seen: {fmtDate(s.last_seen_at)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] ${s.is_revoked ? 'bg-rose-500/20 text-rose-300' : s.is_online ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-500/20 text-slate-300'}`}>
+                            {s.is_revoked ? 'Revoked' : s.is_online ? 'Online' : 'Idle'}
+                          </span>
+                          {!s.is_revoked && canWrite && (
+                            <button type="button" onClick={() => handleRevokeSession(s.id)} className="px-2.5 py-1 rounded-lg border border-rose-500/40 text-rose-300 text-[11px]">
+                              Revoke
+                            </button>
+                          )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] ${s.is_revoked ? 'bg-rose-500/20 text-rose-300' : s.is_online ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-500/20 text-slate-300'}`}>
-                          {s.is_revoked ? 'Revoked' : s.is_online ? 'Online' : 'Idle'}
-                        </span>
-                        {!s.is_revoked && canWrite && (
-                          <button type="button" onClick={() => handleRevokeSession(s.id)} className="px-2.5 py-1 rounded-lg border border-rose-500/40 text-rose-300 text-[11px]">
-                            Revoke
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                    ))
+                  )}
                 </div>
               )}
 

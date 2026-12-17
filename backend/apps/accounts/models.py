@@ -127,3 +127,141 @@ class FaceTemplate(models.Model):
 
     def __str__(self):
         return f'FaceTemplate({self.user.email}, {self.engine}:{self.model_name})'
+
+
+class UserDevice(models.Model):
+    """
+    Recognized browser/device records linked to a user via a cryptographically random
+    first-party identifier (no invasive hardware fingerprinting).
+    All reported device metadata is treated as unverified client-reported info.
+    """
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='devices')
+    device_id = models.CharField(max_length=64, db_index=True)
+    device_category = models.CharField(max_length=24, default='Unknown', db_index=True)
+    device_brand = models.CharField(max_length=80, default='Not Available')
+    device_model = models.CharField(max_length=120, default='Not Available')
+    os_name = models.CharField(max_length=64, default='Unknown', db_index=True)
+    os_version = models.CharField(max_length=64, default='Not Available')
+    browser_name = models.CharField(max_length=64, default='Unknown', db_index=True)
+    browser_version = models.CharField(max_length=64, default='Not Available')
+    screen_resolution = models.CharField(max_length=32, default='Not Available')
+    browser_language = models.CharField(max_length=32, default='Unknown')
+    timezone = models.CharField(max_length=64, default='UTC')
+    user_agent = models.CharField(max_length=512, blank=True)
+    client_hints = models.JSONField(default=dict, blank=True)
+    metadata_verified = models.BooleanField(default=False)
+    is_trusted = models.BooleanField(default=False)
+    login_count = models.PositiveIntegerField(default=1)
+    first_login_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    last_login_at = models.DateTimeField(auto_now=True, db_index=True)
+    last_ip_address = models.CharField(max_length=64, blank=True)
+    last_approx_location = models.CharField(max_length=120, blank=True)
+
+    class Meta:
+        db_table = 'user_devices'
+        ordering = ['-last_login_at', '-id']
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'device_id'], name='uniq_user_device_id'),
+        ]
+        indexes = [
+            models.Index(fields=['user', '-last_login_at']),
+            models.Index(fields=['device_category', '-last_login_at']),
+            models.Index(fields=['os_name', 'browser_name']),
+        ]
+
+
+class UserSession(models.Model):
+    """
+    Structured session lifecycle table tracking active/logged-out/revoked sessions,
+    auth method, device linkage, heartbeat last_active_at, and logout_at timestamps.
+    """
+    STATUS_CHOICES = [
+        ('active', 'Active'),
+        ('logged_out', 'Logged Out'),
+        ('revoked', 'Revoked'),
+        ('expired', 'Expired'),
+    ]
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='tracked_sessions')
+    device = models.ForeignKey(UserDevice, null=True, blank=True, on_delete=models.SET_NULL, related_name='sessions')
+    session_key = models.CharField(max_length=64, unique=True)
+    session_meta = models.OneToOneField(
+        UserSessionMeta,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='detailed_session',
+    )
+    auth_method = models.CharField(max_length=32, default='password', db_index=True)
+    status = models.CharField(max_length=24, choices=STATUS_CHOICES, default='active', db_index=True)
+    device_category = models.CharField(max_length=24, default='Unknown', db_index=True)
+    device_brand = models.CharField(max_length=80, default='Not Available')
+    device_model = models.CharField(max_length=120, default='Not Available')
+    os_name = models.CharField(max_length=64, default='Unknown')
+    os_version = models.CharField(max_length=64, default='Not Available')
+    browser_name = models.CharField(max_length=64, default='Unknown')
+    browser_version = models.CharField(max_length=64, default='Not Available')
+    screen_resolution = models.CharField(max_length=32, default='Not Available')
+    browser_language = models.CharField(max_length=32, default='Unknown')
+    timezone = models.CharField(max_length=64, default='UTC')
+    ip_address = models.CharField(max_length=64, blank=True)
+    approx_location = models.CharField(max_length=120, blank=True)
+    last_path = models.CharField(max_length=160, blank=True)
+    login_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    last_active_at = models.DateTimeField(auto_now=True, db_index=True)
+    logout_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+    class Meta:
+        db_table = 'user_sessions'
+        ordering = ['-last_active_at', '-id']
+        indexes = [
+            models.Index(fields=['user', 'status', '-last_active_at']),
+            models.Index(fields=['status', '-last_active_at']),
+            models.Index(fields=['device', '-login_at']),
+        ]
+
+
+class LoginHistory(models.Model):
+    """
+    Immutable per-attempt / per-device authentication audit ledger capturing device,
+    OS/browser specs, auth method, suspicious signals, and corresponding session.
+    """
+    user = models.ForeignKey(User, null=True, blank=True, on_delete=models.CASCADE, related_name='login_history')
+    device = models.ForeignKey(UserDevice, null=True, blank=True, on_delete=models.SET_NULL, related_name='logins')
+    user_session = models.ForeignKey(UserSession, null=True, blank=True, on_delete=models.SET_NULL, related_name='login_events')
+    user_name_snapshot = models.CharField(max_length=150, blank=True)
+    user_email_snapshot = models.CharField(max_length=150, blank=True, db_index=True)
+    auth_method = models.CharField(max_length=32, default='password', db_index=True)
+    outcome = models.CharField(max_length=24, default='success', db_index=True)
+    is_new_device = models.BooleanField(default=False, db_index=True)
+    is_suspicious = models.BooleanField(default=False, db_index=True)
+    suspicious_reason = models.CharField(max_length=200, blank=True)
+    session_key = models.CharField(max_length=64, blank=True, db_index=True)
+    device_category = models.CharField(max_length=24, default='Unknown', db_index=True)
+    device_brand = models.CharField(max_length=80, default='Not Available')
+    device_model = models.CharField(max_length=120, default='Not Available')
+    os_name = models.CharField(max_length=64, default='Unknown', db_index=True)
+    os_version = models.CharField(max_length=64, default='Not Available')
+    browser_name = models.CharField(max_length=64, default='Unknown', db_index=True)
+    browser_version = models.CharField(max_length=64, default='Not Available')
+    screen_resolution = models.CharField(max_length=32, default='Not Available')
+    browser_language = models.CharField(max_length=32, default='Unknown')
+    timezone = models.CharField(max_length=64, default='UTC')
+    ip_address = models.CharField(max_length=64, blank=True)
+    approx_location = models.CharField(max_length=120, blank=True)
+    user_agent = models.CharField(max_length=512, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    login_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    logout_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'login_history'
+        ordering = ['-login_at', '-id']
+        indexes = [
+            models.Index(fields=['user', '-login_at']),
+            models.Index(fields=['device', '-login_at']),
+            models.Index(fields=['outcome', '-login_at']),
+            models.Index(fields=['auth_method', '-login_at']),
+            models.Index(fields=['is_new_device', '-login_at']),
+            models.Index(fields=['is_suspicious', '-login_at']),
+        ]

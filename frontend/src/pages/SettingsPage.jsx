@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Camera, Check, Download, Edit3, KeyRound, Laptop, Palette, ScanFace, Settings, Shield, Sliders, Trash2, User } from 'lucide-react';
+import { Camera, Check, Download, Edit3, KeyRound, Laptop, Monitor, Palette, ScanFace, Settings, Shield, Sliders, Smartphone, Tablet, Trash2, User } from 'lucide-react';
 import FaceCamera from '../components/FaceCamera';
 import LanguageSelector from '../components/LanguageSelector';
 import ProtectedImage from '../components/ProtectedImage';
@@ -32,6 +32,8 @@ export default function SettingsPage({ onConversationsRefresh }) {
   const [showFaceCam, setShowFaceCam] = useState(false);
   const [faceConsent, setFaceConsent] = useState(true);
   const [sessions, setSessions] = useState([]);
+  const [devices, setDevices] = useState([]);
+  const [recentLogins, setRecentLogins] = useState([]);
   const [pkPassword, setPkPassword] = useState('');
   const [deviceName, setDeviceName] = useState('My Laptop Passkey');
   const [editingPkId, setEditingPkId] = useState(null);
@@ -45,13 +47,16 @@ export default function SettingsPage({ onConversationsRefresh }) {
   const [error, setError] = useState('');
 
   const loadSecurity = async () => {
-    const [pks, sess, face] = await Promise.all([
+    const [pks, sess, devRes, face] = await Promise.all([
       listPasskeys(),
       api('auth/sessions/'),
+      api('auth/devices/').catch(() => ({ devices: [], recent_logins: [] })),
       rootHttp.get('/api/auth/face/status/').then((r) => r.data),
     ]);
     setPasskeys(pks);
     setSessions(sess);
+    setDevices(devRes?.devices || []);
+    setRecentLogins(devRes?.recent_logins || []);
     setFaceStatus(face);
   };
 
@@ -186,6 +191,30 @@ export default function SettingsPage({ onConversationsRefresh }) {
     try {
       const res = await api('auth/sessions/logout-others/', 'POST', {});
       setNotice(res.message);
+      await loadSecurity();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleRevokeSession = async (sessionId) => {
+    setError('');
+    setNotice('');
+    try {
+      const res = await api(`auth/sessions/${sessionId}/revoke/`, 'POST', {});
+      setNotice(res.message || 'Session revoked.');
+      await loadSecurity();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleRemoveDevice = async (devicePk) => {
+    setError('');
+    setNotice('');
+    try {
+      const res = await api(`auth/devices/${devicePk}/`, 'DELETE');
+      setNotice(res.message || 'Device removed.');
       await loadSecurity();
     } catch (err) {
       setError(err.message);
@@ -635,16 +664,106 @@ export default function SettingsPage({ onConversationsRefresh }) {
                 </button>
               </div>
               <div className="space-y-2">
-                {sessions.map((s) => (
-                  <div key={s.id} className="p-3 rounded-xl nexus-surface border text-xs flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-medium truncate">{s.user_agent || 'Browser session'}</div>
-                      <div className="text-[11px] nexus-muted">IP: {s.ip_address || 'local'}</div>
+                {sessions.map((s) => {
+                  const DevIcon = s.device_category === 'Mobile' ? Smartphone : s.device_category === 'Tablet' ? Tablet : Monitor;
+                  const modelLabel = [s.device_brand, s.device_model].filter((x) => x && x !== 'Not Available').join(' ');
+                  return (
+                    <div key={s.id} className="p-3 rounded-xl nexus-surface border text-xs flex items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <DevIcon className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">
+                            {s.browser_name || 'Unknown'} {s.browser_version && s.browser_version !== 'Not Available' ? s.browser_version : ''} · {s.os_name || 'Unknown'} {s.os_version && s.os_version !== 'Not Available' ? s.os_version : ''}
+                          </div>
+                          <div className="text-[11px] nexus-muted truncate">
+                            {s.device_category || 'Unknown'} {modelLabel ? `· ${modelLabel}` : ''} · Method: {(s.auth_method || 'session').replace('_', ' ')} · {s.approx_location || 'Undisclosed'}
+                          </div>
+                          <div className="text-[11px] nexus-muted">
+                            Screen: {s.screen_resolution || 'Not Available'} · Active: {s.last_seen_at ? new Date(s.last_seen_at).toLocaleString() : '—'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {s.is_current ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[10px]">Current</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleRevokeSession(s.session_id || s.id)}
+                            className="px-2.5 py-1 rounded-lg border border-rose-500/40 text-rose-300 hover:bg-rose-500/10 text-[11px]"
+                          >
+                            Sign out
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    {s.is_current && <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[10px]">Current</span>}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
+            </div>
+
+            <div className="p-6 rounded-2xl nexus-card border space-y-3">
+              <div>
+                <h2 className="font-semibold text-base flex items-center gap-2">
+                  <Smartphone className="w-4 h-4 text-violet-400" /> Recognized Devices ({devices.length})
+                </h2>
+                <p className="text-[11px] nexus-muted mt-0.5">
+                  First-party browser device identifiers stored for your security. Client-reported device details show Not Available when restricted by your browser.
+                </p>
+              </div>
+              {devices.length === 0 ? (
+                <div className="text-xs nexus-muted">No recognized devices recorded yet.</div>
+              ) : (
+                <div className="space-y-2">
+                  {devices.map((d) => {
+                    const DevIcon = d.device_category === 'Mobile' ? Smartphone : d.device_category === 'Tablet' ? Tablet : Monitor;
+                    const modelLabel = [d.device_brand, d.device_model].filter((x) => x && x !== 'Not Available').join(' ');
+                    return (
+                      <div key={d.id} className="p-3 rounded-xl nexus-surface border text-xs flex items-center justify-between gap-3">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <DevIcon className="w-4 h-4 text-violet-400 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="font-medium flex items-center gap-2 flex-wrap">
+                              <span>{modelLabel || `${d.os_name} ${d.device_category}`}</span>
+                              {d.is_current && <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 text-[10px]">This Browser</span>}
+                            </div>
+                            <div className="text-[11px] nexus-muted">
+                              {d.os_name} ({d.os_version}) · {d.browser_name} ({d.browser_version}) · {d.screen_resolution} · {d.timezone}
+                            </div>
+                            <div className="text-[11px] nexus-muted">
+                              Logins: {d.login_count} · Active sessions: {d.active_sessions} · Last seen: {new Date(d.last_login_at).toLocaleString()}
+                            </div>
+                          </div>
+                        </div>
+                        {!d.is_current && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveDevice(d.id)}
+                            className="p-1.5 rounded-lg border border-rose-500/30 text-rose-300 hover:bg-rose-500/10 shrink-0"
+                            title="Remove device & sign out sessions"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {recentLogins.length > 0 && (
+                <div className="pt-2 border-t border-[var(--border-color)] space-y-1.5">
+                  <div className="text-xs font-medium">Recent Login Activity</div>
+                  {recentLogins.slice(0, 5).map((lh) => (
+                    <div key={lh.id} className="text-[11px] nexus-muted flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {lh.outcome.toUpperCase()} via {lh.auth_method.replace('_', ' ')} · {lh.browser_name} on {lh.os_name} ({lh.device_category}) · {lh.approx_location}
+                      </span>
+                      <span className="shrink-0">{new Date(lh.login_at).toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -702,8 +821,9 @@ export default function SettingsPage({ onConversationsRefresh }) {
                 </div>
               </div>
               <div className="p-3 rounded-xl nexus-surface border text-[11px] nexus-muted space-y-1">
-                <div>• What we record when consented: page paths, feature usage, session browser/OS, file metadata (name, type, byte size, pages), and permitted searches.</div>
-                <div>• Strictly NEVER collected or exposed: passwords, API keys, auth tokens, raw camera frames, biometric embeddings, private clipboard contents, keystrokes, or external browsing.</div>
+                <div>• What we record when consented: page paths, feature usage, file metadata (name, type, byte size, pages), and permitted searches.</div>
+                <div>• Security device &amp; session metadata: browser/OS names &amp; versions, device category/model (client-reported; shown as Not Available when restricted), screen resolution, language, timezone, random first-party device token, login/logout timestamps, and approximate security location.</div>
+                <div>• Strictly NEVER collected or exposed: IMEI, MAC addresses, hardware serial numbers, precise GPS coordinates without permission, invasive device fingerprints, passwords, API keys, auth tokens, raw camera frames, biometric embeddings, private clipboard contents, or keystrokes.</div>
               </div>
               <div>
                 <button

@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { getDeviceHeadersSync, syncDeviceIdFromServer } from '../utils/deviceMeta';
 
 const API_ORIGIN = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 const apiUrl = (path) => `${API_ORIGIN}${path}`;
@@ -101,6 +102,10 @@ function attachInterceptors(instance) {
       }
     }
     const method = (config.method || 'get').toLowerCase();
+    const devHeaders = getDeviceHeadersSync();
+    Object.entries(devHeaders).forEach(([k, v]) => {
+      if (v) config.headers[k] = v;
+    });
     if (['post', 'put', 'patch', 'delete'].includes(method)) {
       let tok = getCsrfToken();
       if (!tok && !String(config.url || '').includes('auth/bootstrap')) {
@@ -121,6 +126,9 @@ function attachInterceptors(instance) {
     (response) => {
       if (response?.data?.csrf) {
         csrfToken = response.data.csrf;
+      }
+      if (response?.data?.device_id) {
+        syncDeviceIdFromServer(response.data.device_id);
       }
       return response;
     },

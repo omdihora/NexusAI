@@ -134,11 +134,18 @@ _default_rp_id = urlparse(FRONTEND_URL).hostname or 'localhost'
 WEBAUTHN_RP_ID = os.getenv('WEBAUTHN_RP_ID') or _default_rp_id
 WEBAUTHN_ORIGIN = (os.getenv('WEBAUTHN_ORIGIN') or FRONTEND_URL).rstrip('/')
 
+from corsheaders.defaults import default_headers
+
 CORS_ALLOWED_ORIGINS = _split_origins(os.getenv('CORS_ALLOWED_ORIGINS', os.getenv('FRONTEND_URL', 'http://localhost:5173')))
 CORS_ALLOWED_ORIGIN_REGEXES = [
     r.strip() for r in os.getenv('CORS_ORIGIN_REGEXES', '').split(',') if r.strip()
 ]
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = [
+    *default_headers,
+    'x-nexus-device-id',
+    'x-nexus-device-meta',
+]
 CSRF_TRUSTED_ORIGINS = _split_origins(os.getenv('CSRF_TRUSTED_ORIGINS', os.getenv('FRONTEND_URL', 'http://localhost:5173')))
 if any('.vercel.app' in o for o in CORS_ALLOWED_ORIGINS) or RENDER_EXTERNAL_HOSTNAME:
     vercel_regex = r'^https://nexus-[a-z0-9-]+\.vercel\.app$'

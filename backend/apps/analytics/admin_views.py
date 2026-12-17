@@ -21,7 +21,8 @@ from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 
-from apps.accounts.models import FaceTemplate, PasskeyCredential, UserProfile, UserSessionMeta
+from apps.accounts.device_tracker import mark_session_ended
+from apps.accounts.models import FaceTemplate, LoginHistory, PasskeyCredential, UserDevice, UserProfile, UserSession, UserSessionMeta
 from apps.agents.models import AgentExecution
 from apps.analytics.models import APIUsageRecord, AdminAuditLog, EmailDeliveryLog, PlatformSettings, UserActivityEvent, WebSearchLog
 from services.web_search import get_cache_stats, get_circuit_snapshots, get_search_config
@@ -675,9 +676,12 @@ def admin_user_detail(r, user_id: int):
             changes['account_status'] = new_status
             if new_status != 'active':
                 # Instantly revoke all active sessions for this user
-                skeys = list(UserSessionMeta.objects.filter(user=target).values_list('session_key', flat=True))
+                skeys = set(UserSessionMeta.objects.filter(user=target).values_list('session_key', flat=True))
+                skeys.update(UserSession.objects.filter(user=target, status='active').values_list('session_key', flat=True))
                 UserSessionMeta.objects.filter(user=target).update(is_revoked=True)
-                Session.objects.filter(session_key__in=skeys).delete()
+                for sk in skeys:
+                    mark_session_ended(sk, status='revoked')
+                Session.objects.filter(session_key__in=list(skeys)).delete()
 
         if 'role' in r.data:
             new_role = str(r.data['role']).strip().lower()
@@ -924,6 +928,87 @@ def admin_user_detail(r, user_id: int):
                 })
         search_items.sort(key=lambda x: str(x['created_at']), reverse=True)
 
+    devices_qs = list(UserDevice.objects.filter(user=target).order_by('-last_login_at')[:50])
+    active_sess_counts = {}
+    for us_row in UserSession.objects.filter(user=target, status='active').values('device_id'):
+        did_fk = us_row.get('device_id')
+        if did_fk:
+            active_sess_counts[did_fk] = active_sess_counts.get(did_fk, 0) + 1
+    user_devices = [
+        {
+            'id': d.id,
+            'device_id': d.device_id,
+            'device_category': d.device_category,
+            'device_brand': d.device_brand,
+            'device_model': d.device_model,
+            'os_name': d.os_name,
+            'os_version': d.os_version,
+            'browser_name': d.browser_name,
+            'browser_version': d.browser_version,
+            'screen_resolution': d.screen_resolution,
+            'browser_language': d.browser_language,
+            'timezone': d.timezone,
+            'metadata_verified': d.metadata_verified,
+            'login_count': d.login_count,
+            'active_sessions': active_sess_counts.get(d.id, 0),
+            'first_login_at': d.first_login_at,
+            'last_login_at': d.last_login_at,
+            'last_approx_location': d.last_approx_location or 'Undisclosed / Proxy',
+        }
+        for d in devices_qs
+    ]
+    user_sessions_detailed = []
+    now_dt = timezone.now()
+    for us in UserSession.objects.select_related('device').filter(user=target).order_by('-last_active_at')[:40]:
+        end_ref = us.logout_at or us.last_active_at or now_dt
+        user_sessions_detailed.append({
+            'id': us.id,
+            'device_id': us.device.device_id if us.device else '',
+            'auth_method': us.auth_method,
+            'status': us.status,
+            'device_category': us.device_category,
+            'device_brand': us.device_brand,
+            'device_model': us.device_model,
+            'os_name': us.os_name,
+            'os_version': us.os_version,
+            'browser_name': us.browser_name,
+            'browser_version': us.browser_version,
+            'screen_resolution': us.screen_resolution,
+            'browser_language': us.browser_language,
+            'timezone': us.timezone,
+            'approx_location': us.approx_location or 'Undisclosed / Proxy',
+            'last_path': us.last_path,
+            'is_online': us.status == 'active' and us.last_active_at >= online_cutoff,
+            'duration_seconds': max(0, int((end_ref - us.login_at).total_seconds())),
+            'login_at': us.login_at,
+            'last_active_at': us.last_active_at,
+            'logout_at': us.logout_at,
+        })
+    device_login_history = [
+        {
+            'id': lh.id,
+            'auth_method': lh.auth_method,
+            'outcome': lh.outcome,
+            'is_new_device': lh.is_new_device,
+            'is_suspicious': lh.is_suspicious,
+            'suspicious_reason': lh.suspicious_reason,
+            'device_category': lh.device_category,
+            'device_brand': lh.device_brand,
+            'device_model': lh.device_model,
+            'os_name': lh.os_name,
+            'os_version': lh.os_version,
+            'browser_name': lh.browser_name,
+            'browser_version': lh.browser_version,
+            'screen_resolution': lh.screen_resolution,
+            'browser_language': lh.browser_language,
+            'timezone': lh.timezone,
+            'approx_location': lh.approx_location or 'Undisclosed / Proxy',
+            'login_at': lh.login_at,
+            'logout_at': lh.logout_at,
+        }
+        for lh in _date_filters(r, LoginHistory.objects.filter(user=target).order_by('-login_at'), 'login_at')[:80]
+    ]
+
     return Response({
         'user': {
             'id': target.id,
@@ -962,6 +1047,9 @@ def admin_user_detail(r, user_id: int):
         'shared_conversations': shared_chats,
         'conversation_history': conversation_history,
         'sessions': sessions,
+        'devices': user_devices,
+        'user_sessions': user_sessions_detailed,
+        'device_login_history': device_login_history,
         'uploads': {'chat_attachments': chat_files, 'knowledge_documents': kb_files, 'file_events': [_ser_ev(e) for e in file_events]},
         'search_history': search_items,
         'ai_activity': {'recent': ai_recent, 'models': ai_models_used},
@@ -1489,6 +1577,7 @@ def admin_session_revoke(r, meta_id: int):
         return Response({'error': 'Cannot revoke your own active administrator session from here; use Logout instead.'}, status=400)
     m.is_revoked = True
     m.save(update_fields=['is_revoked'])
+    mark_session_ended(m.session_key, status='revoked')
     Session.objects.filter(session_key=m.session_key).delete()
     append_admin_audit(
         request=r,
@@ -1499,6 +1588,278 @@ def admin_session_revoke(r, meta_id: int):
         metadata={'session_meta_id': m.id},
     )
     return Response({'revoked': True, 'message': f'Session terminated for {m.user.email}.'})
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_devices_activity(r):
+    now = timezone.now()
+    online_cutoff = now - timedelta(minutes=ONLINE_WINDOW_MINUTES)
+    active_keys = set(Session.objects.filter(expire_date__gt=now).values_list('session_key', flat=True))
+    # Synchronize expired UserSession rows so session_status filters stay accurate
+    UserSession.objects.filter(status='active').exclude(session_key__in=active_keys).update(status='expired', logout_at=now)
+
+    q = r.query_params.get('q', '').strip()
+    user_id_f = r.query_params.get('user_id', '').strip()
+    dev_type_f = r.query_params.get('device_type', '').strip()
+    os_f = r.query_params.get('os', '').strip()
+    browser_f = r.query_params.get('browser', '').strip()
+    auth_f = r.query_params.get('auth_method', '').strip()
+    status_f = r.query_params.get('session_status', '').strip()
+    outcome_f = r.query_params.get('outcome', '').strip()
+    tab = r.query_params.get('tab', 'logins').strip().lower()
+
+    # KPI summary (real database counts)
+    since_7d = now - timedelta(days=7)
+    mobile_users = UserDevice.objects.filter(device_category__iexact='Mobile').values('user_id').distinct().count()
+    desktop_users = UserDevice.objects.filter(device_category__iexact='Desktop').values('user_id').distinct().count()
+    tablet_users = UserDevice.objects.filter(device_category__iexact='Tablet').values('user_id').distinct().count()
+    active_sessions_cnt = UserSession.objects.filter(status='active').count()
+    new_devices_7d = LoginHistory.objects.filter(is_new_device=True, login_at__gte=since_7d).count()
+    suspicious_7d = LoginHistory.objects.filter(is_suspicious=True, login_at__gte=since_7d).count()
+
+    kpis = {
+        'mobile_users': mobile_users,
+        'desktop_users': desktop_users,
+        'tablet_users': tablet_users,
+        'active_sessions': active_sessions_cnt,
+        'new_devices': new_devices_7d,
+        'suspicious_logins': suspicious_7d,
+        'total_devices': UserDevice.objects.count(),
+    }
+
+    if tab == 'devices':
+        qs = UserDevice.objects.select_related('user').order_by('-last_login_at', '-id')
+        if q:
+            qs = qs.filter(
+                Q(user__email__icontains=q)
+                | Q(user__first_name__icontains=q)
+                | Q(device_brand__icontains=q)
+                | Q(device_model__icontains=q)
+                | Q(last_approx_location__icontains=q)
+            )
+        if user_id_f.isdigit():
+            qs = qs.filter(user_id=int(user_id_f))
+        if dev_type_f:
+            qs = qs.filter(device_category__iexact=dev_type_f)
+        if os_f:
+            qs = qs.filter(os_name__icontains=os_f)
+        if browser_f:
+            qs = qs.filter(browser_name__icontains=browser_f)
+        qs = _date_filters(r, qs, 'last_login_at')
+        items, pagination = _paginate(r, qs, default_size=25)
+        dev_ids = [d.id for d in items]
+        active_by_dev = {}
+        for row in UserSession.objects.filter(device_id__in=dev_ids, status='active').values('device_id'):
+            active_by_dev[row['device_id']] = active_by_dev.get(row['device_id'], 0) + 1
+        results = [
+            {
+                'id': d.id,
+                'user_id': d.user_id,
+                'user_email': d.user.email,
+                'user_name': d.user.first_name,
+                'device_id': d.device_id,
+                'device_category': d.device_category,
+                'device_brand': d.device_brand,
+                'device_model': d.device_model,
+                'os_name': d.os_name,
+                'os_version': d.os_version,
+                'browser_name': d.browser_name,
+                'browser_version': d.browser_version,
+                'screen_resolution': d.screen_resolution,
+                'browser_language': d.browser_language,
+                'timezone': d.timezone,
+                'metadata_verified': d.metadata_verified,
+                'login_count': d.login_count,
+                'active_sessions': active_by_dev.get(d.id, 0),
+                'approx_location': d.last_approx_location or 'Undisclosed / Proxy',
+                'first_login_at': d.first_login_at,
+                'last_login_at': d.last_login_at,
+            }
+            for d in items
+        ]
+    elif tab == 'sessions':
+        qs = UserSession.objects.select_related('user', 'device').order_by('-last_active_at', '-id')
+        if q:
+            qs = qs.filter(
+                Q(user__email__icontains=q)
+                | Q(user__first_name__icontains=q)
+                | Q(device_brand__icontains=q)
+                | Q(device_model__icontains=q)
+                | Q(approx_location__icontains=q)
+            )
+        if user_id_f.isdigit():
+            qs = qs.filter(user_id=int(user_id_f))
+        if dev_type_f:
+            qs = qs.filter(device_category__iexact=dev_type_f)
+        if os_f:
+            qs = qs.filter(os_name__icontains=os_f)
+        if browser_f:
+            qs = qs.filter(browser_name__icontains=browser_f)
+        if auth_f:
+            qs = qs.filter(auth_method__iexact=auth_f)
+        if status_f:
+            qs = qs.filter(status__iexact=status_f)
+        qs = _date_filters(r, qs, 'login_at')
+        items, pagination = _paginate(r, qs, default_size=25)
+        current_sk = r.session.session_key
+        results = []
+        for s in items:
+            end_ref = s.logout_at or s.last_active_at or now
+            results.append({
+                'id': s.id,
+                'user_id': s.user_id,
+                'user_email': s.user.email,
+                'user_name': s.user.first_name,
+                'device_id': s.device.device_id if s.device else '',
+                'auth_method': s.auth_method,
+                'status': s.status,
+                'is_current': s.session_key == current_sk,
+                'is_online': s.status == 'active' and s.last_active_at >= online_cutoff,
+                'device_category': s.device_category,
+                'device_brand': s.device_brand,
+                'device_model': s.device_model,
+                'os_name': s.os_name,
+                'os_version': s.os_version,
+                'browser_name': s.browser_name,
+                'browser_version': s.browser_version,
+                'screen_resolution': s.screen_resolution,
+                'browser_language': s.browser_language,
+                'timezone': s.timezone,
+                'approx_location': s.approx_location or 'Undisclosed / Proxy',
+                'last_path': s.last_path,
+                'duration_seconds': max(0, int((end_ref - s.login_at).total_seconds())),
+                'login_at': s.login_at,
+                'last_active_at': s.last_active_at,
+                'logout_at': s.logout_at,
+            })
+    else:
+        tab = 'logins'
+        qs = LoginHistory.objects.select_related('user', 'user_session', 'device').order_by('-login_at', '-id')
+        if q:
+            qs = qs.filter(
+                Q(user_email_snapshot__icontains=q)
+                | Q(user_name_snapshot__icontains=q)
+                | Q(device_brand__icontains=q)
+                | Q(device_model__icontains=q)
+                | Q(approx_location__icontains=q)
+            )
+        if user_id_f.isdigit():
+            qs = qs.filter(user_id=int(user_id_f))
+        if dev_type_f:
+            qs = qs.filter(device_category__iexact=dev_type_f)
+        if os_f:
+            qs = qs.filter(os_name__icontains=os_f)
+        if browser_f:
+            qs = qs.filter(browser_name__icontains=browser_f)
+        if auth_f:
+            qs = qs.filter(auth_method__iexact=auth_f)
+        if outcome_f == 'suspicious':
+            qs = qs.filter(is_suspicious=True)
+        elif outcome_f == 'new_device':
+            qs = qs.filter(is_new_device=True)
+        elif outcome_f:
+            qs = qs.filter(outcome__iexact=outcome_f)
+        if status_f:
+            qs = qs.filter(user_session__status__iexact=status_f)
+        qs = _date_filters(r, qs, 'login_at')
+        items, pagination = _paginate(r, qs, default_size=25)
+        results = [
+            {
+                'id': lh.id,
+                'user_id': lh.user_id,
+                'user_email': lh.user.email if lh.user else (lh.user_email_snapshot or 'Unknown'),
+                'user_name': lh.user.first_name if lh.user else (lh.user_name_snapshot or 'Unknown'),
+                'device_id': lh.device.device_id if lh.device else (lh.metadata or {}).get('device_id', ''),
+                'session_id': lh.user_session_id,
+                'session_status': lh.user_session.status if lh.user_session else ('closed' if lh.logout_at else lh.outcome),
+                'auth_method': lh.auth_method,
+                'outcome': lh.outcome,
+                'is_new_device': lh.is_new_device,
+                'is_suspicious': lh.is_suspicious,
+                'suspicious_reason': lh.suspicious_reason,
+                'device_category': lh.device_category,
+                'device_brand': lh.device_brand,
+                'device_model': lh.device_model,
+                'os_name': lh.os_name,
+                'os_version': lh.os_version,
+                'browser_name': lh.browser_name,
+                'browser_version': lh.browser_version,
+                'screen_resolution': lh.screen_resolution,
+                'browser_language': lh.browser_language,
+                'timezone': lh.timezone,
+                'approx_location': lh.approx_location or 'Undisclosed / Proxy',
+                'login_at': lh.login_at,
+                'last_active_at': lh.user_session.last_active_at if lh.user_session else lh.logout_at,
+                'logout_at': lh.logout_at or (lh.user_session.logout_at if lh.user_session else None),
+            }
+            for lh in items
+        ]
+
+    filter_options = {
+        'os': sorted({x for x in UserDevice.objects.values_list('os_name', flat=True).distinct()[:30] if x}),
+        'browsers': sorted({x for x in UserDevice.objects.values_list('browser_name', flat=True).distinct()[:30] if x}),
+        'auth_methods': sorted({x for x in LoginHistory.objects.values_list('auth_method', flat=True).distinct()[:20] if x}),
+    }
+
+    return Response({
+        'tab': tab,
+        'kpis': kpis,
+        'filter_options': filter_options,
+        'results': results,
+        'pagination': pagination,
+    })
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+@permission_classes([IsFullAdmin])
+def admin_user_session_revoke(r, session_id: int):
+    us = UserSession.objects.select_related('user').filter(pk=session_id).first()
+    if not us:
+        return Response({'error': 'Tracked session not found.'}, status=404)
+    if us.session_key == r.session.session_key:
+        return Response({'error': 'Cannot revoke your own active administrator session; use Logout instead.'}, status=400)
+    UserSessionMeta.objects.filter(session_key=us.session_key).update(is_revoked=True)
+    mark_session_ended(us.session_key, status='revoked')
+    Session.objects.filter(session_key=us.session_key).delete()
+    append_admin_audit(
+        request=r,
+        actor=r.user,
+        action='admin.device_session_revoked',
+        target_user_id=us.user_id,
+        target_label=us.user.email,
+        metadata={'user_session_id': us.id, 'device_category': us.device_category},
+    )
+    return Response({'revoked': True, 'message': f'Session revoked for {us.user.email}.'})
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+@permission_classes([IsFullAdmin])
+def admin_user_force_logout(r, user_id: int):
+    target = User.objects.filter(pk=user_id).first()
+    if not target:
+        return Response({'error': 'User not found.'}, status=404)
+    if target.pk == r.user.pk:
+        return Response({'error': 'Cannot force-logout your own administrator account from here; use Logout.'}, status=400)
+    skeys = set(UserSessionMeta.objects.filter(user=target).values_list('session_key', flat=True))
+    skeys.update(UserSession.objects.filter(user=target, status='active').values_list('session_key', flat=True))
+    UserSessionMeta.objects.filter(user=target).update(is_revoked=True)
+    for sk in skeys:
+        mark_session_ended(sk, status='revoked')
+    if skeys:
+        Session.objects.filter(session_key__in=list(skeys)).delete()
+    append_admin_audit(
+        request=r,
+        actor=r.user,
+        action='admin.force_logout_user',
+        target_user_id=target.id,
+        target_label=target.email,
+        metadata={'revoked_sessions': len(skeys)},
+    )
+    return Response({'revoked_sessions': len(skeys), 'message': f'Forced logout across {len(skeys)} session(s) for {target.email}.'})
 
 
 # --- Tamper-Resistant Admin Audit Trail & Settings ---
@@ -1559,7 +1920,7 @@ def admin_settings_view(r):
         ]
         int_fields = [
             'default_daily_ai_requests', 'default_daily_tokens', 'max_upload_mb',
-            'activity_retention_days', 'api_log_retention_days',
+            'activity_retention_days', 'api_log_retention_days', 'device_retention_days',
         ]
         changes = {}
         for f in bool_fields:
@@ -1602,6 +1963,7 @@ def admin_settings_view(r):
         'max_upload_mb': ps.max_upload_mb,
         'activity_retention_days': ps.activity_retention_days,
         'api_log_retention_days': ps.api_log_retention_days,
+        'device_retention_days': ps.device_retention_days,
         'require_admin_2fa': ps.require_admin_2fa,
         'maintenance_mode': ps.maintenance_mode,
         'privacy_notice_version': ps.privacy_notice_version,
@@ -1616,18 +1978,23 @@ def admin_retention_purge(r):
     ps = PlatformSettings.get_solo()
     act_cutoff = timezone.now() - timedelta(days=max(1, ps.activity_retention_days))
     api_cutoff = timezone.now() - timedelta(days=max(1, ps.api_log_retention_days))
+    dev_cutoff = timezone.now() - timedelta(days=max(1, ps.device_retention_days))
     del_act, _ = UserActivityEvent.objects.filter(created_at__lt=act_cutoff).delete()
     del_api, _ = APIUsageRecord.objects.filter(created_at__lt=api_cutoff).delete()
+    del_lh, _ = LoginHistory.objects.filter(login_at__lt=dev_cutoff).delete()
+    del_sess, _ = UserSession.objects.filter(last_active_at__lt=dev_cutoff).exclude(status='active').delete()
     append_admin_audit(
         request=r,
         actor=r.user,
         action='admin.retention_purge',
-        metadata={'deleted_activity': del_act, 'deleted_api_records': del_api},
+        metadata={'deleted_activity': del_act, 'deleted_api_records': del_api, 'deleted_login_history': del_lh, 'deleted_sessions': del_sess},
     )
     return Response({
         'deleted_activity': del_act,
         'deleted_api_records': del_api,
-        'message': f'Purged {del_act} expired activity events and {del_api} expired API logs.',
+        'deleted_login_history': del_lh,
+        'deleted_sessions': del_sess,
+        'message': f'Purged {del_act} activity events, {del_api} API logs, {del_lh} login logs, and {del_sess} closed sessions.',
     })
 
 
@@ -1719,6 +2086,31 @@ def admin_export_report(r):
         rows = [
             [a.id, a.actor_email, a.actor_role, a.action, a.target_label, a.ip_hash, a.entry_hash, a.created_at.isoformat()]
             for a in _date_filters(r, AdminAuditLog.objects.order_by('-id'))[:3000]
+        ]
+    elif report == 'devices':
+        headers = ['ID', 'User Email', 'Name', 'Device ID', 'Category', 'Brand', 'Model', 'OS', 'OS Version', 'Browser', 'Browser Version', 'Screen', 'Language', 'Timezone', 'Approx Location', 'Login Count', 'First Login', 'Last Login']
+        rows = [
+            [
+                d.id, d.user.email, d.user.first_name, d.device_id, d.device_category, d.device_brand,
+                d.device_model, d.os_name, d.os_version, d.browser_name, d.browser_version,
+                d.screen_resolution, d.browser_language, d.timezone, d.last_approx_location,
+                d.login_count, d.first_login_at.isoformat(), d.last_login_at.isoformat(),
+            ]
+            for d in _date_filters(r, UserDevice.objects.select_related('user').order_by('-last_login_at'), 'last_login_at')[:3000]
+        ]
+    elif report == 'logins':
+        headers = ['ID', 'User Email', 'Name', 'Auth Method', 'Outcome', 'New Device', 'Suspicious', 'Reason', 'Category', 'Brand', 'Model', 'OS', 'OS Version', 'Browser', 'Browser Version', 'Screen', 'Language', 'Timezone', 'Approx Location', 'Login At', 'Logout At']
+        rows = [
+            [
+                lh.id, lh.user.email if lh.user else lh.user_email_snapshot,
+                lh.user.first_name if lh.user else lh.user_name_snapshot,
+                lh.auth_method, lh.outcome, lh.is_new_device, lh.is_suspicious, lh.suspicious_reason,
+                lh.device_category, lh.device_brand, lh.device_model, lh.os_name, lh.os_version,
+                lh.browser_name, lh.browser_version, lh.screen_resolution, lh.browser_language,
+                lh.timezone, lh.approx_location, lh.login_at.isoformat(),
+                lh.logout_at.isoformat() if lh.logout_at else '',
+            ]
+            for lh in _date_filters(r, LoginHistory.objects.select_related('user').order_by('-login_at'), 'login_at')[:5000]
         ]
     else:
         report = 'activity'

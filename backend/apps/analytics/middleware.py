@@ -2,7 +2,7 @@ import time
 from django.contrib.auth import logout
 from django.http import JsonResponse
 from django.utils import timezone
-from apps.accounts.models import UserProfile, UserSessionMeta
+from apps.accounts.models import UserProfile, UserSession, UserSessionMeta
 from apps.analytics.models import PlatformSettings
 from apps.analytics.telemetry import (
     client_ip,
@@ -71,7 +71,10 @@ class ActivityTelemetryMiddleware:
 
             sk = request.session.session_key if hasattr(request, 'session') else None
             if sk:
-                revoked = UserSessionMeta.objects.filter(session_key=sk, is_revoked=True).exists()
+                revoked = (
+                    UserSessionMeta.objects.filter(session_key=sk, is_revoked=True).exists()
+                    or UserSession.objects.filter(session_key=sk, status='revoked').exists()
+                )
                 if revoked:
                     logout(request)
                     return JsonResponse({'error': 'Your session was revoked by an administrator.'}, status=401)
@@ -119,11 +122,15 @@ class ActivityTelemetryMiddleware:
                             'last_seen_at': now,
                         },
                     )
+                    UserSession.objects.filter(session_key=sk, user=user, status='active').update(
+                        last_active_at=now,
+                        last_path=path[:160],
+                    )
 
         response = self.get_response(request)
         duration_ms = int((time.perf_counter() - t0) * 1000)
 
-        if path.startswith('/api/') and path not in ('/api/v1/analytics/track/', '/api/v1/analytics/heartbeat/'):
+        if path.startswith('/api/') and path not in ('/api/v1/analytics/track/', '/api/v1/analytics/heartbeat/', '/api/v1/auth/heartbeat/'):
             cat_info = _categorize_request(path, response.status_code)
             if cat_info:
                 category, action, feature = cat_info

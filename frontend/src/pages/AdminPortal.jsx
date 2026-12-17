@@ -14,7 +14,9 @@ import {
   Laptop,
   LayoutDashboard,
   Lock,
+  LogOut,
   Menu,
+  Monitor,
   Radio,
   RefreshCw,
   ScanFace,
@@ -23,7 +25,9 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Sparkles,
+  Tablet,
   Users,
   X,
 } from 'lucide-react';
@@ -56,6 +60,7 @@ const NAV = [
   { id: 'security', labelKey: 'admin.nav.security', defaultLabel: 'Auth & Security', icon: ShieldAlert },
   { id: 'ai', labelKey: 'admin.nav.ai', defaultLabel: 'AI Analytics', icon: Sparkles },
   { id: 'files', labelKey: 'admin.nav.files', defaultLabel: 'File Uploads', icon: FileText },
+  { id: 'devices', labelKey: 'admin.nav.devices', defaultLabel: 'Devices & Login Activity', icon: Smartphone },
   { id: 'sessions', labelKey: 'admin.nav.sessions', defaultLabel: 'Active Sessions', icon: Laptop },
   { id: 'audit', labelKey: 'admin.nav.audit', defaultLabel: 'System & Audit Trail', icon: ShieldCheck },
   { id: 'settings', labelKey: 'admin.nav.settings', defaultLabel: 'Platform Settings & 2FA', icon: Settings },
@@ -103,6 +108,12 @@ export default function AdminPortal() {
   const [aiData, setAiData] = useState(null);
   const [filesData, setFilesData] = useState(null);
   const [sessionsData, setSessionsData] = useState({ results: [], pagination: { page: 1, total: 0 } });
+  const [devicesActivity, setDevicesActivity] = useState({ kpis: null, filter_options: { os: [], browsers: [], auth_methods: [] }, results: [], pagination: { page: 1, total_pages: 1, total: 0 } });
+  const [devicesTab, setDevicesTab] = useState('logins');
+  const [devFilters, setDevFilters] = useState({
+    q: '', device_type: '', os: '', browser: '', auth_method: '', session_status: '', outcome: '', date_from: '', date_to: '',
+  });
+  const [devPage, setDevPage] = useState(1);
   const [auditData, setAuditData] = useState({ results: [], pagination: { page: 1, total: 0 } });
   const [auditVerify, setAuditVerify] = useState(null);
   const [settingsData, setSettingsData] = useState(null);
@@ -161,6 +172,12 @@ export default function AdminPortal() {
         setFilesData(await api('admin/files-analytics/'));
       } else if (section === 'sessions') {
         setSessionsData(await api('admin/sessions/'));
+      } else if (section === 'devices') {
+        const qs = new URLSearchParams({ tab: devicesTab, page: String(devPage), page_size: '25' });
+        Object.entries(devFilters).forEach(([k, v]) => {
+          if (v) qs.set(k, v);
+        });
+        setDevicesActivity(await api(`admin/devices-activity/?${qs.toString()}`));
       } else if (section === 'audit') {
         const [trail, ov] = await Promise.all([api('admin/audit-trail/'), api(`admin/overview/?days=${days}`)]);
         setAuditData(trail);
@@ -171,7 +188,7 @@ export default function AdminPortal() {
     } catch (e) {
       setError(e.message);
     }
-  }, [authState?.admin_session_verified, section, days, userPage, userQuery, userStatus, userRole, userOnline, actPage, actFilters]);
+  }, [authState?.admin_session_verified, section, days, userPage, userQuery, userStatus, userRole, userOnline, actPage, actFilters, devicesTab, devPage, devFilters]);
 
   useEffect(() => {
     loadSectionData();
@@ -223,6 +240,31 @@ export default function AdminPortal() {
     }
   };
 
+  const handleRevokeTrackedSession = async (sessionId) => {
+    setError('');
+    setNotice('');
+    try {
+      const res = await api(`admin/device-sessions/${sessionId}/revoke/`, 'POST', {});
+      setNotice(res.message);
+      await loadSectionData();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const handleForceLogoutUser = async (userId, email) => {
+    if (!window.confirm(`Force sign out ALL active sessions for ${email}?`)) return;
+    setError('');
+    setNotice('');
+    try {
+      const res = await api(`admin/users/${userId}/force-logout/`, 'POST', {});
+      setNotice(res.message);
+      await loadSectionData();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
   const handleVerifyAuditChain = async () => {
     try {
       const res = await api('admin/audit-trail/verify/');
@@ -262,6 +304,7 @@ export default function AdminPortal() {
         max_upload_mb: Number(settingsData.max_upload_mb),
         activity_retention_days: Number(settingsData.activity_retention_days),
         api_log_retention_days: Number(settingsData.api_log_retention_days),
+        device_retention_days: Number(settingsData.device_retention_days || 180),
       });
       setSettingsData(updated);
       setNotice('Global limits & retention settings saved.');
@@ -1319,6 +1362,257 @@ export default function AdminPortal() {
             </div>
           )}
 
+          {section === 'devices' && (
+            <div className="space-y-4 max-w-7xl mx-auto">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+                {[
+                  ['Mobile Users', devicesActivity.kpis?.mobile_users ?? 0, Smartphone, 'text-cyan-400'],
+                  ['Desktop Users', devicesActivity.kpis?.desktop_users ?? 0, Monitor, 'text-violet-400'],
+                  ['Tablet Users', devicesActivity.kpis?.tablet_users ?? 0, Tablet, 'text-indigo-400'],
+                  ['Active Sessions', devicesActivity.kpis?.active_sessions ?? 0, Laptop, 'text-emerald-400'],
+                  ['New Devices (7d)', devicesActivity.kpis?.new_devices ?? 0, ShieldCheck, 'text-amber-400'],
+                  ['Suspicious Logins (7d)', devicesActivity.kpis?.suspicious_logins ?? 0, AlertTriangle, 'text-rose-400'],
+                ].map(([label, val, IconCmp, color]) => (
+                  <div key={label} className="p-3.5 rounded-2xl nexus-card border border-[var(--border-color)]">
+                    <div className="flex items-center justify-between text-[11px] nexus-muted mb-1">
+                      <span>{label}</span>
+                      <IconCmp className={`w-3.5 h-3.5 ${color}`} />
+                    </div>
+                    <div className="text-lg font-bold">{val}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-4 rounded-2xl nexus-card border border-[var(--border-color)] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      ['logins', 'Login History'],
+                      ['devices', 'Recognized Devices'],
+                      ['sessions', 'Active & Past Sessions'],
+                    ].map(([tid, label]) => (
+                      <button
+                        key={tid}
+                        type="button"
+                        onClick={() => { setDevicesTab(tid); setDevPage(1); }}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
+                          devicesTab === tid
+                            ? 'bg-violet-600/25 border-violet-500/50 text-white'
+                            : 'nexus-surface border-[var(--border-color)] nexus-muted hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button type="button" onClick={() => triggerExport(devicesTab === 'devices' ? 'devices' : 'logins', 'csv')} className="px-3 py-1.5 rounded-xl border border-[var(--border-color)] text-xs inline-flex items-center gap-1">
+                      <Download className="w-3.5 h-3.5" /> CSV
+                    </button>
+                    <button type="button" onClick={() => triggerExport(devicesTab === 'devices' ? 'devices' : 'logins', 'xlsx')} className="px-3 py-1.5 rounded-xl border border-[var(--border-color)] text-xs inline-flex items-center gap-1">
+                      <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+                    </button>
+                    <button type="button" onClick={() => loadSectionData()} className="p-1.5 rounded-xl border border-[var(--border-color)]" title="Refresh">
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2 text-xs">
+                  <input
+                    type="text"
+                    placeholder="User email, name, model..."
+                    value={devFilters.q}
+                    onChange={(e) => { setDevFilters({ ...devFilters, q: e.target.value }); setDevPage(1); }}
+                    className="col-span-2 px-2.5 py-1.5 rounded-xl nexus-surface border"
+                  />
+                  <select value={devFilters.device_type} onChange={(e) => { setDevFilters({ ...devFilters, device_type: e.target.value }); setDevPage(1); }} className="px-2 py-1.5 rounded-xl nexus-surface border">
+                    <option value="">All Types</option>
+                    <option value="Desktop">Desktop</option>
+                    <option value="Mobile">Mobile</option>
+                    <option value="Tablet">Tablet</option>
+                    <option value="API / Client">API / Client</option>
+                    <option value="Unknown">Unknown</option>
+                  </select>
+                  <select value={devFilters.os} onChange={(e) => { setDevFilters({ ...devFilters, os: e.target.value }); setDevPage(1); }} className="px-2 py-1.5 rounded-xl nexus-surface border">
+                    <option value="">All OS</option>
+                    {(devicesActivity.filter_options?.os || []).map((o) => <option key={o} value={o}>{o}</option>)}
+                  </select>
+                  <select value={devFilters.browser} onChange={(e) => { setDevFilters({ ...devFilters, browser: e.target.value }); setDevPage(1); }} className="px-2 py-1.5 rounded-xl nexus-surface border">
+                    <option value="">All Browsers</option>
+                    {(devicesActivity.filter_options?.browsers || []).map((b) => <option key={b} value={b}>{b}</option>)}
+                  </select>
+                  <select value={devFilters.auth_method} onChange={(e) => { setDevFilters({ ...devFilters, auth_method: e.target.value }); setDevPage(1); }} className="px-2 py-1.5 rounded-xl nexus-surface border">
+                    <option value="">All Auth Methods</option>
+                    <option value="password">Password</option>
+                    <option value="email_otp">Email OTP</option>
+                    <option value="google">Google</option>
+                    <option value="face_recognition">Face ID</option>
+                    <option value="passkey">Passkey</option>
+                  </select>
+                  <select value={devFilters.session_status} onChange={(e) => { setDevFilters({ ...devFilters, session_status: e.target.value }); setDevPage(1); }} className="px-2 py-1.5 rounded-xl nexus-surface border">
+                    <option value="">All Session States</option>
+                    <option value="active">Active</option>
+                    <option value="logged_out">Logged Out</option>
+                    <option value="revoked">Revoked</option>
+                    <option value="expired">Expired</option>
+                  </select>
+                  {devicesTab === 'logins' ? (
+                    <select value={devFilters.outcome} onChange={(e) => { setDevFilters({ ...devFilters, outcome: e.target.value }); setDevPage(1); }} className="px-2 py-1.5 rounded-xl nexus-surface border">
+                      <option value="">All Outcomes</option>
+                      <option value="success">Success</option>
+                      <option value="failed">Failed</option>
+                      <option value="suspicious">Suspicious</option>
+                      <option value="new_device">New Device</option>
+                      <option value="blocked">Blocked</option>
+                    </select>
+                  ) : (
+                    <input
+                      type="date"
+                      value={devFilters.date_from}
+                      onChange={(e) => { setDevFilters({ ...devFilters, date_from: e.target.value }); setDevPage(1); }}
+                      className="px-2 py-1.5 rounded-xl nexus-surface border"
+                    />
+                  )}
+                </div>
+
+                <div className="text-[11px] nexus-muted">
+                  Device specs reflect unverified client-reported headers &amp; User-Agent Client Hints. Restricted browser models/versions display cleanly as Not Available or Unknown.
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-left nexus-muted border-b border-[var(--border-color)]">
+                        <th className="py-2 pr-3">User</th>
+                        <th className="py-2 pr-3">Device Specs (Unverified Client Info)</th>
+                        <th className="py-2 pr-3">OS &amp; Browser</th>
+                        <th className="py-2 pr-3">Auth / Outcome</th>
+                        <th className="py-2 pr-3">Location / Screen</th>
+                        <th className="py-2 pr-3">Timeline</th>
+                        <th className="py-2">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(devicesActivity.results || []).length === 0 ? (
+                        <tr><td colSpan={7} className="py-6 text-center nexus-muted">No matching device or login activity records.</td></tr>
+                      ) : (devicesActivity.results || []).map((row) => {
+                        const DevIcon = row.device_category === 'Mobile' ? Smartphone : row.device_category === 'Tablet' ? Tablet : Monitor;
+                        const modelStr = [row.device_brand, row.device_model].filter((x) => x && x !== 'Not Available').join(' ');
+                        return (
+                          <tr key={`${devicesTab}-${row.id}`} className="border-b border-[var(--border-color)]/50 align-top">
+                            <td className="py-2.5 pr-3">
+                              {row.user_id ? (
+                                <button type="button" onClick={() => setSelectedUserId(row.user_id)} className="text-left text-violet-300 hover:underline font-medium">
+                                  <div>{row.user_name || row.user_email}</div>
+                                  <div className="text-[10px] nexus-muted font-normal">{row.user_email}</div>
+                                </button>
+                              ) : (
+                                <span className="nexus-muted">{row.user_email || 'Anonymous'}</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <div className="flex items-center gap-1.5 font-medium">
+                                <DevIcon className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                <span>{row.device_category || 'Unknown'}</span>
+                              </div>
+                              <div className="text-[11px] nexus-muted">{modelStr || 'Model Not Available'}</div>
+                              {row.device_id && <div className="text-[10px] font-mono nexus-muted">ID: {row.device_id.slice(0, 12)}…</div>}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <div>{row.os_name || 'Unknown'} {row.os_version && row.os_version !== 'Not Available' ? row.os_version : ''}</div>
+                              <div className="text-[11px] nexus-muted">{row.browser_name || 'Unknown'} {row.browser_version && row.browser_version !== 'Not Available' ? row.browser_version : ''}</div>
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              {devicesTab === 'devices' ? (
+                                <div>
+                                  <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 text-[10px] font-medium">
+                                    {row.login_count} login(s)
+                                  </span>
+                                  <div className="text-[10px] nexus-muted mt-1">{row.active_sessions} active</div>
+                                </div>
+                              ) : (
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap gap-1">
+                                    <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 text-[10px] uppercase">{(row.auth_method || '').replace('_', ' ')}</span>
+                                    <span className={`px-1.5 py-0.5 rounded text-[10px] uppercase ${
+                                      (row.outcome === 'success' || row.status === 'active')
+                                        ? 'bg-emerald-500/15 text-emerald-300'
+                                        : (row.is_suspicious || row.status === 'revoked' || row.outcome === 'failed')
+                                          ? 'bg-rose-500/15 text-rose-300'
+                                          : 'bg-slate-500/20 text-slate-300'
+                                    }`}>
+                                      {row.status || row.outcome}
+                                    </span>
+                                  </div>
+                                  {row.is_new_device && <div className="text-[10px] text-amber-300">New Device</div>}
+                                  {row.is_suspicious && <div className="text-[10px] text-rose-300">{row.suspicious_reason || 'Suspicious Signal'}</div>}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <div>{row.approx_location || 'Undisclosed / Proxy'}</div>
+                              <div className="text-[10px] nexus-muted">{row.screen_resolution || 'Not Available'} · {row.browser_language || 'Unknown'}</div>
+                              <div className="text-[10px] nexus-muted">{row.timezone || 'UTC'}</div>
+                            </td>
+                            <td className="py-2.5 pr-3 text-[11px] nexus-muted whitespace-nowrap">
+                              {devicesTab === 'devices' ? (
+                                <>
+                                  <div>First: {fmtDate(row.first_login_at)}</div>
+                                  <div>Last: {fmtDate(row.last_login_at)}</div>
+                                </>
+                              ) : (
+                                <>
+                                  <div>In: {fmtDate(row.login_at)}</div>
+                                  {row.last_active_at && <div>Seen: {fmtDate(row.last_active_at)}</div>}
+                                  {row.logout_at && <div>Out: {fmtDate(row.logout_at)}</div>}
+                                </>
+                              )}
+                            </td>
+                            <td className="py-2.5">
+                              <div className="flex flex-col gap-1 items-start">
+                                {devicesTab === 'sessions' && row.status === 'active' && !row.is_current && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRevokeTrackedSession(row.id)}
+                                    className="px-2 py-0.5 rounded-lg border border-rose-500/40 text-rose-300 hover:bg-rose-500/15 text-[10px]"
+                                  >
+                                    Revoke Session
+                                  </button>
+                                )}
+                                {row.user_id && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleForceLogoutUser(row.user_id, row.user_email)}
+                                    className="px-2 py-0.5 rounded-lg border border-amber-500/40 text-amber-300 hover:bg-amber-500/15 text-[10px] inline-flex items-center gap-1"
+                                  >
+                                    <LogOut className="w-3 h-3" /> Force Logout
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {devicesActivity.pagination?.total_pages > 1 && (
+                  <div className="flex items-center justify-between text-xs pt-2">
+                    <span className="nexus-muted">
+                      Page {devicesActivity.pagination.page} of {devicesActivity.pagination.total_pages} ({devicesActivity.pagination.total} records)
+                    </span>
+                    <div className="flex gap-2">
+                      <button type="button" disabled={devPage <= 1} onClick={() => setDevPage((p) => p - 1)} className="px-3 py-1 rounded-lg border border-[var(--border-color)] disabled:opacity-40">Prev</button>
+                      <button type="button" disabled={devPage >= devicesActivity.pagination.total_pages} onClick={() => setDevPage((p) => p + 1)} className="px-3 py-1 rounded-lg border border-[var(--border-color)] disabled:opacity-40">Next</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {section === 'sessions' && (
             <div className="p-4 rounded-2xl nexus-card border border-[var(--border-color)] max-w-7xl mx-auto overflow-x-auto">
               <h2 className="text-sm font-semibold mb-3">Live User Sessions ({sessionsData.results.length})</h2>
@@ -1471,7 +1765,7 @@ export default function AdminPortal() {
 
               <form onSubmit={handleSaveNumericSettings} className="p-5 rounded-2xl nexus-card border border-[var(--border-color)] space-y-4">
                 <h2 className="text-sm font-semibold">Global AI Usage Limits & Data Retention</h2>
-                <div className="grid sm:grid-cols-3 gap-3 text-xs">
+                <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                   <div>
                     <label className="nexus-muted block mb-1">Daily AI Requests / User</label>
                     <input type="number" value={settingsData.default_daily_ai_requests} onChange={(e) => setSettingsData({ ...settingsData, default_daily_ai_requests: e.target.value })} className="w-full px-3 py-2 rounded-xl nexus-surface border" />
@@ -1483,6 +1777,10 @@ export default function AdminPortal() {
                   <div>
                     <label className="nexus-muted block mb-1">Activity Retention (Days)</label>
                     <input type="number" value={settingsData.activity_retention_days} onChange={(e) => setSettingsData({ ...settingsData, activity_retention_days: e.target.value })} className="w-full px-3 py-2 rounded-xl nexus-surface border" />
+                  </div>
+                  <div>
+                    <label className="nexus-muted block mb-1">Device &amp; Login Retention (Days)</label>
+                    <input type="number" value={settingsData.device_retention_days ?? 180} onChange={(e) => setSettingsData({ ...settingsData, device_retention_days: e.target.value })} className="w-full px-3 py-2 rounded-xl nexus-surface border" />
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-3">

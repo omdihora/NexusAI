@@ -43,7 +43,8 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from apps.accounts.models import AuditLog, FaceTemplate, PasskeyCredential, PasswordResetToken, UserProfile, UserSessionMeta
+from apps.accounts.models import AuditLog, FaceTemplate, LoginHistory, PasskeyCredential, PasswordResetToken, UserDevice, UserProfile, UserSession, UserSessionMeta
+from apps.accounts.device_tracker import attach_device_cookie, mark_session_ended, record_login_and_session, resolve_or_create_device_id
 from apps.analytics.models import EmailDeliveryLog, PlatformSettings
 from apps.analytics.telemetry import (
     check_ai_quota_and_feature,
@@ -194,14 +195,15 @@ def _require_recent_auth(r) -> bool:
     return False
 
 
-def _track_session(r, u: User):
+def _track_session(r, u: User, auth_method: str = 'password') -> dict:
     if not r.session.session_key:
         r.session.save()
     sk = r.session.session_key
+    meta_obj = None
     if sk:
         ua = str(r.META.get('HTTP_USER_AGENT', ''))[:255]
         browser, os_name, device_type = parse_user_agent(ua)
-        UserSessionMeta.objects.update_or_create(
+        meta_obj, _ = UserSessionMeta.objects.update_or_create(
             session_key=sk,
             defaults={
                 'user': u,
@@ -216,6 +218,7 @@ def _track_session(r, u: User):
             },
         )
         UserProfile.objects.filter(user=u).update(last_activity_at=timezone.now())
+    return record_login_and_session(r, u, auth_method=auth_method, outcome='success', session_meta=meta_obj)
 
 
 def profile_dict(u: User) -> dict:
@@ -405,8 +408,10 @@ def rp_origin() -> str:
 @permission_classes([AllowAny])
 def bootstrap(r):
     ps = PlatformSettings.get_solo()
-    return Response({
+    did, _ = resolve_or_create_device_id(r)
+    resp = Response({
         'csrf': get_token(r),
+        'device_id': did,
         'authenticated': r.user.is_authenticated,
         'recent_auth': _has_recent_auth(r),
         'user': profile_dict(r.user) if r.user.is_authenticated else None,
@@ -442,6 +447,8 @@ def bootstrap(r):
             'otp_max_attempts': otp_max_attempts(),
         },
     })
+    attach_device_cookie(resp, did)
+    return resp
 
 
 @extend_schema(responses=OpenApiTypes.OBJECT)
@@ -804,6 +811,7 @@ def verify(r):
 
     if lock_response is not None:
         _update_latest_otp_log(u, category, outcome='locked', attempts_count=attempts_now)
+        record_login_and_session(r, u, auth_method='email_otp', outcome='suspicious', reason='OTP brute-force locked')
         record_activity_event(
             request=r, user=u, category='security', action='security.otp_bruteforce_locked', feature='email_otp', status='warning', status_code=429,
             metadata={'attempts': attempts_now, 'purpose': purpose},
@@ -818,6 +826,7 @@ def verify(r):
 
     if fail_response is not None:
         _update_latest_otp_log(u, category, outcome='failed_attempt', attempts_count=attempts_now)
+        record_login_and_session(r, u, auth_method='email_otp', outcome='failed', reason='Incorrect OTP code')
         record_activity_event(
             request=r, user=u, category='auth', action='auth.otp_failed', feature='email_otp', status='warning', status_code=400,
             metadata={'attempts': attempts_now, 'purpose': purpose},
@@ -845,7 +854,7 @@ def verify(r):
 
     login(r, u, backend='django.contrib.auth.backends.ModelBackend')
     _mark_recent_auth(r)
-    _track_session(r, u)
+    track = _track_session(r, u, auth_method='email_otp')
     record_activity_event(
         request=r,
         user=u,
@@ -855,13 +864,16 @@ def verify(r):
         status='success',
         status_code=200,
     )
-    return Response({
+    resp = Response({
         'verified': True,
         'purpose': purpose,
         'message': 'Email verified! Redirecting to dashboard…' if purpose == 'register' else 'Signed in via Email OTP.',
         'user': profile_dict(u),
+        'device_id': track['device_id'],
         'csrf': get_token(r),
     })
+    attach_device_cookie(resp, track['device_id'])
+    return resp
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
@@ -886,17 +898,25 @@ def signin(r):
                 },
                 status=403,
             )
+        pw_fails = 0
         if cand and cand.is_active:
             fail_key = f'nexus_pw_fail:{cand.pk}'
-            fails = int(cache.get(fail_key) or 0) + 1
-            cache.set(fail_key, fails, timeout=900)
-            if fails >= 3:
+            pw_fails = int(cache.get(fail_key) or 0) + 1
+            cache.set(fail_key, pw_fails, timeout=900)
+            if pw_fails >= 3:
                 _send_security_alert_throttled(
                     r,
                     cand,
                     'Suspicious Login Attempts Blocked',
-                    f'{fails} failed password sign-in attempts occurred for your account within 15 minutes.',
+                    f'{pw_fails} failed password sign-in attempts occurred for your account within 15 minutes.',
                 )
+        record_login_and_session(
+            r,
+            cand,
+            auth_method='password',
+            outcome='suspicious' if (cand and pw_fails >= 3) else 'failed',
+            reason='Repeated failed password attempts' if (cand and pw_fails >= 3) else 'Invalid email or password',
+        )
         record_activity_event(
             request=r,
             user=cand,
@@ -911,6 +931,7 @@ def signin(r):
     cache.delete(f'nexus_pw_fail:{u.pk}')
     prof = _ensure_profile(u)
     if prof.account_status != 'active':
+        record_login_and_session(r, u, auth_method='password', outcome='blocked', reason=f'Account {prof.account_status}')
         record_activity_event(
             request=r,
             user=u,
@@ -927,7 +948,7 @@ def signin(r):
         r.session.set_expiry(0)
     else:
         r.session.set_expiry(settings.SESSION_COOKIE_AGE)
-    _track_session(r, u)
+    track = _track_session(r, u, auth_method='password')
     _audit(r, 'auth.login', target=email, user=u)
     record_activity_event(
         request=r,
@@ -938,7 +959,9 @@ def signin(r):
         status='success',
         status_code=200,
     )
-    return Response({'user': profile_dict(u), 'csrf': get_token(r)})
+    resp = Response({'user': profile_dict(u), 'device_id': track['device_id'], 'csrf': get_token(r)})
+    attach_device_cookie(resp, track['device_id'])
+    return resp
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
@@ -1011,7 +1034,7 @@ def google_auth(r):
         _audit(r, 'auth.google_login', target=email, user=u)
         login(r, u, backend='django.contrib.auth.backends.ModelBackend')
         _mark_recent_auth(r)
-        _track_session(r, u)
+        track = _track_session(r, u, auth_method='google')
         record_activity_event(
             request=r,
             user=u,
@@ -1021,16 +1044,19 @@ def google_auth(r):
             status='success',
             status_code=200,
         )
-        return Response(
+        resp = Response(
             {
                 'user': profile_dict(u),
                 'created': False,
                 'requires_otp': False,
+                'device_id': track['device_id'],
                 'message': 'Signed in with Google.',
                 'csrf': get_token(r),
             },
             status=200,
         )
+        attach_device_cookie(resp, track['device_id'])
+        return resp
 
     # New Google account (or previously unverified account) -> require Email OTP verification
     if not u:
@@ -1297,6 +1323,7 @@ def signout(r):
     sk = r.session.session_key
     if sk:
         UserSessionMeta.objects.filter(session_key=sk).delete()
+        mark_session_ended(sk, status='logged_out')
     _audit(r, 'auth.logout')
     logout(r)
     return Response({'success': True, 'message': 'Logged out successfully', 'csrf': get_token(r)})
@@ -1378,18 +1405,50 @@ def change_password(r):
 @api_view(['GET'])
 def sessions_list(r):
     current_sk = r.session.session_key
+    now = timezone.now()
     metas = UserSessionMeta.objects.filter(user=r.user).order_by('-last_seen_at')
+    tracked_map = {
+        s.session_key: s
+        for s in UserSession.objects.select_related('device').filter(user=r.user, status='active')
+    }
+    all_keys = list({m.session_key for m in metas} | set(tracked_map.keys()))
+    active_keys = set(
+        Session.objects.filter(session_key__in=all_keys, expire_date__gt=now).values_list('session_key', flat=True)
+    )
+    # Mark expired sessions cleanly without losing audit history in user_sessions
+    expired_keys = [sk for sk in tracked_map.keys() if sk not in active_keys]
+    if expired_keys:
+        UserSession.objects.filter(user=r.user, session_key__in=expired_keys, status='active').update(
+            status='expired', logout_at=now
+        )
     valid = []
-    active_keys = set(Session.objects.filter(session_key__in=[m.session_key for m in metas], expire_date__gt=timezone.now()).values_list('session_key', flat=True))
+    seen_sk = set()
     for m in metas:
-        if m.session_key in active_keys:
+        if m.session_key in active_keys and not m.is_revoked:
+            seen_sk.add(m.session_key)
+            s = tracked_map.get(m.session_key)
             valid.append({
                 'id': m.id,
+                'session_id': s.id if s else m.id,
                 'is_current': m.session_key == current_sk,
+                'auth_method': s.auth_method if s else 'session',
+                'device_id': s.device.device_id if (s and s.device) else '',
+                'device_category': (s.device_category if s else m.device_type) or 'Unknown',
+                'device_brand': s.device_brand if s else 'Not Available',
+                'device_model': s.device_model if s else 'Not Available',
+                'os_name': (s.os_name if s else m.os) or 'Unknown',
+                'os_version': s.os_version if s else 'Not Available',
+                'browser_name': (s.browser_name if s else m.browser) or 'Unknown',
+                'browser_version': s.browser_version if s else 'Not Available',
+                'screen_resolution': s.screen_resolution if s else 'Not Available',
+                'browser_language': s.browser_language if s else 'Unknown',
+                'timezone': s.timezone if s else 'UTC',
+                'approx_location': (s.approx_location if s else m.approx_location) or 'Undisclosed / Proxy',
                 'user_agent': m.user_agent,
                 'ip_address': m.ip_address,
-                'created_at': m.created_at,
-                'last_seen_at': m.last_seen_at,
+                'created_at': s.login_at if s else m.created_at,
+                'last_seen_at': s.last_active_at if s else m.last_seen_at,
+                'status': 'active',
             })
         else:
             m.delete()
@@ -1398,14 +1457,137 @@ def sessions_list(r):
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
 @api_view(['POST'])
+def session_revoke_self(r, session_id: int):
+    current_sk = r.session.session_key
+    s = UserSession.objects.filter(pk=session_id, user=r.user).first()
+    sk = s.session_key if s else None
+    if not sk:
+        m = UserSessionMeta.objects.filter(pk=session_id, user=r.user).first()
+        sk = m.session_key if m else None
+    if not sk:
+        return error('Session not found.', 404)
+    if sk == current_sk:
+        return error('Use Sign out to end your current session.', 400)
+    Session.objects.filter(session_key=sk).delete()
+    UserSessionMeta.objects.filter(session_key=sk).update(is_revoked=True)
+    mark_session_ended(sk, status='revoked')
+    _audit(r, 'account.session_revoked_self', metadata={'session_id': session_id})
+    return Response({'revoked': True, 'message': 'Session signed out and revoked.'})
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+def devices_list_self(r):
+    current_did, _ = resolve_or_create_device_id(r)
+    devices = list(UserDevice.objects.filter(user=r.user).order_by('-last_login_at')[:50])
+    recent_logins = list(LoginHistory.objects.filter(user=r.user).order_by('-login_at')[:20])
+    active_sessions_by_dev = {}
+    for s in UserSession.objects.filter(user=r.user, status='active'):
+        if s.device_id:
+            active_sessions_by_dev[s.device_id] = active_sessions_by_dev.get(s.device_id, 0) + 1
+    return Response({
+        'current_device_id': current_did,
+        'devices': [
+            {
+                'id': d.id,
+                'device_id': d.device_id,
+                'is_current': d.device_id == current_did,
+                'device_category': d.device_category,
+                'device_brand': d.device_brand,
+                'device_model': d.device_model,
+                'os_name': d.os_name,
+                'os_version': d.os_version,
+                'browser_name': d.browser_name,
+                'browser_version': d.browser_version,
+                'screen_resolution': d.screen_resolution,
+                'browser_language': d.browser_language,
+                'timezone': d.timezone,
+                'metadata_verified': d.metadata_verified,
+                'login_count': d.login_count,
+                'active_sessions': active_sessions_by_dev.get(d.id, 0),
+                'first_login_at': d.first_login_at,
+                'last_login_at': d.last_login_at,
+                'last_approx_location': d.last_approx_location or 'Undisclosed / Proxy',
+            }
+            for d in devices
+        ],
+        'recent_logins': [
+            {
+                'id': lh.id,
+                'auth_method': lh.auth_method,
+                'outcome': lh.outcome,
+                'is_new_device': lh.is_new_device,
+                'is_suspicious': lh.is_suspicious,
+                'device_category': lh.device_category,
+                'device_brand': lh.device_brand,
+                'device_model': lh.device_model,
+                'os_name': lh.os_name,
+                'os_version': lh.os_version,
+                'browser_name': lh.browser_name,
+                'browser_version': lh.browser_version,
+                'approx_location': lh.approx_location or 'Undisclosed / Proxy',
+                'login_at': lh.login_at,
+                'logout_at': lh.logout_at,
+            }
+            for lh in recent_logins
+        ],
+    })
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['DELETE'])
+def device_remove_self(r, device_pk: int):
+    d = UserDevice.objects.filter(pk=device_pk, user=r.user).first()
+    if not d:
+        return error('Recognized device not found.', 404)
+    current_sk = r.session.session_key
+    other_sessions = list(UserSession.objects.filter(user=r.user, device=d, status='active').exclude(session_key=current_sk))
+    other_keys = [s.session_key for s in other_sessions if s.session_key]
+    if other_keys:
+        Session.objects.filter(session_key__in=other_keys).delete()
+        UserSessionMeta.objects.filter(session_key__in=other_keys).delete()
+        for sk in other_keys:
+            mark_session_ended(sk, status='revoked')
+    d.delete()
+    _audit(r, 'account.device_removed', metadata={'device_pk': device_pk, 'revoked_sessions': len(other_keys)})
+    return Response({'removed': True, 'revoked_sessions': len(other_keys), 'message': 'Device removed and other active sessions revoked.'})
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
+def heartbeat_view(r):
+    now = timezone.now()
+    sk = r.session.session_key
+    raw_path = str((r.data or {}).get('path') or r.path or '/app')[:160] if isinstance(r.data, dict) else '/app'
+    if sk:
+        UserSessionMeta.objects.filter(session_key=sk, is_revoked=False).update(last_seen_at=now, last_path=raw_path)
+        UserSession.objects.filter(session_key=sk, user=r.user, status='active').update(
+            last_active_at=now,
+            last_path=raw_path,
+        )
+    UserProfile.objects.filter(user=r.user).update(last_activity_at=now)
+    return Response({'ok': True, 'ts': now.isoformat()})
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
 def logout_other_sessions(r):
     current_sk = r.session.session_key
     others = list(UserSessionMeta.objects.filter(user=r.user).exclude(session_key=current_sk))
     keys = [o.session_key for o in others]
-    Session.objects.filter(session_key__in=keys).delete()
-    UserSessionMeta.objects.filter(user=r.user).exclude(session_key=current_sk).delete()
-    _audit(r, 'account.logout_other_sessions', metadata={'revoked': len(keys)})
-    return Response({'revoked_count': len(keys), 'message': 'Other active sessions signed out.'})
+    extra_keys = list(
+        UserSession.objects.filter(user=r.user, status='active')
+        .exclude(session_key=current_sk)
+        .values_list('session_key', flat=True)
+    )
+    all_keys = list(set(keys) | set(extra_keys))
+    if all_keys:
+        Session.objects.filter(session_key__in=all_keys).delete()
+        UserSessionMeta.objects.filter(session_key__in=all_keys).delete()
+        for sk in all_keys:
+            mark_session_ended(sk, status='logged_out')
+    _audit(r, 'account.logout_other_sessions', metadata={'revoked': len(all_keys)})
+    return Response({'revoked_count': len(all_keys), 'message': 'Other active sessions signed out.'})
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
@@ -2734,9 +2916,11 @@ def passkey_login(r):
 
     login(r, k.user, backend='django.contrib.auth.backends.ModelBackend')
     _mark_recent_auth(r)
-    _track_session(r, k.user)
+    track = _track_session(r, k.user, auth_method='passkey')
     _audit(r, 'auth.passkey_login', target=k.user.email, metadata={'device_name': k.device_name}, user=k.user)
-    return Response({'success': True, 'user': profile_dict(k.user), 'csrf': get_token(r)})
+    resp = Response({'success': True, 'user': profile_dict(k.user), 'device_id': track['device_id'], 'csrf': get_token(r)})
+    attach_device_cookie(resp, track['device_id'])
+    return resp
 
 
 # --- Hybrid Facial Recognition (OpenCV + MediaPipe + InsightFace ArcFace / DeepFace) ---
@@ -2976,6 +3160,13 @@ def face_login(r):
     except ValueError as e:
         msg = str(e)
         is_spoof = 'Anti-spoofing' in msg or 'Static or replayed' in msg
+        record_login_and_session(
+            r,
+            User.objects.filter(username=email).first() if email else None,
+            auth_method='face_recognition',
+            outcome='suspicious' if is_spoof else 'failed',
+            reason=msg[:120],
+        )
         record_activity_event(
             request=r,
             category='security' if is_spoof else 'auth',
@@ -3027,6 +3218,13 @@ def face_login(r):
 
     scored.sort(key=lambda item: item[0], reverse=True)
     if not scored or scored[0][0] < threshold:
+        record_login_and_session(
+            r,
+            User.objects.filter(username=email).first() if email else None,
+            auth_method='face_recognition',
+            outcome='failed',
+            reason='Face verification threshold mismatch',
+        )
         record_activity_event(
             request=r,
             category='auth',
@@ -3048,7 +3246,7 @@ def face_login(r):
 
     login(r, best_tpl.user, backend='django.contrib.auth.backends.ModelBackend')
     _mark_recent_auth(r)
-    _track_session(r, best_tpl.user)
+    track = _track_session(r, best_tpl.user, auth_method='face_recognition')
     perf_meta['db_query_ms'] = round(perf_meta['db_query_ms'] + (_t.perf_counter() - t_db_upd0) * 1000.0, 2)
     perf_meta['total_server_ms'] = round((_t.perf_counter() - t_req0) * 1000.0, 2)
 
@@ -3081,12 +3279,15 @@ def face_login(r):
             'perf': perf_meta,
         },
     )
-    return Response({
+    resp = Response({
         'success': True,
         'similarity': round(best_score, 4),
         'engine': active_eng,
         'model_name': active_model,
         'antispoof_score': res['antispoof_score'],
+        'device_id': track['device_id'],
         'user': profile_dict(best_tpl.user),
         'csrf': get_token(r),
     })
+    attach_device_cookie(resp, track['device_id'])
+    return resp
