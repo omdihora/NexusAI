@@ -25,6 +25,9 @@ class UserProfile(models.Model):
     analytics_consent = models.BooleanField(default=True)
     search_analytics_consent = models.BooleanField(default=False)
     shared_support_access = models.BooleanField(default=False)
+    location_consent_status = models.CharField(max_length=24, default='unset', db_index=True)
+    retain_precise_coordinates = models.BooleanField(default=False)
+    location_consent_updated_at = models.DateTimeField(null=True, blank=True)
     admin_2fa_enabled = models.BooleanField(default=False)
     admin_2fa_secret_encrypted = models.BinaryField(null=True, blank=True)
     admin_last_verified_at = models.DateTimeField(null=True, blank=True)
@@ -264,4 +267,80 @@ class LoginHistory(models.Model):
             models.Index(fields=['auth_method', '-login_at']),
             models.Index(fields=['is_new_device', '-login_at']),
             models.Index(fields=['is_suspicious', '-login_at']),
+        ]
+
+
+class LoginLocation(models.Model):
+    """
+    Consent-based login location & geographic analytics ledger linked cleanly to
+    User, LoginHistory (login_event), UserSession, and UserDevice without duplicating
+    device tables. Retains approximate city-level location by default; exact coordinates
+    are stored only when separately consented to by the user.
+    """
+    CONSENT_CHOICES = [
+        ('granted', 'Granted'),
+        ('denied', 'Denied'),
+        ('unavailable', 'Unavailable'),
+        ('timeout', 'Timeout'),
+        ('skipped', 'Skipped'),
+        ('withdrawn', 'Withdrawn'),
+    ]
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='login_locations')
+    login_event = models.ForeignKey(
+        LoginHistory,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='location_records',
+    )
+    user_session = models.ForeignKey(
+        UserSession,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='location_records',
+    )
+    device = models.ForeignKey(
+        UserDevice,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='location_records',
+    )
+    session_key = models.CharField(max_length=64, blank=True, db_index=True)
+    auth_method = models.CharField(max_length=32, default='password', db_index=True)
+    device_category = models.CharField(max_length=24, default='Unknown', db_index=True)
+    browser_name = models.CharField(max_length=64, default='Unknown')
+    os_name = models.CharField(max_length=64, default='Unknown')
+    consent_status = models.CharField(max_length=24, choices=CONSENT_CHOICES, default='skipped', db_index=True)
+    permission_state = models.CharField(max_length=24, default='unknown')
+    precision_level = models.CharField(max_length=24, default='none')
+    approx_latitude = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True)
+    approx_longitude = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    precise_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    precise_longitude = models.DecimalField(max_digits=10, decimal_places=6, null=True, blank=True)
+    accuracy_meters = models.FloatField(null=True, blank=True)
+    city = models.CharField(max_length=120, blank=True, db_index=True)
+    district = models.CharField(max_length=120, blank=True)
+    state = models.CharField(max_length=120, blank=True, db_index=True)
+    country = models.CharField(max_length=120, blank=True, db_index=True)
+    country_code = models.CharField(max_length=8, blank=True, db_index=True)
+    postal_code = models.CharField(max_length=32, blank=True)
+    display_location = models.CharField(max_length=255, blank=True)
+    geocode_provider = models.CharField(max_length=32, blank=True)
+    is_unusual_location = models.BooleanField(default=False, db_index=True)
+    unusual_reason = models.CharField(max_length=200, blank=True)
+    captured_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = 'login_locations'
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(fields=['user', '-created_at']),
+            models.Index(fields=['consent_status', '-created_at']),
+            models.Index(fields=['country', 'state', 'city']),
+            models.Index(fields=['device_category', '-created_at']),
+            models.Index(fields=['is_unusual_location', '-created_at']),
         ]

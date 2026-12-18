@@ -13,6 +13,7 @@ import {
   Laptop,
   LogIn,
   LogOut,
+  MapPin,
   MessageSquare,
   Monitor,
   Search,
@@ -45,6 +46,7 @@ const USER_TABS = [
   { id: 'files', label: 'File Activity', icon: FileText },
   { id: 'navigation', label: 'Navigation History', icon: Compass },
   { id: 'logins', label: 'Login History', icon: LogIn },
+  { id: 'locations', label: 'Locations', icon: MapPin },
   { id: 'devices', label: 'Devices', icon: Smartphone },
   { id: 'sessions', label: 'Sessions', icon: Laptop },
   { id: 'security', label: 'Security Logs', icon: ShieldAlert },
@@ -802,6 +804,43 @@ export default function AdminUserDrawer({ userId, actorRole, onClose, onUserMuta
               )}
 
               {subTab === 'security' && renderEventList(data.security_logs, 'No security alerts or failed auth events for this user.')}
+
+              {subTab === 'locations' && (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-xl bg-white border border-[#E5E7EB] text-xs flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Location Consent Preference: <strong className="uppercase text-[#6D28D9]">{u?.location_consent_status || 'unset'}</strong>
+                    </span>
+                    <span className="text-[#6B7280]">
+                      Coordinate Precision: <strong>{u?.retain_precise_coordinates ? 'Exact Consented' : 'City-Level Approximate'}</strong>
+                    </span>
+                  </div>
+                  {(!data.login_locations || data.login_locations.length === 0) ? (
+                    <div className="text-xs text-[#6B7280] py-6 text-center">No consented or permission-status location records stored for this user.</div>
+                  ) : (
+                    data.login_locations.map((loc) => (
+                      <div key={loc.id} className="p-3 rounded-xl bg-white border border-[#E5E7EB] text-xs flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${loc.consent_status === 'granted' ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-[#F3F4F6] border-[#E5E7EB] text-[#6B7280]'}`}>
+                              {loc.consent_status.toUpperCase()}
+                            </span>
+                            <span className="font-semibold text-[#111827]">{loc.display_location || 'Coordinates not shared'}</span>
+                            {loc.is_unusual_location && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-semibold">Unusual</span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#6B7280]">
+                            {loc.device_category} · {loc.browser_name} / {loc.os_name} · {loc.auth_method.replace('_', ' ')} · {loc.precision_level}
+                            {loc.latitude !== null && loc.longitude !== null ? ` · (${loc.latitude}, ${loc.longitude})` : ''}
+                          </div>
+                        </div>
+                        <div className="text-[11px] text-[#6B7280] shrink-0">{fmtDate(loc.captured_at || loc.created_at)}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
 
               {subTab === 'analytics' && (
                 <div className="space-y-5">

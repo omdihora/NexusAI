@@ -16,6 +16,7 @@ import { AIOrb, NexusLogo } from '../components/Brand';
 import FaceCamera, { preloadFaceLandmarker } from '../components/FaceCamera';
 import GoogleSignInButton from '../components/GoogleSignInButton';
 import LanguageSelector from '../components/LanguageSelector';
+import { markFreshLoginLocationPending } from '../components/LoginLocationDialog';
 import { useAuth } from '../context/AuthContext';
 import { getUiLanguageMode, setUiLanguagePreference } from '../i18n';
 import { api, rootHttp, setCsrfToken } from '../services/api';
@@ -137,6 +138,7 @@ export default function AuthPage() {
         setMode('enroll_face');
         setNotice('Email verified! Complete the compulsory camera Face ID scan to activate your workspace.');
       } else {
+        markFreshLoginLocationPending('email_otp', res.user?.id);
         setNotice(res.message || 'Signed in! Opening your Nexus AI dashboard…');
         setUser(res.user);
         navigate('/dashboard', { replace: true });
@@ -197,6 +199,7 @@ export default function AuthPage() {
         const res = await api('auth/login/', 'POST', { email, password, remember_me: rememberMe });
         if (res.csrf) setCsrfToken(res.csrf);
         sessionStorage.removeItem('nexus_just_logged_out');
+        markFreshLoginLocationPending('password', res.user?.id);
         setUser(res.user);
         navigate('/dashboard');
       } else if (mode === 'reset_req') {
@@ -353,6 +356,7 @@ export default function AuthPage() {
         setMode('enroll_face');
         setNotice('Complete the compulsory camera Face ID scan to finish setup.');
       } else {
+        markFreshLoginLocationPending('google', res.user?.id);
         setUser(res.user);
         navigate('/dashboard');
       }
@@ -385,7 +389,9 @@ export default function AuthPage() {
       setNotice(data.message || 'Multi-angle Face ID enrolled! Signing you in…');
       const verifiedUser = await refreshMe();
       setTimeout(() => {
-        setUser(verifiedUser || pendingUser);
+        const nextU = verifiedUser || pendingUser;
+        markFreshLoginLocationPending('face_recognition', nextU?.id);
+        setUser(nextU);
         navigate('/dashboard');
       }, 150);
       return true;
@@ -436,6 +442,7 @@ export default function AuthPage() {
       const nextUser = data?.user || (await refreshMe());
       setTimeout(() => {
         setShowLoginCam(false);
+        markFreshLoginLocationPending('face_recognition', nextUser?.id);
         if (nextUser) setUser(nextUser);
         navigate('/dashboard');
       }, 150);
@@ -457,7 +464,8 @@ export default function AuthPage() {
     try {
       const data = await loginWithPasskey({ email: email.trim(), useBrowserAutofill: false });
       if (!data?.user) throw new Error('Passkey verification failed.');
-      await refreshMe();
+      const nextUser = await refreshMe();
+      markFreshLoginLocationPending('passkey', nextUser?.id || data?.user?.id);
       navigate('/dashboard');
     } catch (err) {
       setError(formatPasskeyError(err));
@@ -823,7 +831,7 @@ export default function AuthPage() {
                           onChange={(e) => setAcceptTerms(e.target.checked)}
                           className="mt-0.5 accent-[#7C3AED]"
                         />
-                        <span>{t('auth.acceptTerms', 'I accept the NexusAI Terms of Service and Privacy Policy.')}</span>
+                        <span>{t('auth.acceptTerms', 'I accept the NexusAI Terms of Service and Privacy Policy (including optional consent-based sign-in location protection).')}</span>
                       </label>
                       <label className="flex items-start gap-2 text-xs text-[#6B7280] cursor-pointer">
                         <input

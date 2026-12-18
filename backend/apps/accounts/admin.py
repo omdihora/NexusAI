@@ -1,11 +1,15 @@
 from django.contrib import admin
-from .models import AuditLog, FaceTemplate, PasskeyCredential, PasswordResetToken, UserProfile, UserSessionMeta
+from .models import AuditLog, FaceTemplate, LoginHistory, LoginLocation, PasskeyCredential, PasswordResetToken, UserDevice, UserProfile, UserSession, UserSessionMeta
 
 admin.site.register(UserProfile)
 admin.site.register(PasswordResetToken)
 admin.site.register(UserSessionMeta)
 admin.site.register(AuditLog)
 admin.site.register(FaceTemplate)
+admin.site.register(UserDevice)
+admin.site.register(UserSession)
+admin.site.register(LoginHistory)
+admin.site.register(LoginLocation)
 
 
 @admin.register(PasskeyCredential)

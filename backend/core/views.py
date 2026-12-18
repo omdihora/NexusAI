@@ -44,7 +44,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from apps.accounts.models import AuditLog, FaceTemplate, LoginHistory, PasskeyCredential, PasswordResetToken, UserDevice, UserProfile, UserSession, UserSessionMeta
+from apps.accounts.models import AuditLog, FaceTemplate, LoginHistory, LoginLocation, PasskeyCredential, PasswordResetToken, UserDevice, UserProfile, UserSession, UserSessionMeta
 from apps.accounts.device_tracker import attach_device_cookie, mark_session_ended, record_login_and_session, resolve_or_create_device_id
 from apps.analytics.models import EmailDeliveryLog, PlatformSettings
 from apps.analytics.telemetry import (
@@ -247,6 +247,8 @@ def profile_dict(u: User) -> dict:
         'analytics_consent': p.analytics_consent,
         'search_analytics_consent': p.search_analytics_consent,
         'shared_support_access': p.shared_support_access,
+        'location_consent_status': p.location_consent_status,
+        'retain_precise_coordinates': p.retain_precise_coordinates,
         'privacy_notice_version': ps.privacy_notice_version,
         'auth_provider': p.auth_provider,
         'email_verified': p.email_verified or u.is_active,
@@ -1380,6 +1382,20 @@ def profile_view(r):
             setattr(p, c_field, bool(r.data[c_field]))
         elif isinstance(prefs, dict) and c_field in prefs:
             setattr(p, c_field, bool(prefs[c_field]))
+    if 'location_consent_status' in r.data:
+        lcs = str(r.data['location_consent_status']).strip().lower()
+        if lcs in ('unset', 'granted', 'denied', 'withdrawn'):
+            p.location_consent_status = lcs
+            p.location_consent_updated_at = timezone.now()
+            if lcs in ('denied', 'withdrawn'):
+                p.retain_precise_coordinates = False
+                LoginLocation.objects.filter(user=r.user).update(precise_latitude=None, precise_longitude=None, precision_level='city_approx')
+    if 'retain_precise_coordinates' in r.data:
+        rpc = bool(r.data['retain_precise_coordinates'])
+        p.retain_precise_coordinates = rpc
+        p.location_consent_updated_at = timezone.now()
+        if not rpc:
+            LoginLocation.objects.filter(user=r.user).update(precise_latitude=None, precise_longitude=None, precision_level='city_approx')
     p.save()
     _audit(r, 'account.profile_update')
     record_activity_event(
@@ -1577,6 +1593,122 @@ def heartbeat_view(r):
         )
     UserProfile.objects.filter(user=r.user).update(last_activity_at=now)
     return Response({'ok': True, 'ts': now.isoformat()})
+
+
+def _serialize_login_location(loc: LoginLocation, include_precise: bool = False) -> dict:
+    has_approx = loc.approx_latitude is not None and loc.approx_longitude is not None
+    show_precise = bool(include_precise and loc.precise_latitude is not None and loc.precise_longitude is not None)
+    return {
+        'id': loc.id,
+        'login_event_id': loc.login_event_id,
+        'session_id': loc.user_session_id,
+        'device_id': loc.device_id,
+        'auth_method': loc.auth_method,
+        'device_category': loc.device_category,
+        'browser_name': loc.browser_name,
+        'os_name': loc.os_name,
+        'consent_status': loc.consent_status,
+        'permission_state': loc.permission_state,
+        'precision_level': loc.precision_level,
+        'latitude': float(loc.precise_latitude) if show_precise else (float(loc.approx_latitude) if has_approx else None),
+        'longitude': float(loc.precise_longitude) if show_precise else (float(loc.approx_longitude) if has_approx else None),
+        'accuracy_meters': loc.accuracy_meters,
+        'city': loc.city,
+        'district': loc.district,
+        'state': loc.state,
+        'country': loc.country,
+        'country_code': loc.country_code,
+        'postal_code': loc.postal_code,
+        'display_location': loc.display_location,
+        'geocode_provider': loc.geocode_provider,
+        'is_unusual_location': loc.is_unusual_location,
+        'unusual_reason': loc.unusual_reason,
+        'captured_at': loc.captured_at,
+        'created_at': loc.created_at,
+    }
+
+
+@extend_schema(methods=['GET'], responses=OpenApiTypes.OBJECT)
+@extend_schema(methods=['POST'], request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@extend_schema(methods=['DELETE'], responses=OpenApiTypes.OBJECT)
+@api_view(['GET', 'POST', 'DELETE'])
+def login_location_view(r):
+    """
+    Consent-based login location API. User identity & session ownership are strictly
+    derived from authenticated session (`r.user` + `r.session`), never trusting client IDs.
+    """
+    from services.location_service import record_user_login_location
+
+    p = _ensure_profile(r.user)
+    if r.method == 'GET':
+        rows = LoginLocation.objects.filter(user=r.user).order_by('-created_at')[:30]
+        return Response({
+            'location_consent_status': p.location_consent_status,
+            'retain_precise_coordinates': p.retain_precise_coordinates,
+            'locations': [_serialize_login_location(x, include_precise=p.retain_precise_coordinates) for x in rows],
+        })
+
+    if r.method == 'DELETE':
+        deleted, _ = LoginLocation.objects.filter(user=r.user).delete()
+        p.location_consent_status = 'withdrawn'
+        p.retain_precise_coordinates = False
+        p.location_consent_updated_at = timezone.now()
+        p.save(update_fields=['location_consent_status', 'retain_precise_coordinates', 'location_consent_updated_at'])
+        record_activity_event(
+            request=r,
+            user=r.user,
+            category='privacy',
+            action='privacy.location_deleted',
+            feature='privacy',
+            status='success',
+            metadata={'deleted_locations': deleted},
+        )
+        return Response({
+            'deleted': deleted,
+            'location_consent_status': 'withdrawn',
+            'retain_precise_coordinates': False,
+            'message': 'Location sharing consent withdrawn and all stored login location records deleted.',
+        })
+
+    consent_status = str(r.data.get('consent_status', '')).strip().lower()
+    permission_state = str(r.data.get('permission_state', 'unknown')).strip().lower()
+    retain_precise = r.data['retain_precise_coordinates'] if 'retain_precise_coordinates' in r.data else None
+
+    if consent_status not in ('granted', 'denied', 'unavailable', 'timeout', 'skipped'):
+        return error('Invalid consent_status value.', 400)
+
+    loc = record_user_login_location(
+        r,
+        r.user,
+        consent_status=consent_status,
+        permission_state=permission_state,
+        latitude=r.data.get('latitude'),
+        longitude=r.data.get('longitude'),
+        accuracy_meters=r.data.get('accuracy_meters'),
+        captured_at_raw=r.data.get('captured_at'),
+        retain_precise=retain_precise,
+        auth_method=str(r.data.get('auth_method', '')).strip()[:32],
+    )
+    p.refresh_from_db()
+    record_activity_event(
+        request=r,
+        user=r.user,
+        category='security' if loc.is_unusual_location else 'auth',
+        action='auth.location_recorded',
+        feature='login_location',
+        status='warning' if loc.is_unusual_location else 'success',
+        metadata={
+            'consent_status': loc.consent_status,
+            'precision_level': loc.precision_level,
+            'country': loc.country,
+            'city': loc.city,
+        },
+    )
+    return Response({
+        'location': _serialize_login_location(loc, include_precise=p.retain_precise_coordinates),
+        'location_consent_status': p.location_consent_status,
+        'retain_precise_coordinates': p.retain_precise_coordinates,
+    }, status=201)
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)

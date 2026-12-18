@@ -123,6 +123,7 @@ class PlatformSettings(models.Model):
     activity_retention_days = models.PositiveIntegerField(default=90)
     api_log_retention_days = models.PositiveIntegerField(default=90)
     device_retention_days = models.PositiveIntegerField(default=180)
+    location_retention_days = models.PositiveIntegerField(default=90)
     require_admin_2fa = models.BooleanField(default=False)
     maintenance_mode = models.BooleanField(default=False)
     privacy_notice_version = models.CharField(max_length=32, default='2026.12')

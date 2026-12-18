@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, rootHttp, setCsrfToken } from '../services/api';
+import { clearLoginLocationSessionState } from '../components/LoginLocationDialog';
 import { primeHighEntropyHints, syncDeviceIdFromServer } from '../utils/deviceMeta';
 
 const AuthContext = createContext(null);
@@ -73,6 +74,7 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     try {
       sessionStorage.setItem('nexus_just_logged_out', '1');
+      clearLoginLocationSessionState();
       const { data } = await rootHttp.post('/api/auth/logout/', {});
       if (data?.csrf) setCsrfToken(data.csrf);
     } finally {

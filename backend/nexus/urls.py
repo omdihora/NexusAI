@@ -60,6 +60,7 @@ urlpatterns = [
     path('api/v1/auth/devices/', v.devices_list_self),
     path('api/v1/auth/devices/<int:device_pk>/', v.device_remove_self),
     path('api/v1/auth/heartbeat/', v.heartbeat_view),
+    path('api/v1/auth/location/', v.login_location_view),
     path('api/v1/auth/delete-account/', v.delete_account),
     # Passkeys (v1)
     path('api/v1/auth/passkey/list/', v.passkey_list),
@@ -134,6 +135,7 @@ urlpatterns = [
     path('api/v1/admin/devices-activity/', admv.admin_devices_activity),
     path('api/v1/admin/device-sessions/<int:session_id>/revoke/', admv.admin_user_session_revoke),
     path('api/v1/admin/users/<int:user_id>/force-logout/', admv.admin_user_force_logout),
+    path('api/v1/admin/login-locations/', admv.admin_login_locations),
     path('api/v1/admin/audit-trail/', admv.admin_audit_trail),
     path('api/v1/admin/audit-trail/verify/', admv.admin_audit_verify),
     path('api/v1/admin/settings/', admv.admin_settings_view),

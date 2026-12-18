@@ -2739,3 +2739,170 @@ class VisualImageSearchAndDiscoveryTests(TestCase):
         self.assertGreaterEqual(img_stats['total_image_searches'], 3)
         self.assertGreaterEqual(img_stats['similar_image_searches'], 2)
 
+
+class LoginLocationAndGeoAnalyticsTests(TestCase):
+    def tearDown(self):
+        from django.core.cache import cache
+        cache.clear()
+        super().tearDown()
+
+    def test_consent_based_location_geocoding_denial_rbac_and_deletion(self):
+        from datetime import timedelta
+        from apps.accounts.models import LoginLocation
+        from apps.analytics.models import AdminAuditLog, EmailDeliveryLog
+        from services.location_service import validate_coordinates
+
+        # 1. Invalid / Null-Island coordinates rejected
+        self.assertFalse(validate_coordinates(0.0, 0.0)[0])
+        self.assertFalse(validate_coordinates(199.0, 72.0)[0])
+        self.assertTrue(validate_coordinates(23.0225, 72.5714)[0])
+
+        u = User.objects.create_user(username='locuser@example.com', email='locuser@example.com', first_name='Loc User', password='StrongPassword123!', is_active=True)
+        UserProfile.objects.update_or_create(user=u, defaults={'email_verified': True, 'role': 'user'})
+        adm = User.objects.create_user(username='locadmin@example.com', email='locadmin@example.com', first_name='Loc Admin', password='StrongAdminPassword123!', is_active=True, is_staff=True)
+        UserProfile.objects.update_or_create(user=adm, defaults={'email_verified': True, 'role': 'admin'})
+
+        c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost', HTTP_USER_AGENT='Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1')
+        boot = c.get('/api/v1/auth/bootstrap/')
+        self.assertIn('geolocation=(self)', boot.headers.get('Permissions-Policy', ''))
+        csrf = boot.json()['csrf']
+
+        # Password login & granted city-level consent (precise coords NOT retained by default)
+        lin = c.post('/api/v1/auth/login/', {'email': 'locuser@example.com', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(lin.status_code, 200)
+        csrf = lin.json()['csrf']
+
+        fake_ahm = {
+            'city': 'Ahmedabad',
+            'district': 'Ahmedabad',
+            'state': 'Gujarat',
+            'country': 'India',
+            'country_code': 'IN',
+            'postal_code': '380001',
+            'display_location': 'Ahmedabad, Gujarat, India',
+            'provider': 'nominatim_osm',
+        }
+        with patch('services.location_service.reverse_geocode_coordinates', return_value=fake_ahm):
+            g_res = c.post(
+                '/api/v1/auth/location/',
+                {
+                    'consent_status': 'granted',
+                    'permission_state': 'granted',
+                    'latitude': 23.025891,
+                    'longitude': 72.587234,
+                    'accuracy_meters': 35.0,
+                    'captured_at': 1797580000000,
+                    'auth_method': 'password',
+                },
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+        self.assertEqual(g_res.status_code, 201)
+        g_loc = g_res.json()['location']
+        self.assertEqual(g_loc['city'], 'Ahmedabad')
+        self.assertEqual(g_loc['precision_level'], 'city_approx')
+        self.assertAlmostEqual(g_loc['latitude'], 23.03, places=2)
+        db_loc = LoginLocation.objects.get(pk=g_loc['id'])
+        self.assertIsNone(db_loc.precise_latitude)
+        self.assertIsNotNone(db_loc.login_event_id)
+        self.assertIsNotNone(db_loc.user_session_id)
+        self.assertIsNotNone(db_loc.device_id)
+        self.assertEqual(db_loc.device_category, 'Mobile')
+
+        # Denied permission from another login stores ZERO coordinates and NO IP fallback location
+        c_den = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost', HTTP_X_FORWARDED_FOR='8.8.8.8', HTTP_CF_IPCOUNTRY='IN')
+        csrf_d = c_den.get('/api/v1/auth/bootstrap/').json()['csrf']
+        self.assertEqual(c_den.post('/api/v1/auth/login/', {'email': 'locuser@example.com', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf_d).status_code, 200)
+        csrf_d = c_den.get('/api/v1/auth/bootstrap/').json()['csrf']
+        den_res = c_den.post(
+            '/api/v1/auth/location/',
+            {'consent_status': 'denied', 'permission_state': 'denied', 'latitude': 19.076, 'longitude': 72.877},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf_d,
+        )
+        self.assertEqual(den_res.status_code, 201)
+        den_loc = den_res.json()['location']
+        self.assertEqual(den_loc['consent_status'], 'denied')
+        self.assertIsNone(den_loc['latitude'])
+        self.assertEqual(den_loc['city'], '')
+        self.assertEqual(den_loc['country'], '')
+
+        # Regular user strictly blocked from admin location endpoints
+        self.assertEqual(c.get('/api/v1/admin/login-locations/').status_code, 403)
+
+        # Distant login (>=300km jump / new country) with opt-in precise flag triggers unusual-location alert
+        c2 = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf2 = c2.get('/api/v1/auth/bootstrap/').json()['csrf']
+        self.assertEqual(c2.post('/api/v1/auth/login/', {'email': 'locuser@example.com', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf2).status_code, 200)
+        csrf2 = c2.get('/api/v1/auth/bootstrap/').json()['csrf']
+        fake_lon = {
+            'city': 'London',
+            'district': 'Westminster',
+            'state': 'England',
+            'country': 'United Kingdom',
+            'country_code': 'GB',
+            'postal_code': 'SW1A',
+            'display_location': 'London, England, United Kingdom',
+            'provider': 'nominatim_osm',
+        }
+        with patch('services.location_service.reverse_geocode_coordinates', return_value=fake_lon), \
+             patch('services.location_service.send_nexus_email', return_value={'provider': 'brevo', 'mode': 'testing', 'resend_email_id': 'alert_1', 'credits_used': 1}):
+            u_res = c2.post(
+                '/api/v1/auth/location/',
+                {
+                    'consent_status': 'granted',
+                    'permission_state': 'granted',
+                    'retain_precise_coordinates': True,
+                    'latitude': 51.501364,
+                    'longitude': -0.141890,
+                    'accuracy_meters': 15.0,
+                },
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf2,
+            )
+        self.assertEqual(u_res.status_code, 201)
+        u_loc = u_res.json()['location']
+        self.assertTrue(u_loc['is_unusual_location'])
+        self.assertEqual(u_loc['precision_level'], 'precise')
+        self.assertAlmostEqual(u_loc['latitude'], 51.501364, places=5)
+        self.assertTrue(EmailDeliveryLog.objects.filter(user=u, category='security_alert').exists())
+
+        # Verified Admin accesses Login Locations Map/Analytics + CSV Export + Audit Trail
+        ca = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        ca_csrf = ca.get('/api/v1/auth/bootstrap/').json()['csrf']
+        self.assertEqual(ca.post('/api/v1/admin/auth/login/', {'email': 'locadmin@example.com', 'password': 'StrongAdminPassword123!'}, format='json', HTTP_X_CSRFTOKEN=ca_csrf).status_code, 200)
+
+        adm_loc = ca.get('/api/v1/admin/login-locations/').json()
+        self.assertEqual(adm_loc['summary']['granted_count'], 2)
+        self.assertEqual(adm_loc['summary']['denied_count'], 1)
+        self.assertEqual(adm_loc['summary']['unique_countries'], 2)
+        self.assertEqual(adm_loc['summary']['unusual_alerts_count'], 1)
+        self.assertGreaterEqual(len(adm_loc['map_markers']), 2)
+        self.assertTrue(AdminAuditLog.objects.filter(action='admin.login_locations_viewed').exists())
+
+        # CSV export & User Detail include location records
+        exp = ca.get('/api/v1/admin/export/?report=login_locations&file_format=csv')
+        self.assertEqual(exp.status_code, 200)
+        self.assertIn('Ahmedabad', exp.content.decode('utf-8'))
+        detail = ca.get(f'/api/v1/admin/users/{u.id}/').json()
+        self.assertEqual(len(detail['login_locations']), 3)
+
+        # User toggles off retain_precise_coordinates -> exact coordinates immediately scrubbed
+        c2.patch('/api/v1/auth/profile/', {'retain_precise_coordinates': False}, format='json', HTTP_X_CSRFTOKEN=csrf2)
+        self.assertFalse(LoginLocation.objects.filter(user=u, precise_latitude__isnull=False).exists())
+
+        # User withdraws consent & deletes location data -> all stored locations deleted
+        del_res = c2.delete('/api/v1/auth/location/', {}, format='json', HTTP_X_CSRFTOKEN=csrf2)
+        self.assertEqual(del_res.status_code, 200)
+        self.assertEqual(del_res.json()['location_consent_status'], 'withdrawn')
+        self.assertEqual(LoginLocation.objects.filter(user=u).count(), 0)
+
+        # Retention purge deletes expired locations cleanly
+        old_loc = LoginLocation.objects.create(user=adm, consent_status='granted', city='Delhi', country='India')
+        LoginLocation.objects.filter(pk=old_loc.pk).update(created_at=timezone.now() - timedelta(days=120))
+        ca_csrf2 = ca.get('/api/v1/auth/bootstrap/').json()['csrf']
+        purge_res = ca.post('/api/v1/admin/retention/purge/', {}, format='json', HTTP_X_CSRFTOKEN=ca_csrf2)
+        self.assertEqual(purge_res.status_code, 200)
+        self.assertGreaterEqual(purge_res.json()['deleted_locations'], 1)
+
+

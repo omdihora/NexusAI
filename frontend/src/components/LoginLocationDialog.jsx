@@ -1,0 +1,369 @@
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, Loader2, MapPin, ShieldCheck, X } from 'lucide-react';
+import { api } from '../services/api';
+
+export function markFreshLoginLocationPending(authMethod, userId = null) {
+  try {
+    if (authMethod) sessionStorage.setItem('nexus_fresh_login_method', authMethod);
+    if (userId) sessionStorage.removeItem(`nexus_loc_handled_${userId}`);
+  } catch {
+    // ignore storage restriction
+  }
+}
+
+export function clearLoginLocationSessionState() {
+  try {
+    sessionStorage.removeItem('nexus_fresh_login_method');
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith('nexus_loc_handled_')) {
+        sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function queryGeolocationPermission() {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) return 'unsupported';
+  try {
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      const status = await navigator.permissions.query({ name: 'geolocation' });
+      return status?.state || 'prompt';
+    }
+  } catch {
+    // Safari / older browsers fall back cleanly to prompt/unknown
+  }
+  return 'prompt';
+}
+
+function getBrowserPositionOnce() {
+  return new Promise((resolve, reject) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      reject({ code: 0, kind: 'unavailable', message: 'Browser geolocation is not supported on this device.' });
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        resolve({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy_meters: pos.coords.accuracy,
+          captured_at: pos.timestamp || Date.now(),
+        });
+      },
+      (err) => {
+        let kind = 'unavailable';
+        if (err?.code === 1) kind = 'denied';
+        else if (err?.code === 3) kind = 'timeout';
+        reject({ code: err?.code, kind, message: err?.message || 'Unable to retrieve browser location.' });
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 }
+    );
+  });
+}
+
+export default function LoginLocationDialog({ user, onConsentSynced }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [retainPrecise, setRetainPrecise] = useState(Boolean(user?.retain_precise_coordinates));
+  const [rememberChoice, setRememberChoice] = useState(true);
+  const [permState, setPermState] = useState('prompt');
+
+  const userId = user?.id;
+  const userConsent = user?.location_consent_status || 'unset';
+
+  useEffect(() => {
+    if (!userId) return undefined;
+    let cancelled = false;
+
+    const handledKey = `nexus_loc_handled_${userId}`;
+    try {
+      if (sessionStorage.getItem(handledKey) === '1') return undefined;
+    } catch {
+      return undefined;
+    }
+
+    const runCheck = async () => {
+      const authMethod = (() => {
+        try {
+          return sessionStorage.getItem('nexus_fresh_login_method') || '';
+        } catch {
+          return '';
+        }
+      })();
+
+      // Only run automatically right after an interactive login OR when consent has never been decided yet
+      const hasFreshLogin = Boolean(authMethod);
+      if (!hasFreshLogin && userConsent !== 'unset') {
+        try {
+          sessionStorage.setItem(handledKey, '1');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (userConsent === 'withdrawn') {
+        try {
+          sessionStorage.setItem(handledKey, '1');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      const detectedPerm = await queryGeolocationPermission();
+      if (cancelled) return;
+      setPermState(detectedPerm);
+
+      if (detectedPerm === 'denied' || userConsent === 'denied') {
+        try {
+          sessionStorage.setItem(handledKey, '1');
+          await api('auth/location/', 'POST', {
+            consent_status: 'denied',
+            permission_state: detectedPerm,
+            auth_method: authMethod,
+          });
+        } catch {
+          // non-blocking
+        }
+        return;
+      }
+
+      if (detectedPerm === 'unsupported') {
+        try {
+          sessionStorage.setItem(handledKey, '1');
+          await api('auth/location/', 'POST', {
+            consent_status: 'unavailable',
+            permission_state: 'unsupported',
+            auth_method: authMethod,
+          });
+        } catch {
+          // non-blocking
+        }
+        return;
+      }
+
+      // If browser & user preference are BOTH already granted, capture once cleanly without interrupting
+      if (detectedPerm === 'granted' && userConsent === 'granted') {
+        try {
+          const coords = await getBrowserPositionOnce();
+          const res = await api('auth/location/', 'POST', {
+            consent_status: 'granted',
+            permission_state: 'granted',
+            latitude: coords.latitude,
+            longitude: coords.longitude,
+            accuracy_meters: coords.accuracy_meters,
+            captured_at: coords.captured_at,
+            auth_method: authMethod,
+          });
+          if (!cancelled && res?.location_consent_status) {
+            onConsentSynced?.(res);
+          }
+        } catch (err) {
+          await api('auth/location/', 'POST', {
+            consent_status: err?.kind || 'unavailable',
+            permission_state: err?.kind === 'denied' ? 'denied' : 'granted',
+            auth_method: authMethod,
+          }).catch(() => {});
+        } finally {
+          try {
+            sessionStorage.setItem(handledKey, '1');
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      // Otherwise show crisp white-theme permission dialog
+      setRetainPrecise(Boolean(user?.retain_precise_coordinates));
+      setOpen(true);
+    };
+
+    runCheck();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, userConsent, onConsentSynced, user?.retain_precise_coordinates]);
+
+  const finishSessionMark = () => {
+    try {
+      if (userId) sessionStorage.setItem(`nexus_loc_handled_${userId}`, '1');
+      sessionStorage.removeItem('nexus_fresh_login_method');
+    } catch {
+      // ignore
+    }
+    setOpen(false);
+  };
+
+  const handleAllow = async () => {
+    setBusy(true);
+    setErrorMsg('');
+    const authMethod = (() => {
+      try {
+        return sessionStorage.getItem('nexus_fresh_login_method') || '';
+      } catch {
+        return '';
+      }
+    })();
+
+    try {
+      const coords = await getBrowserPositionOnce();
+      const res = await api('auth/location/', 'POST', {
+        consent_status: 'granted',
+        permission_state: 'granted',
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        accuracy_meters: coords.accuracy_meters,
+        captured_at: coords.captured_at,
+        retain_precise_coordinates: retainPrecise,
+        auth_method: authMethod,
+      });
+      onConsentSynced?.(res);
+      finishSessionMark();
+    } catch (err) {
+      const kind = err?.kind || 'unavailable';
+      const nextPerm = kind === 'denied' ? 'denied' : permState;
+      await api('auth/location/', 'POST', {
+        consent_status: kind,
+        permission_state: nextPerm,
+        auth_method: authMethod,
+      }).catch(() => {});
+      if (kind === 'denied') {
+        onConsentSynced?.({ location_consent_status: 'denied', retain_precise_coordinates: false });
+        finishSessionMark();
+      } else {
+        setErrorMsg('Location could not be retrieved right now. You can continue normally without location.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleContinueWithout = async () => {
+    setBusy(true);
+    const authMethod = (() => {
+      try {
+        return sessionStorage.getItem('nexus_fresh_login_method') || '';
+      } catch {
+        return '';
+      }
+    })();
+    try {
+      const res = await api('auth/location/', 'POST', {
+        consent_status: rememberChoice ? 'denied' : 'skipped',
+        permission_state: permState,
+        auth_method: authMethod,
+      });
+      onConsentSynced?.(res);
+    } catch {
+      // allow login flow smoothly regardless
+    } finally {
+      setBusy(false);
+      finishSessionMark();
+    }
+  };
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nexus-loc-dialog-title"
+    >
+      <div className="w-full max-w-md rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-lg overflow-hidden text-[#111827]">
+        <div className="px-5 py-4 border-b border-[#E5E7EB] bg-[#F8F9FC] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[#F5F3FF] border border-[#DDD6FE] text-[#7C3AED] flex items-center justify-center shrink-0">
+              <MapPin className="w-4.5 h-4.5" />
+            </div>
+            <div>
+              <h2 id="nexus-loc-dialog-title" className="text-sm font-bold text-[#111827]">
+                Sign-In Location Permission
+              </h2>
+              <p className="text-[11px] text-[#6B7280]">Optional security protection · You stay in control</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleContinueWithout}
+            aria-label="Close and continue without location"
+            className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]/60 transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 text-xs">
+          <p className="text-[#374151] leading-relaxed">
+            Your approximate login location (city, state, and country) will be recorded to help protect your account against unusual sign-ins and can be reviewed by authorized NexusAI administrators.
+          </p>
+
+          <div className="p-3 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] space-y-1.5 text-[11px] text-[#4B5563]">
+            <div className="flex items-start gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#7C3AED] shrink-0 mt-0.5" />
+              <span>By default, only <strong>approximate city-level coordinates</strong> are saved — never background GPS or location tracking after logout.</span>
+            </div>
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span>Reverse geocoding uses OpenStreetMap data. You can withdraw consent or delete location history anytime in Settings → Privacy.</span>
+            </div>
+          </div>
+
+          <label className="flex items-start gap-2 text-[11px] text-[#4B5563] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={retainPrecise}
+              onChange={(e) => setRetainPrecise(e.target.checked)}
+              className="mt-0.5 accent-[#7C3AED]"
+            />
+            <span>Also allow retaining exact coordinates (optional — leave unchecked for city-level approximation only)</span>
+          </label>
+
+          <label className="flex items-start gap-2 text-[11px] text-[#6B7280] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={rememberChoice}
+              onChange={(e) => setRememberChoice(e.target.checked)}
+              className="mt-0.5 accent-[#7C3AED]"
+            />
+            <span>Remember "Continue Without Location" for future sign-ins if declined</span>
+          </label>
+
+          {errorMsg && (
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px]">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="flex flex-col-reverse sm:flex-row gap-2 pt-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleContinueWithout}
+              className="flex-1 px-4 py-2.5 rounded-xl border border-[#E5E7EB] hover:border-[#D1D5DB] bg-white text-[#374151] font-semibold transition disabled:opacity-50"
+            >
+              Continue Without Location
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleAllow}
+              className="flex-1 px-4 py-2.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold inline-flex items-center justify-center gap-1.5 shadow-nexus-xs transition disabled:opacity-60"
+            >
+              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5" />}
+              {busy ? 'Checking location…' : 'Allow Location Access'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

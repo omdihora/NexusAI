@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
 import { NexusLoadingScreen } from './components/Brand';
+import LoginLocationDialog from './components/LoginLocationDialog';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -35,7 +36,7 @@ function RouteTracker() {
 }
 
 function WorkspaceShell() {
-  const { user, logout } = useAuth();
+  const { user, setUser, logout } = useAuth();
   const navigate = useNavigate();
 
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 1024);
@@ -103,6 +104,18 @@ function WorkspaceShell() {
 
   return (
     <div className="h-[100dvh] flex overflow-hidden bg-white text-[#111827]">
+      <LoginLocationDialog
+        user={user}
+        onConsentSynced={(res) => {
+          if (res?.location_consent_status) {
+            setUser((prev) => (prev ? {
+              ...prev,
+              location_consent_status: res.location_consent_status,
+              retain_precise_coordinates: res.retain_precise_coordinates ?? prev.retain_precise_coordinates,
+            } : prev));
+          }
+        }}
+      />
       <Sidebar
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}

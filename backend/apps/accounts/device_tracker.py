@@ -434,7 +434,7 @@ def record_login_and_session(
                 },
             )
 
-        LoginHistory.objects.create(
+        lh_obj = LoginHistory.objects.create(
             user=user,
             device=device_obj,
             user_session=session_obj,
@@ -469,6 +469,7 @@ def record_login_and_session(
         'device_id': device_id,
         'device': device_obj,
         'session': session_obj,
+        'login_history': lh_obj,
         'is_new_device': is_new_device,
         'is_suspicious': bool(suspicious_reasons),
     }

@@ -16,6 +16,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  MapPin,
   Menu,
   Monitor,
   Radio,
@@ -48,6 +49,7 @@ import {
 import { NexusMark } from '../components/Brand';
 import LanguageSelector from '../components/LanguageSelector';
 import ProtectedImage from '../components/ProtectedImage';
+import LoginLocationsMap from '../components/LoginLocationsMap';
 import { useAuth } from '../context/AuthContext';
 import { getUiLanguageMode, setUiLanguagePreference } from '../i18n';
 import { api, rootHttp } from '../services/api';
@@ -63,6 +65,7 @@ const NAV = [
   { id: 'api_health', labelKey: 'admin.nav.apiHealth', defaultLabel: 'API Health & Models', icon: Shield },
   { id: 'files', labelKey: 'admin.nav.files', defaultLabel: 'File Uploads', icon: FileText },
   { id: 'devices', labelKey: 'admin.nav.devices', defaultLabel: 'Devices & Login Activity', icon: Smartphone },
+  { id: 'locations', labelKey: 'admin.nav.locations', defaultLabel: 'Login Locations', icon: MapPin },
   { id: 'sessions', labelKey: 'admin.nav.sessions', defaultLabel: 'Active Sessions', icon: Laptop },
   { id: 'audit', labelKey: 'admin.nav.audit', defaultLabel: 'System & Audit Trail', icon: ShieldCheck },
   { id: 'settings', labelKey: 'admin.nav.settings', defaultLabel: 'Platform Settings & 2FA', icon: Settings },
@@ -120,6 +123,11 @@ export default function AdminPortal() {
     q: '', device_type: '', os: '', browser: '', auth_method: '', session_status: '', outcome: '', date_from: '', date_to: '',
   });
   const [devPage, setDevPage] = useState(1);
+  const [locationsData, setLocationsData] = useState({ summary: null, by_country: [], by_state: [], by_city: [], map_markers: [], latest_per_user: [], results: [], pagination: { page: 1, total_pages: 1, total: 0 } });
+  const [locFilters, setLocFilters] = useState({
+    q: '', consent_status: '', country: '', state: '', city: '', device_type: '', auth_method: '', date_from: '', date_to: '',
+  });
+  const [locPage, setLocPage] = useState(1);
   const [auditData, setAuditData] = useState({ results: [], pagination: { page: 1, total: 0 } });
   const [auditVerify, setAuditVerify] = useState(null);
   const [settingsData, setSettingsData] = useState(null);
@@ -186,6 +194,12 @@ export default function AdminPortal() {
           if (v) qs.set(k, v);
         });
         setDevicesActivity(await api(`admin/devices-activity/?${qs.toString()}`));
+      } else if (section === 'locations') {
+        const qs = new URLSearchParams({ page: String(locPage), page_size: '25' });
+        Object.entries(locFilters).forEach(([k, v]) => {
+          if (v) qs.set(k, v);
+        });
+        setLocationsData(await api(`admin/login-locations/?${qs.toString()}`));
       } else if (section === 'audit') {
         const [trail, ov] = await Promise.all([api('admin/audit-trail/'), api(`admin/overview/?days=${days}`)]);
         setAuditData(trail);
@@ -196,7 +210,7 @@ export default function AdminPortal() {
     } catch (e) {
       setError(e.message);
     }
-  }, [authState?.admin_session_verified, section, days, userPage, userQuery, userStatus, userRole, userOnline, actPage, actFilters, devicesTab, devPage, devFilters]);
+  }, [authState?.admin_session_verified, section, days, userPage, userQuery, userStatus, userRole, userOnline, actPage, actFilters, devicesTab, devPage, devFilters, locPage, locFilters]);
 
   useEffect(() => {
     loadSectionData();
@@ -1940,6 +1954,237 @@ export default function AdminPortal() {
             </div>
           )}
 
+          {section === 'locations' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                {[
+                  ['Location Events', locationsData.summary?.total_records ?? 0, 'Consent & status logs'],
+                  ['Shared Granted', locationsData.summary?.granted_count ?? 0, `${locationsData.summary?.sharing_rate_pct ?? 0}% share rate`],
+                  ['Denied / Withdrawn', locationsData.summary?.denied_count ?? 0, 'No IP bypass performed'],
+                  ['Skipped / Unavailable', (locationsData.summary?.skipped_count ?? 0) + (locationsData.summary?.unavailable_count ?? 0), 'Non-blocking sign-in'],
+                  ['Countries / Cities', `${locationsData.summary?.unique_countries ?? 0} / ${locationsData.summary?.unique_cities ?? 0}`, 'Distinct granted regions'],
+                  ['Unusual Alerts', locationsData.summary?.unusual_alerts_count ?? 0, 'Advisory geographic shifts'],
+                ].map(([lbl, val, sub]) => (
+                  <div key={lbl} className="p-4 rounded-2xl bg-white border border-[#E5E7EB]">
+                    <div className="text-[11px] text-[#6B7280]">{lbl}</div>
+                    <div className="text-xl font-bold mt-1 text-[#111827]">{val}</div>
+                    <div className="text-[10px] text-[#6B7280] mt-0.5">{sub}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-4 sm:p-5 rounded-2xl bg-white border border-[#E5E7EB] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#111827] flex items-center gap-2">
+                      <MapPin className="w-4 h-4 text-[#7C3AED]" /> Interactive Consented Login Map
+                    </h2>
+                    <p className="text-[11px] text-[#6B7280]">
+                      Displays approximate city-level markers by default using OpenStreetMap. Browser coordinates are advisory security signals, not proof of identity.
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => triggerExport('login_locations', 'csv')} className="px-3 py-1.5 rounded-xl border border-[#E5E7EB] hover:border-[#7C3AED] text-xs inline-flex items-center gap-1">
+                      <Download className="w-3.5 h-3.5" /> CSV
+                    </button>
+                    <button type="button" onClick={() => triggerExport('login_locations', 'xlsx')} className="px-3 py-1.5 rounded-xl border border-[#E5E7EB] hover:border-[#7C3AED] text-xs inline-flex items-center gap-1">
+                      <FileSpreadsheet className="w-3.5 h-3.5" /> Excel
+                    </button>
+                  </div>
+                </div>
+                <LoginLocationsMap markers={locationsData.map_markers || []} height={330} />
+              </div>
+
+              <div className="grid lg:grid-cols-3 gap-4">
+                {[
+                  ['Top Countries', locationsData.by_country || [], (r) => `${r.country}${r.country_code ? ` (${r.country_code})` : ''}`],
+                  ['Top States / Regions', locationsData.by_state || [], (r) => `${r.state}${r.country ? `, ${r.country}` : ''}`],
+                  ['Top Cities', locationsData.by_city || [], (r) => `${r.city}${r.state ? `, ${r.state}` : ''}`],
+                ].map(([heading, rows, labelFn]) => (
+                  <div key={heading} className="p-4 rounded-2xl bg-white border border-[#E5E7EB] space-y-2.5">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">{heading}</h3>
+                    {rows.length === 0 ? (
+                      <div className="text-xs text-[#6B7280] py-4 text-center">No granted city/country records yet.</div>
+                    ) : (
+                      <div className="space-y-1.5 text-xs">
+                        {rows.slice(0, 8).map((row, idx) => (
+                          <div key={idx} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB]">
+                            <span className="truncate font-medium text-[#111827]">{labelFn(row)}</span>
+                            <span className="px-2 py-0.5 rounded-full bg-[#F5F3FF] text-[#6D28D9] font-mono text-[11px] shrink-0">{row.logins}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-4 sm:p-5 rounded-2xl bg-white border border-[#E5E7EB] space-y-4">
+                <div className="flex flex-wrap gap-2 items-center text-xs">
+                  <input
+                    value={locFilters.q}
+                    onChange={(e) => {
+                      setLocFilters({ ...locFilters, q: e.target.value });
+                      setLocPage(1);
+                    }}
+                    placeholder="Filter user, city, state, country…"
+                    className="flex-1 min-w-[180px] px-3 py-1.5 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB]"
+                  />
+                  <select
+                    value={locFilters.consent_status}
+                    onChange={(e) => {
+                      setLocFilters({ ...locFilters, consent_status: e.target.value });
+                      setLocPage(1);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB]"
+                  >
+                    <option value="">All Permission Status</option>
+                    <option value="granted">Granted</option>
+                    <option value="denied">Denied</option>
+                    <option value="skipped">Skipped</option>
+                    <option value="unavailable">Unavailable</option>
+                    <option value="timeout">Timeout</option>
+                  </select>
+                  <select
+                    value={locFilters.device_type}
+                    onChange={(e) => {
+                      setLocFilters({ ...locFilters, device_type: e.target.value });
+                      setLocPage(1);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB]"
+                  >
+                    <option value="">All Devices</option>
+                    <option value="Desktop">Desktop</option>
+                    <option value="Mobile">Mobile</option>
+                    <option value="Tablet">Tablet</option>
+                  </select>
+                  <select
+                    value={locFilters.auth_method}
+                    onChange={(e) => {
+                      setLocFilters({ ...locFilters, auth_method: e.target.value });
+                      setLocPage(1);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB]"
+                  >
+                    <option value="">All Auth Methods</option>
+                    <option value="password">Password</option>
+                    <option value="email_otp">Email OTP</option>
+                    <option value="google">Google</option>
+                    <option value="face_recognition">Face ID</option>
+                    <option value="passkey">Passkey</option>
+                  </select>
+                  <input
+                    type="date"
+                    value={locFilters.date_from}
+                    onChange={(e) => {
+                      setLocFilters({ ...locFilters, date_from: e.target.value });
+                      setLocPage(1);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB]"
+                  />
+                  <input
+                    type="date"
+                    value={locFilters.date_to}
+                    onChange={(e) => {
+                      setLocFilters({ ...locFilters, date_to: e.target.value });
+                      setLocPage(1);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB]"
+                  />
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-left text-[#6B7280] border-b border-[#E5E7EB]">
+                        <th className="py-2 pr-3">User</th>
+                        <th className="py-2 pr-3">Location &amp; Coordinates</th>
+                        <th className="py-2 pr-3">Consent / Precision</th>
+                        <th className="py-2 pr-3">Device &amp; Auth</th>
+                        <th className="py-2">Captured / Logged</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(locationsData.results || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-8 text-center text-[#6B7280]">
+                            No login location records matching the current filters.
+                          </td>
+                        </tr>
+                      ) : (
+                        locationsData.results.map((loc) => (
+                          <tr key={loc.id} className="border-b border-[#E5E7EB]/60 hover:bg-[#F8F9FC]/60">
+                            <td className="py-2.5 pr-3">
+                              <button type="button" onClick={() => setSelectedUserId(loc.user_id)} className="text-[#6D28D9] hover:underline font-semibold text-left">
+                                {loc.user_name || loc.user_email}
+                              </button>
+                              <div className="text-[11px] text-[#6B7280]">{loc.user_email}</div>
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <div className="font-medium text-[#111827] flex items-center gap-1.5 flex-wrap">
+                                <span>{loc.display_location || (loc.consent_status === 'granted' ? 'Coordinates captured' : 'Location not shared')}</span>
+                                {loc.is_unusual_location && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-semibold">
+                                    Unusual
+                                  </span>
+                                )}
+                              </div>
+                              {loc.latitude !== null && loc.longitude !== null && (
+                                <div className="text-[11px] text-[#6B7280] font-mono">
+                                  {loc.latitude}, {loc.longitude}
+                                  {loc.accuracy_meters != null ? ` (±${Math.round(loc.accuracy_meters)}m)` : ''}
+                                  {loc.postal_code ? ` · ${loc.postal_code}` : ''}
+                                </div>
+                              )}
+                              {loc.unusual_reason && (
+                                <div className="text-[10px] text-rose-700">{loc.unusual_reason}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                                  loc.consent_status === 'granted'
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    : loc.consent_status === 'denied'
+                                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                                }`}
+                              >
+                                {loc.consent_status.toUpperCase()}
+                              </span>
+                              <div className="text-[10px] text-[#6B7280] mt-0.5">
+                                {loc.precision_level} · browser: {loc.permission_state}
+                              </div>
+                            </td>
+                            <td className="py-2.5 pr-3 text-[#374151]">
+                              <div>{loc.device_category} · {loc.browser_name} / {loc.os_name}</div>
+                              <div className="text-[10px] text-[#6B7280] uppercase">{loc.auth_method.replace('_', ' ')}</div>
+                            </td>
+                            <td className="py-2.5 text-[11px] text-[#6B7280]">
+                              {fmtDate(loc.captured_at || loc.created_at)}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {locationsData.pagination?.total_pages > 1 && (
+                  <div className="flex items-center justify-between text-xs pt-2">
+                    <span className="text-[#6B7280]">
+                      Page {locationsData.pagination.page} of {locationsData.pagination.total_pages} ({locationsData.pagination.total} records)
+                    </span>
+                    <div className="flex gap-2">
+                      <button type="button" disabled={locPage <= 1} onClick={() => setLocPage((p) => p - 1)} className="px-3 py-1 rounded-lg border border-[#E5E7EB] disabled:opacity-40">Prev</button>
+                      <button type="button" disabled={locPage >= locationsData.pagination.total_pages} onClick={() => setLocPage((p) => p + 1)} className="px-3 py-1 rounded-lg border border-[#E5E7EB] disabled:opacity-40">Next</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {section === 'sessions' && (
             <div className="p-4 rounded-2xl bg-white border border-[#E5E7EB] max-w-7xl mx-auto overflow-x-auto">
               <h2 className="text-sm font-semibold mb-3">Live User Sessions ({sessionsData.results.length})</h2>
@@ -2108,6 +2353,10 @@ export default function AdminPortal() {
                   <div>
                     <label className="text-[#6B7280] block mb-1">Device &amp; Login Retention (Days)</label>
                     <input type="number" value={settingsData.device_retention_days ?? 180} onChange={(e) => setSettingsData({ ...settingsData, device_retention_days: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F8F9FC] border" />
+                  </div>
+                  <div>
+                    <label className="text-[#6B7280] block mb-1">Location Retention (Days)</label>
+                    <input type="number" value={settingsData.location_retention_days ?? 90} onChange={(e) => setSettingsData({ ...settingsData, location_retention_days: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-[#F8F9FC] border" />
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-3">

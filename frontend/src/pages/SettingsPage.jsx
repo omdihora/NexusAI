@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Camera, Check, Download, Edit3, KeyRound, Laptop, Monitor, Palette, ScanFace, Settings, Shield, Sliders, Smartphone, Tablet, Trash2, User } from 'lucide-react';
+import { Camera, Check, Download, Edit3, KeyRound, Laptop, MapPin, Monitor, Palette, ScanFace, Settings, Shield, Sliders, Smartphone, Tablet, Trash2, User } from 'lucide-react';
 import FaceCamera from '../components/FaceCamera';
 import LanguageSelector from '../components/LanguageSelector';
 import ProtectedImage from '../components/ProtectedImage';
@@ -43,6 +43,9 @@ export default function SettingsPage({ onConversationsRefresh }) {
   const [analyticsConsent, setAnalyticsConsent] = useState(user?.analytics_consent ?? true);
   const [searchConsent, setSearchConsent] = useState(user?.search_analytics_consent ?? false);
   const [sharedSupport, setSharedSupport] = useState(user?.shared_support_access ?? false);
+  const [locationConsent, setLocationConsent] = useState(user?.location_consent_status || 'unset');
+  const [retainPreciseCoords, setRetainPreciseCoords] = useState(Boolean(user?.retain_precise_coordinates));
+  const [locationHistory, setLocationHistory] = useState([]);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -67,8 +70,22 @@ export default function SettingsPage({ onConversationsRefresh }) {
       setAnalyticsConsent(user.analytics_consent ?? true);
       setSearchConsent(user.search_analytics_consent ?? false);
       setSharedSupport(user.shared_support_access ?? false);
+      setLocationConsent(user.location_consent_status || 'unset');
+      setRetainPreciseCoords(Boolean(user.retain_precise_coordinates));
     }
   }, [user]);
+
+  useEffect(() => {
+    if (tab === 'privacy') {
+      api('auth/location/')
+        .then((res) => {
+          setLocationHistory(res?.locations || []);
+          if (res?.location_consent_status) setLocationConsent(res.location_consent_status);
+          if (typeof res?.retain_precise_coordinates === 'boolean') setRetainPreciseCoords(res.retain_precise_coordinates);
+        })
+        .catch(() => {});
+    }
+  }, [tab]);
 
   useEffect(() => {
     if (tab === 'security') {
@@ -280,6 +297,44 @@ export default function SettingsPage({ onConversationsRefresh }) {
     try {
       const res = await api('privacy/activity/', 'DELETE');
       setNotice(res.message || 'Activity history cleared.');
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleToggleLocationConsent = async () => {
+    const nextStatus = locationConsent === 'granted' ? 'withdrawn' : 'granted';
+    setError('');
+    setNotice('');
+    try {
+      const updated = await api('auth/profile/', 'PATCH', {
+        location_consent_status: nextStatus,
+        ...(nextStatus === 'withdrawn' ? { retain_precise_coordinates: false } : {}),
+      });
+      setUser(updated);
+      setLocationConsent(updated.location_consent_status || nextStatus);
+      setRetainPreciseCoords(Boolean(updated.retain_precise_coordinates));
+      setNotice(
+        nextStatus === 'granted'
+          ? 'Login location sharing enabled (approximate city-level by default on sign-in).'
+          : 'Login location sharing withdrawn.'
+      );
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleDeleteLocations = async () => {
+    if (!window.confirm('Withdraw location sharing consent and permanently delete all stored login location records?')) return;
+    setError('');
+    setNotice('');
+    try {
+      const res = await api('auth/location/', 'DELETE');
+      setLocationHistory([]);
+      setLocationConsent('withdrawn');
+      setRetainPreciseCoords(false);
+      setUser((prev) => (prev ? { ...prev, location_consent_status: 'withdrawn', retain_precise_coordinates: false } : prev));
+      setNotice(res.message || 'Stored login locations deleted.');
     } catch (err) {
       setError(err.message);
     }
@@ -819,13 +874,56 @@ export default function SettingsPage({ onConversationsRefresh }) {
                     {sharedSupport ? 'Allowed' : 'Private Only'}
                   </button>
                 </div>
+
+                <div className="p-3 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium text-[#111827] flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#7C3AED]" /> Sign-In Location Protection
+                    </div>
+                    <div className="text-[11px] text-[#6B7280]">
+                      Records approximate city/state/country on login when you explicitly allow browser geolocation. Never tracks in background or after logout. Status: <strong className="uppercase">{locationConsent}</strong>.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleToggleLocationConsent}
+                    className={`px-3 py-1.5 rounded-xl font-semibold border shrink-0 transition ${
+                      locationConsent === 'granted'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : 'bg-white border-[#E5E7EB] text-[#6B7280]'
+                    }`}
+                  >
+                    {locationConsent === 'granted' ? 'Enabled' : 'Disabled'}
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium text-[#111827]">Retain Exact Coordinates (Optional)</div>
+                    <div className="text-[11px] text-[#6B7280]">
+                      Off by default (stores rounded city-level coordinates only). Disabling immediately clears exact coordinates from stored records.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleConsentFlag('retain_precise_coordinates', retainPreciseCoords, setRetainPreciseCoords, 'Exact coordinate retention enabled.', 'Reverted to city-level approximate coordinates and scrubbed stored exact points.')}
+                    className={`px-3 py-1.5 rounded-xl font-semibold border shrink-0 transition ${
+                      retainPreciseCoords
+                        ? 'bg-amber-50 border-amber-200 text-amber-800'
+                        : 'bg-white border-[#E5E7EB] text-[#6B7280]'
+                    }`}
+                  >
+                    {retainPreciseCoords ? 'Exact GPS' : 'City-Level Only'}
+                  </button>
+                </div>
               </div>
               <div className="p-3.5 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] text-[11px] text-[#4B5563] space-y-1">
                 <div>• What we record when consented: page paths, feature usage, file metadata (name, type, byte size, pages), and permitted searches.</div>
-                <div>• Security device &amp; session metadata: browser/OS names &amp; versions, device category/model (client-reported; shown as Not Available when restricted), screen resolution, language, timezone, random first-party device token, login/logout timestamps, and approximate security location.</div>
-                <div>• Strictly NEVER collected or exposed: IMEI, MAC addresses, hardware serial numbers, precise GPS coordinates without permission, invasive device fingerprints, passwords, API keys, auth tokens, raw camera frames, biometric embeddings, private clipboard contents, or keystrokes.</div>
+                <div>• Consent-based login location: collected ONLY upon sign-in with your browser permission (`navigator.geolocation`), reverse-geocoded to city/district/state/country/postal code via OpenStreetMap for account security &amp; authorized admin audit review, and retained per configurable retention policy. Refusing does not block login and never triggers hidden IP tracking.</div>
+                <div>• Security device &amp; session metadata: browser/OS names &amp; versions, device category/model (client-reported; shown as Not Available when restricted), screen resolution, language, timezone, random first-party device token, and login/logout timestamps.</div>
+                <div>• Strictly NEVER collected or exposed: IMEI, MAC addresses, hardware serial numbers, continuous background GPS tracking, post-logout location, invasive device fingerprints, passwords, API keys, auth tokens, raw camera frames, biometric embeddings, private clipboard contents, or keystrokes.</div>
               </div>
-              <div>
+              <div className="flex flex-wrap gap-2.5">
                 <button
                   type="button"
                   onClick={handleClearActivity}
@@ -833,7 +931,27 @@ export default function SettingsPage({ onConversationsRefresh }) {
                 >
                   <Trash2 className="w-4 h-4" /> Delete My Non-Essential Activity &amp; Search History
                 </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteLocations}
+                  className="px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-medium inline-flex items-center gap-2 transition"
+                >
+                  <MapPin className="w-4 h-4" /> Withdraw Location Consent &amp; Delete History
+                </button>
               </div>
+              {locationHistory.length > 0 && (
+                <div className="pt-3 border-t border-[#E5E7EB] space-y-1.5">
+                  <div className="text-xs font-semibold text-[#111827]">Your Recent Recorded Sign-In Location Events</div>
+                  {locationHistory.slice(0, 6).map((loc) => (
+                    <div key={loc.id} className="text-[11px] text-[#4B5563] p-2 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB] flex flex-wrap justify-between gap-2">
+                      <span>
+                        <strong className="uppercase text-[#6D28D9]">{loc.consent_status}</strong> · {loc.display_location || 'No coordinates recorded'} ({loc.precision_level}) · {loc.browser_name} / {loc.os_name}
+                      </span>
+                      <span className="text-[#6B7280]">{new Date(loc.created_at).toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="p-6 rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs space-y-3">

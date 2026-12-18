@@ -22,7 +22,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 
 from apps.accounts.device_tracker import mark_session_ended
-from apps.accounts.models import FaceTemplate, LoginHistory, PasskeyCredential, UserDevice, UserProfile, UserSession, UserSessionMeta
+from apps.accounts.models import FaceTemplate, LoginHistory, LoginLocation, PasskeyCredential, UserDevice, UserProfile, UserSession, UserSessionMeta
 from apps.agents.models import AgentExecution
 from apps.analytics.models import APIUsageRecord, AdminAuditLog, EmailDeliveryLog, PlatformSettings, UserActivityEvent, WebSearchLog
 from services.web_search import get_cache_stats, get_circuit_snapshots, get_search_config
@@ -1009,6 +1009,45 @@ def admin_user_detail(r, user_id: int):
         for lh in _date_filters(r, LoginHistory.objects.filter(user=target).order_by('-login_at'), 'login_at')[:80]
     ]
 
+    user_locations = [
+        {
+            'id': loc.id,
+            'login_event_id': loc.login_event_id,
+            'session_id': loc.user_session_id,
+            'device_id': loc.device_id,
+            'auth_method': loc.auth_method,
+            'device_category': loc.device_category,
+            'browser_name': loc.browser_name,
+            'os_name': loc.os_name,
+            'consent_status': loc.consent_status,
+            'permission_state': loc.permission_state,
+            'precision_level': loc.precision_level,
+            'latitude': (
+                float(loc.precise_latitude)
+                if (prof.retain_precise_coordinates and loc.precise_latitude is not None)
+                else (float(loc.approx_latitude) if loc.approx_latitude is not None else None)
+            ),
+            'longitude': (
+                float(loc.precise_longitude)
+                if (prof.retain_precise_coordinates and loc.precise_longitude is not None)
+                else (float(loc.approx_longitude) if loc.approx_longitude is not None else None)
+            ),
+            'accuracy_meters': loc.accuracy_meters,
+            'city': loc.city,
+            'district': loc.district,
+            'state': loc.state,
+            'country': loc.country,
+            'country_code': loc.country_code,
+            'postal_code': loc.postal_code,
+            'display_location': loc.display_location,
+            'is_unusual_location': loc.is_unusual_location,
+            'unusual_reason': loc.unusual_reason,
+            'captured_at': loc.captured_at,
+            'created_at': loc.created_at,
+        }
+        for loc in _date_filters(r, LoginLocation.objects.filter(user=target).order_by('-created_at'))[:60]
+    ]
+
     return Response({
         'user': {
             'id': target.id,
@@ -1021,6 +1060,8 @@ def admin_user_detail(r, user_id: int):
             'analytics_consent': prof.analytics_consent,
             'search_analytics_consent': prof.search_analytics_consent,
             'shared_support_access': prof.shared_support_access,
+            'location_consent_status': prof.location_consent_status,
+            'retain_precise_coordinates': prof.retain_precise_coordinates,
             'daily_ai_request_limit': prof.daily_ai_request_limit,
             'daily_token_limit': prof.daily_token_limit,
             'auth_provider': prof.auth_provider,
@@ -1050,6 +1091,7 @@ def admin_user_detail(r, user_id: int):
         'devices': user_devices,
         'user_sessions': user_sessions_detailed,
         'device_login_history': device_login_history,
+        'login_locations': user_locations,
         'uploads': {'chat_attachments': chat_files, 'knowledge_documents': kb_files, 'file_events': [_ser_ev(e) for e in file_events]},
         'search_history': search_items,
         'ai_activity': {'recent': ai_recent, 'models': ai_models_used},
@@ -1932,6 +1974,192 @@ def admin_user_force_logout(r, user_id: int):
     return Response({'revoked_sessions': len(skeys), 'message': f'Forced logout across {len(skeys)} session(s) for {target.email}.'})
 
 
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_login_locations(r):
+    """
+    Authorized Admin-only Geographic Analytics & Consent-Based Login Locations Console.
+    Displays approximate city-level coordinates by default and respects denied/skipped preferences.
+    """
+    qs = LoginLocation.objects.select_related('user', 'user__profile', 'device', 'user_session').order_by('-created_at', '-id')
+    q = r.query_params.get('q', '').strip()
+    user_id = r.query_params.get('user_id', '').strip()
+    consent_f = r.query_params.get('consent_status', '').strip()
+    country_f = r.query_params.get('country', '').strip()
+    state_f = r.query_params.get('state', '').strip()
+    city_f = r.query_params.get('city', '').strip()
+    device_f = r.query_params.get('device_type', '').strip()
+    auth_f = r.query_params.get('auth_method', '').strip()
+
+    if q:
+        qs = qs.filter(
+            Q(user__email__icontains=q)
+            | Q(user__first_name__icontains=q)
+            | Q(city__icontains=q)
+            | Q(state__icontains=q)
+            | Q(country__icontains=q)
+            | Q(display_location__icontains=q)
+        )
+    if user_id.isdigit():
+        qs = qs.filter(user_id=int(user_id))
+    if consent_f:
+        qs = qs.filter(consent_status=consent_f)
+    if country_f:
+        qs = qs.filter(country__iexact=country_f)
+    if state_f:
+        qs = qs.filter(state__iexact=state_f)
+    if city_f:
+        qs = qs.filter(city__iexact=city_f)
+    if device_f:
+        qs = qs.filter(device_category=device_f)
+    if auth_f:
+        qs = qs.filter(auth_method=auth_f)
+    qs = _date_filters(r, qs)
+
+    granted_qs = qs.filter(consent_status='granted')
+    tot_all = qs.count()
+    tot_granted = granted_qs.count()
+    tot_denied = qs.filter(consent_status='denied').count()
+    tot_skipped = qs.filter(consent_status='skipped').count()
+    tot_unavail = qs.filter(consent_status__in=('unavailable', 'timeout')).count()
+    tot_unusual = qs.filter(is_unusual_location=True).count()
+
+    by_country = list(
+        granted_qs.exclude(country='').values('country', 'country_code').annotate(logins=Count('id')).order_by('-logins')[:15]
+    )
+    by_state = list(
+        granted_qs.exclude(state='').values('state', 'country').annotate(logins=Count('id')).order_by('-logins')[:15]
+    )
+    by_city = list(
+        granted_qs.exclude(city='').values('city', 'state', 'country').annotate(logins=Count('id')).order_by('-logins')[:15]
+    )
+
+    # Approximate city-level Leaflet markers aggregated safely
+    marker_map: dict[tuple[float, float], dict] = {}
+    for row in granted_qs.exclude(approx_latitude__isnull=True).exclude(approx_longitude__isnull=True)[:400]:
+        lat_k = round(float(row.approx_latitude), 2)
+        lon_k = round(float(row.approx_longitude), 2)
+        key = (lat_k, lon_k)
+        entry = marker_map.get(key)
+        u_lbl = row.user.first_name or row.user.email
+        if not entry:
+            marker_map[key] = {
+                'latitude': lat_k,
+                'longitude': lon_k,
+                'city': row.city,
+                'state': row.state,
+                'country': row.country,
+                'display_location': row.display_location or f'{lat_k}, {lon_k}',
+                'login_count': 1,
+                'unusual_count': 1 if row.is_unusual_location else 0,
+                'users': [u_lbl],
+                'latest_at': row.created_at,
+            }
+        else:
+            entry['login_count'] += 1
+            if row.is_unusual_location:
+                entry['unusual_count'] += 1
+            if u_lbl not in entry['users'] and len(entry['users']) < 5:
+                entry['users'].append(u_lbl)
+
+    map_markers = sorted(marker_map.values(), key=lambda x: x['login_count'], reverse=True)[:80]
+
+    items, pagination = _paginate(r, qs, default_size=25)
+    results = []
+    for loc in items:
+        prof = getattr(loc.user, 'profile', None)
+        allow_prec = bool(prof and prof.retain_precise_coordinates and loc.precise_latitude is not None)
+        dev_label = 'Not Available'
+        if loc.device:
+            parts = [p for p in (loc.device.device_brand, loc.device.device_model) if p and p != 'Not Available']
+            dev_label = ' '.join(parts) if parts else f'{loc.os_name} {loc.device_category}'
+        results.append({
+            'id': loc.id,
+            'user_id': loc.user_id,
+            'user_email': loc.user.email,
+            'user_name': loc.user.first_name,
+            'login_event_id': loc.login_event_id,
+            'session_id': loc.user_session_id,
+            'device_id': loc.device_id,
+            'device_label': dev_label,
+            'device_category': loc.device_category,
+            'browser_name': loc.browser_name,
+            'os_name': loc.os_name,
+            'auth_method': loc.auth_method,
+            'consent_status': loc.consent_status,
+            'permission_state': loc.permission_state,
+            'precision_level': loc.precision_level,
+            'latitude': float(loc.precise_latitude) if allow_prec else (float(loc.approx_latitude) if loc.approx_latitude is not None else None),
+            'longitude': float(loc.precise_longitude) if allow_prec else (float(loc.approx_longitude) if loc.approx_longitude is not None else None),
+            'accuracy_meters': loc.accuracy_meters,
+            'city': loc.city,
+            'district': loc.district,
+            'state': loc.state,
+            'country': loc.country,
+            'country_code': loc.country_code,
+            'postal_code': loc.postal_code,
+            'display_location': loc.display_location,
+            'geocode_provider': loc.geocode_provider,
+            'is_unusual_location': loc.is_unusual_location,
+            'unusual_reason': loc.unusual_reason,
+            'captured_at': loc.captured_at,
+            'created_at': loc.created_at,
+        })
+
+    # Latest location snapshot per active user (clean distinct list)
+    latest_per_user = []
+    seen_uids = set()
+    for loc in qs[:300]:
+        if loc.user_id in seen_uids:
+            continue
+        seen_uids.add(loc.user_id)
+        latest_per_user.append({
+            'user_id': loc.user_id,
+            'user_email': loc.user.email,
+            'user_name': loc.user.first_name,
+            'consent_status': loc.consent_status,
+            'permission_state': loc.permission_state,
+            'display_location': loc.display_location or (loc.city or loc.country or 'No coordinates'),
+            'device_category': loc.device_category,
+            'browser_name': loc.browser_name,
+            'os_name': loc.os_name,
+            'auth_method': loc.auth_method,
+            'created_at': loc.created_at,
+        })
+        if len(latest_per_user) >= 25:
+            break
+
+    append_admin_audit(
+        request=r,
+        actor=r.user,
+        action='admin.login_locations_viewed',
+        target_label=f'count={tot_all}',
+        metadata={'consent_filter': consent_f, 'country': country_f},
+    )
+    return Response({
+        'summary': {
+            'total_records': tot_all,
+            'granted_count': tot_granted,
+            'denied_count': tot_denied,
+            'skipped_count': tot_skipped,
+            'unavailable_count': tot_unavail,
+            'unusual_alerts_count': tot_unusual,
+            'unique_countries': granted_qs.exclude(country='').values('country').distinct().count(),
+            'unique_cities': granted_qs.exclude(city='').values('city').distinct().count(),
+            'sharing_rate_pct': round((tot_granted / tot_all) * 100.0, 1) if tot_all else 0.0,
+        },
+        'by_country': by_country,
+        'by_state': by_state,
+        'by_city': by_city,
+        'map_markers': map_markers,
+        'latest_per_user': latest_per_user,
+        'results': results,
+        'pagination': pagination,
+        'attribution': '© OpenStreetMap contributors',
+    })
+
+
 # --- Tamper-Resistant Admin Audit Trail & Settings ---
 
 
@@ -1990,7 +2218,7 @@ def admin_settings_view(r):
         ]
         int_fields = [
             'default_daily_ai_requests', 'default_daily_tokens', 'max_upload_mb',
-            'activity_retention_days', 'api_log_retention_days', 'device_retention_days',
+            'activity_retention_days', 'api_log_retention_days', 'device_retention_days', 'location_retention_days',
         ]
         changes = {}
         for f in bool_fields:
@@ -2034,6 +2262,7 @@ def admin_settings_view(r):
         'activity_retention_days': ps.activity_retention_days,
         'api_log_retention_days': ps.api_log_retention_days,
         'device_retention_days': ps.device_retention_days,
+        'location_retention_days': ps.location_retention_days,
         'require_admin_2fa': ps.require_admin_2fa,
         'maintenance_mode': ps.maintenance_mode,
         'privacy_notice_version': ps.privacy_notice_version,
@@ -2049,22 +2278,25 @@ def admin_retention_purge(r):
     act_cutoff = timezone.now() - timedelta(days=max(1, ps.activity_retention_days))
     api_cutoff = timezone.now() - timedelta(days=max(1, ps.api_log_retention_days))
     dev_cutoff = timezone.now() - timedelta(days=max(1, ps.device_retention_days))
+    loc_cutoff = timezone.now() - timedelta(days=max(1, ps.location_retention_days))
     del_act, _ = UserActivityEvent.objects.filter(created_at__lt=act_cutoff).delete()
     del_api, _ = APIUsageRecord.objects.filter(created_at__lt=api_cutoff).delete()
     del_lh, _ = LoginHistory.objects.filter(login_at__lt=dev_cutoff).delete()
     del_sess, _ = UserSession.objects.filter(last_active_at__lt=dev_cutoff).exclude(status='active').delete()
+    del_loc, _ = LoginLocation.objects.filter(created_at__lt=loc_cutoff).delete()
     append_admin_audit(
         request=r,
         actor=r.user,
         action='admin.retention_purge',
-        metadata={'deleted_activity': del_act, 'deleted_api_records': del_api, 'deleted_login_history': del_lh, 'deleted_sessions': del_sess},
+        metadata={'deleted_activity': del_act, 'deleted_api_records': del_api, 'deleted_login_history': del_lh, 'deleted_sessions': del_sess, 'deleted_locations': del_loc},
     )
     return Response({
         'deleted_activity': del_act,
         'deleted_api_records': del_api,
         'deleted_login_history': del_lh,
         'deleted_sessions': del_sess,
-        'message': f'Purged {del_act} activity events, {del_api} API logs, {del_lh} login logs, and {del_sess} closed sessions.',
+        'deleted_locations': del_loc,
+        'message': f'Purged {del_act} activity events, {del_api} API logs, {del_lh} login logs, {del_sess} closed sessions, and {del_loc} expired location records.',
     })
 
 
@@ -2181,6 +2413,20 @@ def admin_export_report(r):
                 lh.logout_at.isoformat() if lh.logout_at else '',
             ]
             for lh in _date_filters(r, LoginHistory.objects.select_related('user').order_by('-login_at'), 'login_at')[:5000]
+        ]
+    elif report == 'login_locations':
+        headers = ['ID', 'User Email', 'Name', 'Auth Method', 'Consent', 'Permission', 'Precision', 'Approx Lat', 'Approx Lon', 'Accuracy M', 'City', 'District', 'State', 'Country', 'Postal Code', 'Device', 'Browser', 'OS', 'Unusual', 'Reason', 'Created At']
+        rows = [
+            [
+                loc.id, loc.user.email, loc.user.first_name, loc.auth_method, loc.consent_status,
+                loc.permission_state, loc.precision_level,
+                str(loc.approx_latitude or ''), str(loc.approx_longitude or ''),
+                loc.accuracy_meters if loc.accuracy_meters is not None else '',
+                loc.city, loc.district, loc.state, loc.country, loc.postal_code,
+                loc.device_category, loc.browser_name, loc.os_name,
+                loc.is_unusual_location, loc.unusual_reason, loc.created_at.isoformat(),
+            ]
+            for loc in _date_filters(r, LoginLocation.objects.select_related('user').order_by('-created_at'))[:5000]
         ]
     else:
         report = 'activity'
