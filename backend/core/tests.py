@@ -3298,5 +3298,223 @@ class GeminiGoogleSearchGroundingUpgradeTests(TestCase):
         self.assertEqual(b['diagnostics']['validation_outcome'], 'verified_live')
 
 
+class PersonalLifeAssistantE2ETests(TestCase):
+    def setUp(self):
+        self.u1 = User.objects.create_user(
+            username='lifeu1@example.com',
+            email='lifeu1@example.com',
+            password='StrongPassword123!',
+            first_name='Aarav',
+        )
+        UserProfile.objects.create(user=self.u1, email_verified=True, timezone='Asia/Kolkata')
+
+        self.u2 = User.objects.create_user(
+            username='lifeu2@example.com',
+            email='lifeu2@example.com',
+            password='StrongPassword123!',
+        )
+        UserProfile.objects.create(user=self.u2, email_verified=True, timezone='UTC')
+
+        self.adm = User.objects.create_user(
+            username='lifeadm@example.com',
+            email='lifeadm@example.com',
+            password='StrongAdminPassword123!',
+            is_staff=True,
+        )
+        UserProfile.objects.create(user=self.adm, email_verified=True, role='admin')
+
+    def _login(self, email, password, admin=False):
+        c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
+        url = '/api/v1/admin/auth/login/' if admin else '/api/v1/auth/login/'
+        self.assertEqual(c.post(url, {'email': email, 'password': password}, format='json', HTTP_X_CSRFTOKEN=csrf).status_code, 200)
+        csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
+        return c, csrf
+
+    def test_eight_modules_persistence_tools_cron_isolation_and_privacy(self):
+        from datetime import timedelta
+        from apps.assistant.models import AssistantProfile, ConsentPreference, ConversationSummary, DailyActivity, Reminder, UserMemory
+        from apps.notifications.models import Notification
+        from core.models import Conversation
+        from services.assistant_intelligence.memory import (
+            delete_user_memory,
+            upsert_user_memory,
+        )
+        from services.assistant_intelligence.tools import (
+            build_assistant_persona_prompt,
+            execute_natural_language_assistant_tools,
+        )
+
+        # 1. Security & Consent Guard: secrets/OTPs blocked, sensitive health/financial info requires explicit consent
+        sec_res = upsert_user_memory(self.u1, 'My api_key is sk-abcdefghijklmnop123456')
+        self.assertFalse(sec_res['saved'])
+        self.assertEqual(sec_res['reason'], 'secret_blocked')
+
+        sens_res = upsert_user_memory(self.u1, 'My medical diagnosis is seasonal asthma', category='sensitive')
+        self.assertFalse(sens_res['saved'])
+        self.assertEqual(sens_res['reason'], 'requires_sensitive_consent')
+
+        ConsentPreference.objects.filter(user=self.u1).update(sensitive_memory_consent=True)
+        sens_ok = upsert_user_memory(self.u1, 'My medical diagnosis is seasonal asthma', category='sensitive', allow_sensitive=True)
+        self.assertTrue(sens_ok['saved'])
+
+        # 2. Persistent assistant naming ("Your name is Jarvis") + contradiction resolution across models & logout
+        conv1 = Conversation.objects.create(user=self.u1, title='Naming Chat')
+        t_name = execute_natural_language_assistant_tools(self.u1, 'Your name is Jarvis', conversation=conv1)
+        self.assertTrue(any(a['tool'] == 'update_memory' for a in t_name['actions']))
+        self.assertEqual(AssistantProfile.objects.get(user=self.u1).assistant_name, 'Jarvis')
+
+        # Persist across logout -> new client login -> new conversation -> different model/agent prompt injection
+        c1, csrf1 = self._login('lifeu1@example.com', 'StrongPassword123!')
+        persona_block, mems = build_assistant_persona_prompt(self.u1, 'What is your name?', conversation=None)
+        self.assertIn('Jarvis', persona_block)
+        self.assertTrue(any('Jarvis' in m['content'] for m in mems))
+
+        # Rename contradiction update replaces existing record instead of duplicating
+        execute_natural_language_assistant_tools(self.u1, 'Change your name to Nova', conversation=conv1)
+        self.assertEqual(UserMemory.objects.filter(user=self.u1, memory_key='assistant_name', is_active=True).count(), 1)
+        self.assertEqual(AssistantProfile.objects.get(user=self.u1).assistant_name, 'Nova')
+
+        # Summary scrubbing ensures deleted memories do not come back via derived conversation summaries
+        ConversationSummary.objects.create(user=self.u1, conversation=conv1, summary_text='User named assistant Nova.\nUser discussed algorithms.')
+        delete_user_memory(self.u1, UserMemory.objects.get(user=self.u1, memory_key='assistant_name').id)
+        cs = ConversationSummary.objects.get(conversation=conv1)
+        self.assertNotIn('Nova', cs.summary_text)
+        self.assertIn('algorithms', cs.summary_text)
+
+        # 3. Bulk delete requires confirmation unless confirmed=true
+        wipe_req = execute_natural_language_assistant_tools(self.u1, 'Delete all my memories', confirmed_bulk=False)
+        self.assertTrue(wipe_req['requires_confirmation'])
+        self.assertEqual(UserMemory.objects.filter(user=self.u1, is_active=True).count(), 1)
+
+        # 4. Goals + AI Breakdown + Planner Conflict + Task Completion + Activities + Habits + Journal + Productivity
+        g_res = c1.post(
+            '/api/v1/assistant/goals/',
+            {'title': 'Master Distributed Systems', 'category': 'educational', 'target_value': 100, 'unit': '%'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf1,
+        )
+        self.assertEqual(g_res.status_code, 201)
+        gid = g_res.json()['goal']['id']
+        bd_res = c1.post(f'/api/v1/assistant/goals/{gid}/breakdown/', {}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertEqual(bd_res.status_code, 200)
+        self.assertGreaterEqual(len(bd_res.json()['milestones']), 3)
+        ms_id = bd_res.json()['milestones'][0]['id']
+        t_ms = c1.post(f'/api/v1/assistant/goals/{gid}/milestones/{ms_id}/toggle/', {}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertGreater(t_ms.json()['goal']['progress_pct'], 0.0)
+
+        today_s = timezone.now().astimezone(__import__('zoneinfo').ZoneInfo('Asia/Kolkata')).date().isoformat()
+        tk1 = c1.post(
+            '/api/v1/assistant/tasks/',
+            {'title': 'Read Raft Paper', 'task_date': today_s, 'start_time': '10:00', 'end_time': '11:00', 'goal_id': gid, 'estimated_minutes': 60},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf1,
+        )
+        self.assertEqual(tk1.status_code, 201)
+        tid1 = tk1.json()['task']['id']
+
+        # Overlapping slot detects conflict cleanly
+        tk2 = c1.post(
+            '/api/v1/assistant/tasks/',
+            {'title': 'Team Sync', 'task_date': today_s, 'start_time': '10:30', 'end_time': '11:30'},
+            format='json',
+            HTTP_X_CSRFTOKEN=csrf1,
+        )
+        self.assertEqual(tk2.status_code, 201)
+        self.assertEqual(len(tk2.json()['conflicts']), 1)
+
+        # Completing task records DailyActivity and updates productivity & goal progress
+        comp = c1.patch(f'/api/v1/assistant/tasks/{tid1}/', {'status': 'completed'}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertEqual(comp.status_code, 200)
+        self.assertTrue(DailyActivity.objects.filter(user=self.u1, task_id=tid1, source_type='task_completed').exists())
+
+        # Generate Routine draft + approve
+        rt_gen = c1.post('/api/v1/assistant/routines/', {'date': today_s, 'scope': 'daily', 'focus_note': 'Study + Fitness'}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertEqual(rt_gen.status_code, 201)
+        rid = rt_gen.json()['routine']['id']
+        self.assertEqual(rt_gen.json()['routine']['status'], 'draft')
+        rt_app = c1.post(f'/api/v1/assistant/routines/{rid}/approve/', {}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertEqual(rt_app.status_code, 200)
+        self.assertEqual(rt_app.json()['routine']['status'], 'approved')
+
+        # Habit creation + explicit check-in updates streak
+        hb = c1.post('/api/v1/assistant/habits/', {'title': 'Drink 8 glasses water', 'frequency': 'daily', 'target_count': 8, 'unit': 'glasses'}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertEqual(hb.status_code, 201)
+        hid = hb.json()['habit']['id']
+        h_chk = c1.post(f'/api/v1/assistant/habits/{hid}/checkin/', {'completed': True}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertEqual(h_chk.json()['habit']['current_streak'], 1)
+        self.assertTrue(h_chk.json()['habit']['completed_today'])
+
+        # Natural-language reminder ("drink water every 2 hours") + CRON_SECRET tick when user is logged out
+        rem_nl = c1.post('/api/v1/assistant/reminders/', {'natural_text': 'Remind me to drink water every 2 hours'}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertEqual(rem_nl.status_code, 201)
+        rem_id = rem_nl.json()['reminder']['id']
+        self.assertEqual(rem_nl.json()['reminder']['recurrence'], 'every_2_hours')
+
+        # Simulate due timestamp & logged-out CRON scheduler tick
+        Reminder.objects.filter(pk=rem_id).update(remind_at=timezone.now() - timedelta(minutes=2))
+        cron_client = APIClient()
+        with patch.dict(os.environ, {'CRON_SECRET': 'super_secret_cron_tok_123'}), \
+             patch('services.assistant_intelligence.scheduler.resend_configured', return_value=True), \
+             patch('services.assistant_intelligence.scheduler.send_nexus_email', return_value={'status': 'sent'}):
+            self.assertEqual(cron_client.post('/api/v1/assistant/scheduler/tick/').status_code, 403)
+            tick = cron_client.post(
+                '/api/v1/assistant/scheduler/tick/',
+                HTTP_AUTHORIZATION='Bearer super_secret_cron_tok_123',
+            )
+        self.assertEqual(tick.status_code, 200)
+        self.assertEqual(tick.json()['reminders']['delivered_in_app'], 1)
+        self.assertEqual(tick.json()['reminders']['emailed'], 1)
+        self.assertTrue(Notification.objects.filter(user=self.u1, reminder_id=rem_id).exists())
+        rem_ref = Reminder.objects.get(pk=rem_id)
+        self.assertEqual(rem_ref.status, 'scheduled')
+        self.assertGreater(rem_ref.remind_at, timezone.now())
+
+        # Journal AI Draft strictly reflects recorded facts ('Read Raft Paper') + approve
+        jd = c1.post('/api/v1/assistant/journal/', {'mode': 'ai_draft', 'entry_date': today_s}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertEqual(jd.status_code, 201)
+        self.assertIn('Read Raft Paper', jd.json()['entry']['ai_draft'])
+        jid = jd.json()['entry']['id']
+        j_app = c1.patch(f'/api/v1/assistant/journal/{jid}/', {'user_approved': True}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertTrue(j_app.json()['entry']['user_approved'])
+
+        # Overview + Productivity Analytics
+        ov = c1.get('/api/v1/assistant/overview/')
+        self.assertEqual(ov.status_code, 200)
+        self.assertGreaterEqual(ov.json()['productivity_7d']['completed_tasks'], 1)
+
+        # 5. Strict Cross-User Isolation: User B cannot access or mutate User A's records
+        c2, csrf2 = self._login('lifeu2@example.com', 'StrongPassword123!')
+        self.assertEqual(c2.get(f'/api/v1/assistant/memories/{sens_ok["memory"]["id"]}/').status_code, 405)
+        self.assertEqual(c2.patch(f'/api/v1/assistant/memories/{sens_ok["memory"]["id"]}/', {'content': 'hacked'}, format='json', HTTP_X_CSRFTOKEN=csrf2).status_code, 404)
+        self.assertEqual(c2.patch(f'/api/v1/assistant/goals/{gid}/', {'title': 'stolen'}, format='json', HTTP_X_CSRFTOKEN=csrf2).status_code, 404)
+        self.assertEqual(c2.delete(f'/api/v1/assistant/journal/{jid}/', HTTP_X_CSRFTOKEN=csrf2).status_code, 404)
+        self.assertEqual(len(c2.get('/api/v1/assistant/goals/').json()['goals']), 0)
+
+        # 6. Admin Analytics exposes aggregate counts ONLY, zero private memory/journal strings
+        ca, _ = self._login('lifeadm@example.com', 'StrongAdminPassword123!', admin=True)
+        adm_res = ca.get('/api/v1/admin/ai-analytics/')
+        self.assertEqual(adm_res.status_code, 200)
+        agg = adm_res.json()['assistant_aggregates']
+        self.assertGreaterEqual(agg['total_memories'], 1)
+        self.assertGreaterEqual(agg['total_goals'], 1)
+        self.assertNotIn('seasonal asthma', adm_res.content.decode('utf-8'))
+        self.assertNotIn('Read Raft Paper', adm_res.content.decode('utf-8'))
+
+        # 7. Confirmed bulk memory wipe permanently clears everything
+        wipe_res = c1.delete('/api/v1/assistant/memories/', {'confirm': True}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertEqual(wipe_res.status_code, 200)
+        self.assertEqual(UserMemory.objects.filter(user=self.u1).count(), 0)
+
+        # 8. Multilingual natural-language memory commands (Hindi & Gujarati)
+        hi_res = execute_natural_language_assistant_tools(self.u1, 'याद रखो कि मुझे रोज़ सुबह चाय पसंद है')
+        self.assertTrue(any(a['tool'] == 'save_memory' for a in hi_res['actions']))
+        gu_res = execute_natural_language_assistant_tools(self.u1, 'યાદ રાખો કે મારી પરીક્ષા સોમવારે છે')
+        self.assertTrue(any(a['tool'] == 'save_memory' for a in gu_res['actions']))
+        self.assertEqual(UserMemory.objects.filter(user=self.u1, is_active=True).count(), 2)
+
+
+
+
 
 

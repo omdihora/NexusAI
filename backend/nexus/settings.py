@@ -44,6 +44,7 @@ INSTALLED_APPS = [
     'apps.prompts',
     'apps.analytics',
     'apps.notifications',
+    'apps.assistant',
 ]
 
 MIDDLEWARE = [

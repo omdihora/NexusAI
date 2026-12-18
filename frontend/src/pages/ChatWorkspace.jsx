@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -951,6 +952,34 @@ export default function ChatWorkspace({
                               onEnableLocation={m.role === 'assistant' ? (card) => handleEnableLocationForCard(m, card) : null}
                               enablingLocation={enablingLocationMsgId === m.id}
                             />
+                            {m.role === 'assistant' && Array.isArray(m.routing_info?.assistant_actions) && m.routing_info.assistant_actions.length > 0 && (
+                              <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                                {m.routing_info.assistant_actions.map((act, aIdx) => (
+                                  <Link
+                                    key={`${act.tool}-${aIdx}`}
+                                    to={act.path || '/app/assistant'}
+                                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#F5F3FF] border border-[#DDD6FE] text-[11px] font-medium text-[#6D28D9] hover:border-[#7C3AED] transition"
+                                  >
+                                    <Check className="w-3 h-3" /> {act.label}
+                                  </Link>
+                                ))}
+                              </div>
+                            )}
+                            {m.role === 'assistant' && m.routing_info?.assistant_confirmation?.action === 'wipe_all_memories' && (
+                              <div className="mb-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="text-rose-800 font-medium">Confirm permanent deletion of all saved memories &amp; summaries:</span>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await api('assistant/memories/', 'DELETE', { confirm: true });
+                                    setNotice('All memories permanently deleted.');
+                                  }}
+                                  className="px-3 py-1 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700"
+                                >
+                                  Confirm Wipe Memories
+                                </button>
+                              </div>
+                            )}
                             <MarkdownView
                               content={showingTranslation ? tr.text : m.content}
                               dir={showingTranslation ? (tr.rtl ? 'rtl' : 'ltr') : ''}

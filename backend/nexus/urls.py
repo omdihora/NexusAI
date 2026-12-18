@@ -6,6 +6,7 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from apps.agents import views as av
 from apps.analytics import admin_views as admv
 from apps.analytics import views as anv
+from apps.assistant import views as asv
 from apps.knowledge_base import views as kbv
 from apps.notifications import views as nv
 from apps.prompts import views as pv
@@ -142,4 +143,32 @@ urlpatterns = [
     path('api/v1/admin/settings/', admv.admin_settings_view),
     path('api/v1/admin/retention/purge/', admv.admin_retention_purge),
     path('api/v1/admin/export/', admv.admin_export_report),
+    # Personal AI Life Assistant (Memory, Planner, Reminders, Goals, Habits, Journal, Productivity, Personality)
+    path('api/v1/assistant/overview/', asv.assistant_overview),
+    path('api/v1/assistant/memories/', asv.assistant_memories_view),
+    path('api/v1/assistant/memories/export/', asv.assistant_memories_export),
+    path('api/v1/assistant/memories/<int:pk>/', asv.assistant_memory_detail),
+    path('api/v1/assistant/personality/', asv.assistant_personality_view),
+    path('api/v1/assistant/consent/', asv.assistant_consent_view),
+    path('api/v1/assistant/tasks/', asv.assistant_tasks_view),
+    path('api/v1/assistant/tasks/<int:pk>/', asv.assistant_task_detail),
+    path('api/v1/assistant/routines/', asv.assistant_routines_view),
+    path('api/v1/assistant/routines/<int:pk>/approve/', asv.assistant_routine_approve),
+    path('api/v1/assistant/reminders/', asv.assistant_reminders_view),
+    path('api/v1/assistant/reminders/due/', asv.assistant_reminders_due),
+    path('api/v1/assistant/reminders/<int:pk>/', asv.assistant_reminder_detail),
+    path('api/v1/assistant/scheduler/tick/', asv.assistant_scheduler_tick),
+    path('api/v1/assistant/goals/', asv.assistant_goals_view),
+    path('api/v1/assistant/goals/<int:pk>/', asv.assistant_goal_detail),
+    path('api/v1/assistant/goals/<int:pk>/breakdown/', asv.assistant_goal_breakdown),
+    path('api/v1/assistant/goals/<int:pk>/milestones/<int:mid>/toggle/', asv.assistant_goal_milestone_toggle),
+    path('api/v1/assistant/habits/', asv.assistant_habits_view),
+    path('api/v1/assistant/habits/<int:pk>/', asv.assistant_habit_detail),
+    path('api/v1/assistant/habits/<int:pk>/checkin/', asv.assistant_habit_checkin),
+    path('api/v1/assistant/journal/', asv.assistant_journal_view),
+    path('api/v1/assistant/journal/export/', asv.assistant_journal_export),
+    path('api/v1/assistant/journal/<int:pk>/', asv.assistant_journal_detail),
+    path('api/v1/assistant/activities/', asv.assistant_activities_view),
+    path('api/v1/assistant/activities/<int:pk>/', asv.assistant_activity_detail),
+    path('api/v1/assistant/productivity/', asv.assistant_productivity_view),
 ]

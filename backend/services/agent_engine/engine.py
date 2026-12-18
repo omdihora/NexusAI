@@ -302,10 +302,18 @@ def _complete_agent_execution(
             else [{'provider': chosen_provider, 'model_id': chosen_model}]
         )
         prompt_text = build_rag_prompt(objective, excerpts) if excerpts else objective
+        try:
+            from services.assistant_intelligence import build_assistant_persona_prompt, execute_natural_language_assistant_tools
+            persona_block, _ = build_assistant_persona_prompt(execution.user, objective)
+            asst_res = execute_natural_language_assistant_tools(execution.user, objective)
+            if asst_res.get('tool_context'):
+                prompt_text = f"{asst_res['tool_context']}\n\n{prompt_text}"
+        except Exception:
+            persona_block = ''
         if web_bundle and web_bundle.get('context_prompt'):
             prompt_text = f"{web_bundle['context_prompt']}\n\nUser objective:\n{prompt_text}"
         multilingual_rule = build_multilingual_instruction(lang_ctx, has_documents=bool(excerpts))
-        system_content = f"{spec['system_prompt']}\n\n{UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS}\n\n{multilingual_rule}"
+        system_content = f"{spec['system_prompt']}\n\n{persona_block}\n\n{UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS}\n\n{multilingual_rule}".strip()
         messages = [
             {'role': 'system', 'content': system_content},
             {'role': 'user', 'content': prompt_text},

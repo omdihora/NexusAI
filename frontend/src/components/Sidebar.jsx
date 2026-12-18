@@ -7,6 +7,7 @@ import {
   Bookmark,
   Bot,
   BookOpen,
+  CalendarCheck2,
   Check,
   Database,
   Edit3,
@@ -81,6 +82,7 @@ export default function Sidebar({
 
   const navItems = [
     { to: '/app/chat', label: t('nav.aiChat', 'AI Chat'), icon: MessageSquare },
+    { to: '/app/assistant', label: t('nav.lifeAssistant', 'Life Assistant'), icon: CalendarCheck2 },
     { to: '/app/agents', label: t('nav.aiAgents', 'AI Agents'), icon: Bot },
     { to: '/app/arena', label: t('nav.modelArena', 'Model Arena'), icon: Swords },
     { to: '/app/research', label: t('nav.research', 'Research'), icon: Globe },

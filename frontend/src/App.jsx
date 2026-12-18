@@ -17,6 +17,7 @@ import { trackEvent } from './utils/telemetry';
 
 const AdminPortal = lazy(() => import('./pages/AdminPortal'));
 const AgentsWorkspace = lazy(() => import('./pages/AgentsWorkspace'));
+const AssistantWorkspace = lazy(() => import('./pages/AssistantWorkspace'));
 const KnowledgeBase = lazy(() => import('./pages/KnowledgeBase'));
 const ModelArena = lazy(() => import('./pages/ModelArena'));
 const PromptLibrary = lazy(() => import('./pages/PromptLibrary'));
@@ -200,6 +201,7 @@ function WorkspaceShell() {
               }
             />
             <Route path="prompts" element={<PromptLibrary onUsePrompt={setPrefillPrompt} />} />
+            <Route path="assistant/*" element={<AssistantWorkspace onRefreshNotifications={refreshNotifications} />} />
             <Route path="saved" element={<SavedResponses />} />
             <Route path="settings" element={<SettingsPage onConversationsRefresh={refreshConversations} />} />
             <Route

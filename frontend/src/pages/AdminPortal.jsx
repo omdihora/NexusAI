@@ -1458,6 +1458,31 @@ export default function AdminPortal() {
                     )}
                 </div>
               )}
+
+              {aiData.assistant_aggregates && (
+                <div className="space-y-3 pt-2 border-t border-[#E5E7EB]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold">Personal Life Assistant Aggregate Telemetry (Privacy-Safe)</h2>
+                    <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[#F5F3FF] text-[#6D28D9] border border-[#DDD6FE]">
+                      Private memories/journals/goals remain inaccessible to admins
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    {[
+                      ['Active Memories (Total)', aiData.assistant_aggregates.total_memories || 0],
+                      ['Memory Opt-In Users', aiData.assistant_aggregates.memory_enabled_users || 0],
+                      ['Planned / Completed Tasks', `${aiData.assistant_aggregates.total_tasks || 0} / ${aiData.assistant_aggregates.completed_tasks || 0}`],
+                      ['Goals & Habits Tracked', `${aiData.assistant_aggregates.total_goals || 0} / ${aiData.assistant_aggregates.total_habits || 0}`],
+                      ['Reminders Scheduled / Sent', `${aiData.assistant_aggregates.scheduled_reminders || 0} / ${aiData.assistant_aggregates.reminder_deliveries || 0}`],
+                    ].map(([lbl, val]) => (
+                      <div key={lbl} className="p-4 rounded-2xl bg-white border border-[#E5E7EB]">
+                        <div className="text-[11px] text-[#6B7280]">{lbl}</div>
+                        <div className="text-lg font-bold mt-1">{val}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

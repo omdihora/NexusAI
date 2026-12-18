@@ -2177,6 +2177,15 @@ def _resolve_provider_and_messages(
         sys_parts.append('Keep responses concise and direct.')
     elif prof.response_length == 'detailed':
         sys_parts.append('Provide thorough, well-structured explanations.')
+    try:
+        from services.assistant_intelligence import build_assistant_persona_prompt
+        persona_block, mems = build_assistant_persona_prompt(r.user, text, conversation=c)
+        if persona_block:
+            sys_parts.append(persona_block)
+        if mems:
+            routing_info['memories_used'] = len(mems)
+    except Exception:
+        pass
     if get_search_config()['enable_web_search']:
         sys_parts.append(UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS)
     sys_parts.append(build_multilingual_instruction(lang_ctx, has_documents=has_documents))
@@ -2209,6 +2218,22 @@ def _extract_prior_image_cards(conv: Conversation) -> list[dict]:
     except Exception:
         pass
     return cards[-2:]
+
+
+def _apply_assistant_tools_to_turn(msgs: list[dict], routing_info: dict, user, text: str, conv, *, confirmed_bulk: bool = False):
+    updated = dict(routing_info or {})
+    try:
+        from services.assistant_intelligence import execute_natural_language_assistant_tools
+        res = execute_natural_language_assistant_tools(user, text, conversation=conv, confirmed_bulk=confirmed_bulk)
+        if res.get('tool_context') and msgs and msgs[-1].get('role') == 'user':
+            msgs[-1] = {**msgs[-1], 'content': f"{res['tool_context']}\n\nUser request:\n{msgs[-1]['content']}"}
+        if res.get('actions'):
+            updated['assistant_actions'] = res['actions']
+        if res.get('requires_confirmation'):
+            updated['assistant_confirmation'] = {'action': res.get('confirmation_action', 'wipe_all_memories')}
+        return res.get('tool_context') or '', updated
+    except Exception:
+        return '', updated
 
 
 def _apply_web_bundle_to_turn(msgs: list[dict], routing_info: dict, doc_citations: list[dict], web_bundle: dict | None):
@@ -2357,12 +2382,20 @@ def chat(r, pk):
             raw_user_text=text,
         )
         prior_image_cards = _extract_prior_image_cards(c)
+        asst_tool_ctx, routing_info = _apply_assistant_tools_to_turn(
+            msgs, routing_info, r.user, effective_text, c, confirmed_bulk=bool(r.data.get('confirm_assistant_bulk'))
+        )
+        eff_search_mode = (
+            'off'
+            if (asst_tool_ctx and not search_mode and not re.search(r'\b(weather|news|score|stock|bitcoin|http|search)\b', effective_text, re.I))
+            else search_mode
+        )
         req_sk = (getattr(getattr(r, 'session', None), 'session_key', '') or '')[:64]
         req_loc_perm = str(r.data.get('location_permission', '')).strip().lower()
         web_bundle = run_web_search_sync(
             effective_text,
             user=r.user,
-            search_mode=search_mode,
+            search_mode=eff_search_mode,
             selected_provider=chosen_provider,
             selected_model=chosen_model,
             history=history,
@@ -2374,7 +2407,7 @@ def chat(r, pk):
             browser_permission=req_loc_perm,
         )
         citations, routing_info = _apply_web_bundle_to_turn(msgs, routing_info, doc_citations, web_bundle)
-        eff_doc_ctx = f"{web_bundle['context_prompt']}\n\n{doc_context}" if (web_bundle.get('context_prompt') and doc_context) else (web_bundle.get('context_prompt') or doc_context)
+        eff_doc_ctx = '\n\n'.join(p for p in (asst_tool_ctx, web_bundle.get('context_prompt'), doc_context) if p)
         if visual_parts:
             target_gem_model = chosen_model if chosen_provider == 'gemini' else 'gemini-2.5-flash'
             if not routing_info or not routing_info.get('reason'):
@@ -2432,6 +2465,11 @@ def chat(r, pk):
         c.provider = chosen_provider
         c.model_id = res['model']
         c.save()
+    try:
+        from services.assistant_intelligence import schedule_memory_extraction_async
+        schedule_memory_extraction_async(r.user, c, effective_text, asst_msg.content)
+    except Exception:
+        pass
 
     user_msg = Message.objects.prefetch_related('attachments__visual_assets').get(pk=user_msg.pk)
     return Response({
@@ -2755,11 +2793,19 @@ def chat_stream(r, pk):
         # Send an immediate SSE heartbeat so reverse proxies (Render/Cloudflare) keep the stream open while providers initialize
         yield ": nexus-stream-open\n\n"
         try:
+            asst_tool_ctx, active_routing = _apply_assistant_tools_to_turn(
+                msgs, active_routing, r.user, effective_text, c, confirmed_bulk=bool(r.data.get('confirm_assistant_bulk'))
+            )
+            eff_search_mode = (
+                'off'
+                if (asst_tool_ctx and not search_mode and not re.search(r'\b(weather|news|score|stock|bitcoin|http|search)\b', effective_text, re.I))
+                else search_mode
+            )
             web_bundle = None
             for evt in stream_web_search_pipeline(
                 effective_text,
                 user=r.user,
-                search_mode=search_mode,
+                search_mode=eff_search_mode,
                 selected_provider=chosen_provider,
                 selected_model=chosen_model,
                 history=history,
@@ -2776,8 +2822,7 @@ def chat_stream(r, pk):
                     web_bundle = evt['bundle']
 
             citations, active_routing = _apply_web_bundle_to_turn(msgs, active_routing, doc_citations, web_bundle)
-            if web_bundle and web_bundle.get('context_prompt'):
-                eff_doc_ctx = f"{web_bundle['context_prompt']}\n\n{doc_context}" if doc_context else web_bundle['context_prompt']
+            eff_doc_ctx = '\n\n'.join(p for p in (asst_tool_ctx, (web_bundle or {}).get('context_prompt'), doc_context) if p)
 
             yield f"data: {json.dumps({'type': 'status', 'phase': 'Generating Response', 'citations': citations, 'rich_cards': active_routing.get('rich_cards') or [], 'web_search_used': bool(active_routing.get('web_search_used'))}, ensure_ascii=False)}\n\n"
 
@@ -2905,6 +2950,11 @@ def chat_stream(r, pk):
                 c.model_id = active_model
                 c.save()
             u_msg = Message.objects.prefetch_related('attachments__visual_assets').get(pk=u_msg.pk)
+            try:
+                from services.assistant_intelligence import schedule_memory_extraction_async
+                schedule_memory_extraction_async(r.user, c, effective_text, final_text)
+            except Exception:
+                pass
             yield f"data: {json.dumps({'type': 'done', 'user_message': _serialize_msg(u_msg), 'assistant_message': _serialize_msg(a_msg)}, cls=DjangoJSONEncoder, ensure_ascii=False)}\n\n"
         except Exception as exc:
             yield f"data: {json.dumps({'type': 'error', 'error': str(exc)}, cls=DjangoJSONEncoder, ensure_ascii=False)}\n\n"

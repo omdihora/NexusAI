@@ -1561,6 +1561,37 @@ def admin_ai_analytics(r):
         },
     }
 
+    assistant_aggregates = {}
+    try:
+        from apps.assistant.models import (
+            ConsentPreference,
+            DailyActivity,
+            JournalEntry,
+            Reminder,
+            ReminderDelivery,
+            RoutineTask,
+            UserGoal,
+            UserHabit,
+            UserMemory,
+        )
+        assistant_aggregates = {
+            'total_memories': UserMemory.objects.filter(is_active=True).count(),
+            'memory_enabled_users': ConsentPreference.objects.filter(memory_enabled=True).count(),
+            'sensitive_consent_users': ConsentPreference.objects.filter(sensitive_memory_consent=True).count(),
+            'total_goals': UserGoal.objects.count(),
+            'total_habits': UserHabit.objects.count(),
+            'total_tasks': RoutineTask.objects.count(),
+            'completed_tasks': RoutineTask.objects.filter(status='completed').count(),
+            'total_activities_logged': DailyActivity.objects.count(),
+            'total_journal_entries': JournalEntry.objects.count(),
+            'scheduled_reminders': Reminder.objects.filter(status__in=('scheduled', 'snoozed')).count(),
+            'reminder_deliveries': ReminderDelivery.objects.filter(status='delivered').count(),
+            'reminder_failures': ReminderDelivery.objects.filter(status='failed').count(),
+            'cron_configured': bool(os.getenv('CRON_SECRET', '').strip()),
+        }
+    except Exception:
+        pass
+
     return Response({
         'by_provider': by_provider,
         'by_model': by_model,
@@ -1568,6 +1599,7 @@ def admin_ai_analytics(r):
         'recent_errors': recent_errors,
         'multilingual_analytics': multilingual_summary,
         'web_search_analytics': web_search_analytics,
+        'assistant_aggregates': assistant_aggregates,
     })
 
 
