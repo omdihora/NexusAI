@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, MapPin, ShieldCheck, X } from 'lucide-react';
 import { api } from '../services/api';
 
@@ -67,10 +67,13 @@ function getBrowserPositionOnce() {
 export default function LoginLocationDialog({ user, onConsentSynced }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [savedPlace, setSavedPlace] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [retainPrecise, setRetainPrecise] = useState(Boolean(user?.retain_precise_coordinates));
-  const [rememberChoice, setRememberChoice] = useState(true);
+  const [rememberChoice, setRememberChoice] = useState(false);
   const [permState, setPermState] = useState('prompt');
+  const onConsentSyncedRef = useRef(onConsentSynced);
+  onConsentSyncedRef.current = onConsentSynced;
 
   const userId = user?.id;
   const userConsent = user?.location_consent_status || 'unset';
@@ -161,7 +164,7 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
             auth_method: authMethod,
           });
           if (!cancelled && res?.location_consent_status) {
-            onConsentSynced?.(res);
+            onConsentSyncedRef.current?.(res);
           }
         } catch (err) {
           await api('auth/location/', 'POST', {
@@ -179,7 +182,9 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
         return;
       }
 
-      // Otherwise show crisp white-theme permission dialog
+      // Otherwise show crisp white-theme permission dialog so user can allow device location
+      setSavedPlace('');
+      setErrorMsg('');
       setRetainPrecise(Boolean(user?.retain_precise_coordinates));
       setOpen(true);
     };
@@ -188,7 +193,7 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
     return () => {
       cancelled = true;
     };
-  }, [userId, userConsent, onConsentSynced, user?.retain_precise_coordinates]);
+  }, [userId, userConsent, user?.retain_precise_coordinates]);
 
   const finishSessionMark = () => {
     try {
@@ -223,8 +228,14 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
         retain_precise_coordinates: retainPrecise,
         auth_method: authMethod,
       });
-      onConsentSynced?.(res);
-      finishSessionMark();
+      onConsentSyncedRef.current?.(res);
+      const place = res?.location?.display_location;
+      if (place) {
+        setSavedPlace(place);
+        setTimeout(() => finishSessionMark(), 1100);
+      } else {
+        finishSessionMark();
+      }
     } catch (err) {
       const kind = err?.kind || 'unavailable';
       const nextPerm = kind === 'denied' ? 'denied' : permState;
@@ -234,7 +245,7 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
         auth_method: authMethod,
       }).catch(() => {});
       if (kind === 'denied') {
-        onConsentSynced?.({ location_consent_status: 'denied', retain_precise_coordinates: false });
+        onConsentSyncedRef.current?.({ location_consent_status: 'denied', retain_precise_coordinates: false });
         finishSessionMark();
       } else {
         setErrorMsg('Location could not be retrieved right now. You can continue normally without location.');
@@ -244,7 +255,7 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
     }
   };
 
-  const handleContinueWithout = async () => {
+  const handleContinueWithout = async (forceSkipOnly = false) => {
     setBusy(true);
     const authMethod = (() => {
       try {
@@ -254,12 +265,13 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
       }
     })();
     try {
+      const statusToSend = !forceSkipOnly && rememberChoice ? 'denied' : 'skipped';
       const res = await api('auth/location/', 'POST', {
-        consent_status: rememberChoice ? 'denied' : 'skipped',
+        consent_status: statusToSend,
         permission_state: permState,
         auth_method: authMethod,
       });
-      onConsentSynced?.(res);
+      onConsentSyncedRef.current?.(res);
     } catch {
       // allow login flow smoothly regardless
     } finally {
@@ -293,7 +305,7 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
           <button
             type="button"
             disabled={busy}
-            onClick={handleContinueWithout}
+            onClick={() => handleContinueWithout(true)}
             aria-label="Close and continue without location"
             className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#111827] hover:bg-[#E5E7EB]/60 transition"
           >
@@ -303,7 +315,7 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
 
         <div className="p-5 space-y-4 text-xs">
           <p className="text-[#374151] leading-relaxed">
-            Your approximate login location (city, state, and country) will be recorded to help protect your account against unusual sign-ins and can be reviewed by authorized NexusAI administrators.
+            Allow location access on this device to record your approximate sign-in city (such as Ahmedabad or Surat) for account security and admin audit protection.
           </p>
 
           <div className="p-3 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] space-y-1.5 text-[11px] text-[#4B5563]">
@@ -337,6 +349,13 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
             <span>Remember "Continue Without Location" for future sign-ins if declined</span>
           </label>
 
+          {savedPlace && (
+            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-medium flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Sign-in location recorded: {savedPlace}</span>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px]">
               {errorMsg}
@@ -347,7 +366,7 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
             <button
               type="button"
               disabled={busy}
-              onClick={handleContinueWithout}
+              onClick={() => handleContinueWithout(false)}
               className="flex-1 px-4 py-2.5 rounded-xl border border-[#E5E7EB] hover:border-[#D1D5DB] bg-white text-[#374151] font-semibold transition disabled:opacity-50"
             >
               Continue Without Location
@@ -359,7 +378,7 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
               className="flex-1 px-4 py-2.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold inline-flex items-center justify-center gap-1.5 shadow-nexus-xs transition disabled:opacity-60"
             >
               {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5" />}
-              {busy ? 'Checking location…' : 'Allow Location Access'}
+              {busy ? 'Allow in device popup…' : 'Allow Location Access'}
             </button>
           </div>
         </div>

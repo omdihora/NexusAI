@@ -104,18 +104,6 @@ function WorkspaceShell() {
 
   return (
     <div className="h-[100dvh] flex overflow-hidden bg-white text-[#111827]">
-      <LoginLocationDialog
-        user={user}
-        onConsentSynced={(res) => {
-          if (res?.location_consent_status) {
-            setUser((prev) => (prev ? {
-              ...prev,
-              location_consent_status: res.location_consent_status,
-              retain_precise_coordinates: res.retain_precise_coordinates ?? prev.retain_precise_coordinates,
-            } : prev));
-          }
-        }}
-      />
       <Sidebar
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
@@ -276,11 +264,38 @@ function ProtectedRoute({ children }) {
   return children;
 }
 
+function AuthenticatedLocationGate() {
+  const { user, setUser } = useAuth();
+  const location = useLocation();
+  if (!user?.id) return null;
+  if (location.pathname.startsWith('/auth')) return null;
+  return (
+    <LoginLocationDialog
+      user={user}
+      onConsentSynced={(res) => {
+        if (res?.location_consent_status) {
+          setUser((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  location_consent_status: res.location_consent_status,
+                  retain_precise_coordinates:
+                    res.retain_precise_coordinates ?? prev.retain_precise_coordinates,
+                }
+              : prev
+          );
+        }
+      }}
+    />
+  );
+}
+
 export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
         <BrowserRouter>
+          <AuthenticatedLocationGate />
           <Suspense fallback={<NexusLoadingScreen label="Loading NexusAI…" />}>
             <Routes>
               <Route path="/" element={<LandingPage />} />

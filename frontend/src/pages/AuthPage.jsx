@@ -386,6 +386,7 @@ export default function AuthPage() {
       const { data } = await rootHttp.post('/api/auth/face/enroll/', body);
       setFaceVerified(true);
       sessionStorage.removeItem('nexus_just_logged_out');
+      markFreshLoginLocationPending('face_recognition', pendingUser?.id);
       setNotice(data.message || 'Multi-angle Face ID enrolled! Signing you in…');
       const verifiedUser = await refreshMe();
       setTimeout(() => {
@@ -438,6 +439,7 @@ export default function AuthPage() {
       if (data?.csrf) setCsrfToken(data.csrf);
       setFaceVerified(true);
       sessionStorage.removeItem('nexus_just_logged_out');
+      markFreshLoginLocationPending('face_recognition', data?.user?.id);
       setNotice(`Face ID verified (${data.liveness_verdict || data.engine || 'arcface'}). Opening workspace…`);
       const nextUser = data?.user || (await refreshMe());
       setTimeout(() => {
@@ -464,6 +466,7 @@ export default function AuthPage() {
     try {
       const data = await loginWithPasskey({ email: email.trim(), useBrowserAutofill: false });
       if (!data?.user) throw new Error('Passkey verification failed.');
+      markFreshLoginLocationPending('passkey', data?.user?.id);
       const nextUser = await refreshMe();
       markFreshLoginLocationPending('passkey', nextUser?.id || data?.user?.id);
       navigate('/dashboard');
