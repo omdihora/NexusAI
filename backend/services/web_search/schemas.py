@@ -42,6 +42,8 @@ class WeatherCardSchema(BaseModel):
     feels_like_c: float | None = None
     humidity_pct: float | int | None = None
     wind_kmh: float | None = None
+    us_aqi: int | float | None = None
+    pm2_5: float | None = None
     observed_at: str = ''
     timezone: str = ''
     forecast: list[WeatherForecastDaySchema] = Field(default_factory=list)

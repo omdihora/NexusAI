@@ -239,6 +239,9 @@ function RichCards({
                   <span>Feels like: <strong className="text-[#111827]">{card.feels_like_c ?? '—'}°C</strong></span>
                   <span>Humidity: <strong className="text-[#111827]">{card.humidity_pct ?? '—'}%</strong></span>
                   <span>Wind: <strong className="text-[#111827]">{card.wind_kmh ?? '—'} km/h</strong></span>
+                  {card.us_aqi != null && (
+                    <span>AQI (US): <strong className="text-[#111827]">{card.us_aqi}</strong></span>
+                  )}
                 </div>
               </div>
               {Array.isArray(card.forecast) && card.forecast.length > 0 && (
@@ -254,6 +257,7 @@ function RichCards({
                   ))}
                 </div>
               )}
+              {renderRefreshControls(fmtShortTime(card.observed_at), false)}
             </div>
           );
         }
@@ -297,6 +301,7 @@ function RichCards({
                   ))}
                 </tbody>
               </table>
+              {renderRefreshControls(fmtShortTime(card.retrieved_at), false)}
             </div>
           );
         }

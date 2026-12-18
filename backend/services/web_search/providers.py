@@ -135,38 +135,80 @@ def _credibility_score(domain: str) -> tuple[str, float]:
     return 'standard', 0.55
 
 
+_WEATHER_NON_CITY_WORDS = {
+    'what', 'is', 'the', 'current', 'live', 'weather', 'temperature', 'forecast', 'rain', 'raining',
+    'humidity', 'aqi', 'air', 'quality', 'pollution', 'today', 'now', 'tomorrow', 'tonight', 'here',
+    'outside', 'my', 'local', 'area', 'city', 'location', 'near', 'me', 'in', 'at', 'of', 'for',
+    'please', 'tell', 'show', 'give', 'check', 'how', 'like', 'condition', 'conditions', 'climate',
+}
+
+
 def _extract_city_for_weather(query: str) -> str:
     q = ' '.join(str(query or '').split()).strip()
-    m = re.search(r'\b(?:in|at|for|of)\s+([A-Za-z][A-Za-z\s\-]{1,36})(?:\?|$|\b(?:today|now|tomorrow|this week|forecast|weather|aqi|temperature))', q, re.I)
+    m = re.search(
+        r'\b(?:in|at|for|of)\s+([A-Za-z][A-Za-z\s\-]{1,36})(?:\?|$|\b(?:today|now|tomorrow|this week|forecast|weather|aqi|temperature))',
+        q,
+        re.I,
+    )
     if m:
-        city = re.sub(r'\b(today|now|tomorrow|weather|forecast|temperature|aqi|right now)\b', '', m.group(1), flags=re.I).strip(' ,.?')
-        if city:
-            return city
-    m2 = re.sub(r'\b(what|is|the|current|live|weather|temperature|forecast|rain|humidity|aqi|air quality|today|now|tomorrow|in|at|of|for)\b', '', q, flags=re.I)
-    city = ' '.join(m2.split()).strip(' ,.?')
+        tokens = [t for t in re.findall(r'[A-Za-z\-]+', m.group(1)) if t.lower() not in _WEATHER_NON_CITY_WORDS]
+        city = ' '.join(tokens).strip()
+        if len(city) >= 2:
+            return city[:40]
+    tokens2 = [t for t in re.findall(r'[A-Za-z\-]+', q) if t.lower() not in _WEATHER_NON_CITY_WORDS]
+    city = ' '.join(tokens2).strip()
     return city[:40] if 2 <= len(city) <= 40 else ''
 
 
-def fetch_open_meteo_weather(query: str, timeout_s: float = 8.0) -> dict[str, Any] | None:
+def _get_consented_user_coords(user) -> tuple[float, float, str] | None:
+    if not user or not getattr(user, 'is_authenticated', False):
+        return None
+    try:
+        from apps.accounts.models import LoginLocation
+        loc = (
+            LoginLocation.objects.filter(
+                user=user,
+                consent_status='granted',
+                approx_latitude__isnull=False,
+                approx_longitude__isnull=False,
+            )
+            .order_by('-created_at')
+            .first()
+        )
+        if loc:
+            lbl = loc.display_location or ', '.join(x for x in (loc.city or loc.district, loc.state, loc.country) if x)
+            return float(loc.approx_latitude), float(loc.approx_longitude), lbl
+    except Exception:
+        pass
+    return None
+
+
+def fetch_open_meteo_weather(query: str, timeout_s: float = 8.0, user=None) -> dict[str, Any] | None:
     if is_circuit_open('open_meteo'):
         return None
     city = _extract_city_for_weather(query)
-    if not city:
+    consented_coords = None if city else _get_consented_user_coords(user)
+    if not city and not consented_coords:
         return None
     try:
         with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
-            geo = client.get(
-                'https://geocoding-api.open-meteo.com/v1/search',
-                params={'name': city, 'count': 1, 'language': 'en', 'format': 'json'},
-            )
-            if geo.status_code != 200:
-                record_provider_outcome('open_meteo', False, f'Geo HTTP {geo.status_code}')
-                return None
-            results = (geo.json() or {}).get('results') or []
-            if not results:
-                return None
-            loc = results[0]
-            lat, lon = loc['latitude'], loc['longitude']
+            if consented_coords:
+                lat, lon, place = consented_coords
+            else:
+                geo = client.get(
+                    'https://geocoding-api.open-meteo.com/v1/search',
+                    params={'name': city, 'count': 1, 'language': 'en', 'format': 'json'},
+                )
+                if geo.status_code != 200:
+                    record_provider_outcome('open_meteo', False, f'Geo HTTP {geo.status_code}')
+                    return None
+                results = (geo.json() or {}).get('results') or []
+                if not results:
+                    return None
+                loc = results[0]
+                lat, lon = loc['latitude'], loc['longitude']
+                place = ', '.join(x for x in [loc.get('name'), loc.get('admin1'), loc.get('country')] if x)
+
             wx = client.get(
                 'https://api.open-meteo.com/v1/forecast',
                 params={
@@ -184,10 +226,25 @@ def fetch_open_meteo_weather(query: str, timeout_s: float = 8.0) -> dict[str, An
             wdata = wx.json() or {}
             curr = wdata.get('current') or {}
             daily = wdata.get('daily') or {}
+
+            aqi_val = None
+            pm25_val = None
+            try:
+                aq = client.get(
+                    'https://air-quality-api.open-meteo.com/v1/air-quality',
+                    params={'latitude': lat, 'longitude': lon, 'current': 'us_aqi,pm2_5'},
+                    timeout=min(2.5, timeout_s),
+                )
+                if aq.status_code == 200:
+                    aq_curr = (aq.json() or {}).get('current') or {}
+                    aqi_val = aq_curr.get('us_aqi')
+                    pm25_val = aq_curr.get('pm2_5')
+            except Exception:
+                pass
+
             record_provider_outcome('open_meteo', True)
-            place = ', '.join(x for x in [loc.get('name'), loc.get('admin1'), loc.get('country')] if x)
             return {
-                'place': place,
+                'place': place or f'{round(lat, 2)}, {round(lon, 2)}',
                 'latitude': lat,
                 'longitude': lon,
                 'timezone': wdata.get('timezone', ''),
@@ -197,6 +254,8 @@ def fetch_open_meteo_weather(query: str, timeout_s: float = 8.0) -> dict[str, An
                 'humidity_pct': curr.get('relative_humidity_2m'),
                 'wind_kmh': curr.get('wind_speed_10m'),
                 'weather_code': curr.get('weather_code'),
+                'us_aqi': aqi_val,
+                'pm2_5': pm25_val,
                 'daily_dates': daily.get('time', [])[:3],
                 'daily_max_c': daily.get('temperature_2m_max', [])[:3],
                 'daily_min_c': daily.get('temperature_2m_min', [])[:3],
@@ -296,6 +355,27 @@ def fetch_fx_or_crypto_snapshot(query: str, timeout_s: float = 8.0) -> dict[str,
     for pat, sym, label in stock_map:
         if re.search(pat, q, re.I):
             matched_stocks.append((sym, label))
+    if not matched_stocks and not out.get('crypto') and not out.get('fx') and re.search(r'\b(stock|share|nse|bse|etf|index|ticker)\b', q, re.I):
+        clean_co = re.sub(
+            r'\b(what|is|the|current|live|today|now|stock|share|price|value|rate|of|in|for|nse|bse|market|quote|on)\b',
+            '',
+            q,
+            flags=re.I,
+        )
+        clean_co = ' '.join(clean_co.split()).strip(' ?.,')
+        if 2 <= len(clean_co) <= 45 and not is_circuit_open('yahoo_finance'):
+            try:
+                with httpx.Client(timeout=min(3.0, timeout_s), follow_redirects=False, headers={'User-Agent': 'Mozilla/5.0'}) as client:
+                    sr = client.get('https://query1.finance.yahoo.com/v1/finance/search', params={'q': clean_co, 'quotesCount': 2, 'newsCount': 0})
+                    if sr.status_code == 200:
+                        for qt in (sr.json().get('quotes') or [])[:2]:
+                            sym = qt.get('symbol')
+                            nm = qt.get('shortname') or qt.get('longname') or sym
+                            if sym and qt.get('quoteType') in ('EQUITY', 'INDEX', 'ETF', 'COMMODITY', 'CURRENCY'):
+                                matched_stocks.append((sym, f'{nm} ({sym})'))
+                                break
+            except Exception:
+                pass
     if matched_stocks and not is_circuit_open('yahoo_finance'):
         stocks_out = []
         try:
