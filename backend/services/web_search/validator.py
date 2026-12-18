@@ -132,8 +132,8 @@ def validate_and_filter_sources(
         combined = f'{title} {snip} {ext}'.lower()
 
         # Live telemetry APIs and direct user URLs bypass web-age pruning
-        if provider in ('open_meteo', 'frankfurter', 'coingecko', 'url_direct'):
-            accepted.append({**src, 'freshness_status': 'live_verified'})
+        if provider in ('open_meteo', 'frankfurter', 'coingecko', 'yahoo_finance', 'cricinfo_rss', 'espn_scoreboard', 'url_direct'):
+            accepted.append({**src, 'freshness_status': 'live_verified', 'is_fresh': True})
             fresh_hits += 1
             has_live_evidence = True
             continue
@@ -241,8 +241,54 @@ def extract_verified_sports_card(citations: list[dict[str, Any]], query: str) ->
     match_title = ''
     source_domain = ''
     source_url = ''
+    # If user explicitly asked for "<side A> vs <side B>", require a candidate citation to match both sides
+    from .sports import _extract_target_teams
+    req_teams = []
+    if re.search(r'\bvs\.?|\bv\b', query or '', re.I):
+        req_teams = _extract_target_teams(query)[:2]
+
     for c in fresh_sports:
         txt = f"{c.get('title', '')} — {c.get('snippet', '')}"
+        txt_low = txt.lower()
+        if len(req_teams) == 2 and not all(rt in txt_low for rt in req_teams):
+            continue
+        clean_title = re.sub(r'^Live Cricket Score:\s*', '', str(c.get('title', '')), flags=re.I)
+        if c.get('provider') == 'cricinfo_rss' and (' v ' in clean_title or ' vs ' in clean_title):
+            parts = re.split(r'\s+vs?\s+', clean_title, maxsplit=1, flags=re.I)
+            if len(parts) == 2 and any(re.search(r'\d+/\d+|\d+\s*\*', p) for p in parts):
+                if not match_title:
+                    match_title = clean_title[:120]
+                    source_domain = c.get('domain', '')
+                    source_url = c.get('url', '')
+                for p in parts:
+                    m_side = re.match(r'^(.+?)\s+(\d{1,3}(?:/\d{1,2})?(?:\s*\*)?.*)$', p.strip())
+                    if m_side:
+                        tm_n = m_side.group(1).strip()
+                        sc_v = m_side.group(2).strip()
+                    else:
+                        tm_n = p.strip()
+                        sc_v = 'Yet to bat / Scheduled'
+                    k = (tm_n.lower(), sc_v)
+                    if k not in seen_teams:
+                        seen_teams.add(k)
+                        rows.append({'team': tm_n, 'score': sc_v, 'overs': '', 'source': c.get('domain', '')})
+                if rows:
+                    break
+        if c.get('provider') == 'espn_scoreboard':
+            # Format: "<League>: <Team A> <score> vs <Team B> <score> (<status>)"
+            m_espn = re.match(r'^[^:]+:\s*(.+?)\s+\(([^)]+)\)\s*$', str(c.get('title', '')))
+            if m_espn and ' vs ' in m_espn.group(1):
+                body_str, status_str = m_espn.group(1).strip(), m_espn.group(2).strip()
+                if not match_title:
+                    match_title = f'{body_str} · {status_str}'[:120]
+                    source_domain = c.get('domain', '')
+                    source_url = c.get('url', '')
+                for side in body_str.split(' vs ', 1):
+                    ms = re.match(r'^(.+?)\s+(\d+)\s*$', side.strip())
+                    if ms:
+                        rows.append({'team': ms.group(1).strip(), 'score': ms.group(2), 'overs': status_str, 'source': c.get('domain', '')})
+                if rows:
+                    break
         matches = list(_CRICKET_TEAM_SCORE_RE.finditer(txt))
         if matches:
             if not match_title:

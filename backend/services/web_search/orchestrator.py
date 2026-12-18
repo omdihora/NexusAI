@@ -15,6 +15,7 @@ from .classifier import classify_search_need
 from .config import get_search_config
 from .news import fetch_google_news_rss
 from .rewriter import rewrite_retry_queries
+from .sports import fetch_live_sports_scores
 from .providers import (
     _canonical_url,
     _credibility_score,
@@ -24,6 +25,7 @@ from .providers import (
     fetch_fx_or_crypto_snapshot,
     fetch_open_meteo_weather,
     rank_and_deduplicate_sources,
+    search_bing_news_rss,
     search_ddgs,
     search_gemini_google_grounding,
     search_tavily,
@@ -126,6 +128,16 @@ def _build_rich_cards(
                     'change_24h': f"{chg:+.2f}%" if isinstance(chg, (int, float)) else '—',
                     'kind': 'Crypto',
                 })
+        if finance_data.get('stocks'):
+            for st in finance_data['stocks']:
+                chg = st.get('change_pct')
+                cur = st.get('currency') or ''
+                rows.append({
+                    'asset': st.get('name') or st.get('symbol'),
+                    'price': f"{st.get('price'):,} {cur}".strip(),
+                    'change_24h': f"{chg:+.2f}%" if isinstance(chg, (int, float)) else '—',
+                    'kind': st.get('exchange') or 'Market',
+                })
         if rows:
             cards.append({
                 'type': 'finance',
@@ -179,6 +191,10 @@ def _build_grounding_context(
     if finance_data and finance_data.get('crypto'):
         for coin_id, info in (finance_data['crypto'].get('prices') or {}).items():
             lines.append(f"CoinGecko Live Price ({coin_id}): USD={info.get('usd')}, INR={info.get('inr')}, 24h_change={info.get('usd_24h_change')}%.")
+
+    if finance_data and finance_data.get('stocks'):
+        for st in finance_data['stocks']:
+            lines.append(f"Yahoo Finance Live Quote ({st.get('name')} / {st.get('symbol')}): Price={st.get('price')} {st.get('currency')}, Change={st.get('change_pct')}%, Exchange={st.get('exchange')}.")
 
     if grounding_summary:
         lines.append(f'Google Search Grounding Brief:\n{grounding_summary[:1400]}')
@@ -447,7 +463,7 @@ def stream_web_search_pipeline(
         'fw': freshness_window,
         'g': bool(cfg['enable_google_grounding'] and not skip_google_grounding),
     }, sort_keys=True)
-    cache_key = 'nexus:websearch:res:v6:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
+    cache_key = 'nexus:websearch:res:v7:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
     effective_ttl = min(45, cfg['cache_ttl_seconds']) if intent in ('sports', 'weather', 'finance_crypto', 'date_time', 'news_politics') else cfg['cache_ttl_seconds']
 
     def _within_provider_daily_quota(provider_tag: str, limit: int) -> bool:
@@ -473,6 +489,8 @@ def stream_web_search_pipeline(
             futs['open_meteo'] = _ORCH_EXEC.submit(fetch_open_meteo_weather, corrected_query or query, 4.2)
         if include_specialists and intent == 'finance_crypto':
             futs['finance_api'] = _ORCH_EXEC.submit(fetch_fx_or_crypto_snapshot, corrected_query or query, 4.2)
+        if include_specialists and intent == 'sports':
+            futs['sports_live'] = _ORCH_EXEC.submit(fetch_live_sports_scores, corrected_query or query, entities, 4.2)
         if include_specialists and intent == 'news_politics' and batch_queries:
             futs['feedparser_rss'] = _ORCH_EXEC.submit(
                 fetch_google_news_rss,
@@ -481,6 +499,8 @@ def stream_web_search_pipeline(
                 freshness_window,
                 4.2,
             )
+        if batch_queries and intent != 'date_time':
+            futs['bing_news_rss'] = _ORCH_EXEC.submit(search_bing_news_rss, batch_queries[:2], cfg['max_results'], 4.2)
         if cfg['enable_ddgs'] and batch_queries:
             if intent == 'news_politics':
                 ddgs_tl = {'1h': 'd', '24h': 'd', '7d': 'w', '30d': 'm'}.get(freshness_window, 'd')
@@ -502,10 +522,10 @@ def stream_web_search_pipeline(
         if cfg['tavily_configured'] and batch_queries and _within_provider_daily_quota('tavily', cfg['daily_tavily_free_limit']):
             futs['tavily'] = _ORCH_EXEC.submit(search_tavily, batch_queries, cfg['max_results'], 4.5)
         if include_specialists and cfg['enable_google_grounding'] and not skip_google_grounding and batch_queries and intent != 'date_time' and _within_provider_daily_quota('google_grounding', cfg['daily_google_grounding_free_limit']):
-            futs['google_grounding'] = _ORCH_EXEC.submit(search_gemini_google_grounding, batch_queries[0], 4.5)
+            futs['google_grounding'] = _ORCH_EXEC.submit(search_gemini_google_grounding, batch_queries[0], 5.2)
 
         if futs:
-            batch_budget = 6.2 if urls else 4.6
+            batch_budget = 6.2 if urls else 5.0
             futures_wait(list(futs.values()), timeout=batch_budget)
             for fut in futs.values():
                 if not fut.done():
@@ -596,12 +616,38 @@ def stream_web_search_pipeline(
                         'credibility_score': 0.95,
                         'query': corrected_query,
                     })
+                for st in finance_local.get('stocks') or []:
+                    raw_sources_local.append({
+                        'title': f"Live Market Quote · {st['name']} ({st['price']} {st['currency']})",
+                        'url': st['source_url'],
+                        'canonical_url': _canonical_url(st['source_url']),
+                        'domain': 'finance.yahoo.com',
+                        'snippet': f"{st['name']} ({st['symbol']}): {st['price']} {st['currency']} ({st['change_pct']:+.2f}%)" if st.get('change_pct') is not None else f"{st['name']}: {st['price']} {st['currency']}",
+                        'published_at': t_now,
+                        'retrieved_at': t_now,
+                        'provider': 'yahoo_finance',
+                        'credibility': 'high',
+                        'credibility_score': 0.96,
+                        'query': corrected_query,
+                    })
+
+        if 'sports_live' in futs:
+            sp_rows = _fut_val('sports_live', []) or []
+            if sp_rows:
+                providers_used_local.append('sports_live_feed')
+                raw_sources_local.extend(sp_rows)
 
         if 'feedparser_rss' in futs:
             rss_rows = _fut_val('feedparser_rss', []) or []
             if rss_rows:
                 providers_used_local.append('feedparser_rss')
                 raw_sources_local.extend(rss_rows)
+
+        if 'bing_news_rss' in futs:
+            bn_rows = _fut_val('bing_news_rss', []) or []
+            if bn_rows:
+                providers_used_local.append('bing_news_rss')
+                raw_sources_local.extend(bn_rows)
 
         if 'ddgs' in futs:
             ddgs_rows = _fut_val('ddgs', []) or []

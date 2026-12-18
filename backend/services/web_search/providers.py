@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import email.utils
 import hashlib
 import os
 import re
@@ -7,8 +8,9 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from typing import Any
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qs, quote_plus, urlparse, urlunparse
 
+import feedparser
 import httpx
 from django.core.cache import cache
 
@@ -268,7 +270,140 @@ def fetch_fx_or_crypto_snapshot(query: str, timeout_s: float = 8.0) -> dict[str,
         except Exception as exc:
             record_provider_outcome('coingecko', False, str(exc))
 
-    return out if (out['fx'] or out['crypto']) else None
+    # Check live stock indices / major equities / commodities via free Yahoo Finance chart API
+    stock_map = [
+        (r'\bnifty(?:\s*50)?\b', '^NSEI', 'NIFTY 50'),
+        (r'\bsensex\b', '^BSESN', 'BSE SENSEX'),
+        (r'\bbank\s*nifty\b', '^NSEBANK', 'NIFTY Bank'),
+        (r'\bs&p\s*500\b', '^GSPC', 'S&P 500'),
+        (r'\bnasdaq\b', '^IXIC', 'NASDAQ Composite'),
+        (r'\bdow\s*jones\b', '^DJI', 'Dow Jones'),
+        (r'\bgold\b', 'GC=F', 'Gold Futures'),
+        (r'\bsilver\b', 'SI=F', 'Silver Futures'),
+        (r'\bapple\b|\baapl\b', 'AAPL', 'Apple (AAPL)'),
+        (r'\btesla\b|\btsla\b', 'TSLA', 'Tesla (TSLA)'),
+        (r'\bnvidia\b|\bnvda\b', 'NVDA', 'NVIDIA (NVDA)'),
+        (r'\bmicrosoft\b|\bmsft\b', 'MSFT', 'Microsoft (MSFT)'),
+        (r'\bgoogle\b|\balphabet\b|\bgoogl\b', 'GOOGL', 'Alphabet (GOOGL)'),
+        (r'\bamazon\b|\bamzn\b', 'AMZN', 'Amazon (AMZN)'),
+        (r'\bmeta\b', 'META', 'Meta (META)'),
+        (r'\breliance\b', 'RELIANCE.NS', 'Reliance Industries'),
+        (r'\btcs\b', 'TCS.NS', 'Tata Consultancy Services'),
+        (r'\bhdfc\b', 'HDFCBANK.NS', 'HDFC Bank'),
+        (r'\binfosys\b|\binfy\b', 'INFY.NS', 'Infosys'),
+    ]
+    matched_stocks = []
+    for pat, sym, label in stock_map:
+        if re.search(pat, q, re.I):
+            matched_stocks.append((sym, label))
+    if matched_stocks and not is_circuit_open('yahoo_finance'):
+        stocks_out = []
+        try:
+            with httpx.Client(timeout=timeout_s, follow_redirects=False, headers={'User-Agent': 'Mozilla/5.0'}) as client:
+                for sym, label in matched_stocks[:3]:
+                    r = client.get(f'https://query1.finance.yahoo.com/v8/finance/chart/{quote_plus(sym)}', params={'interval': '1d', 'range': '2d'})
+                    if r.status_code == 200:
+                        meta = ((r.json().get('chart') or {}).get('result') or [{}])[0].get('meta') or {}
+                        price = meta.get('regularMarketPrice')
+                        prev = meta.get('chartPreviousClose') or meta.get('previousClose')
+                        if price is not None:
+                            chg_pct = ((float(price) - float(prev)) / float(prev) * 100.0) if prev else None
+                            stocks_out.append({
+                                'symbol': sym,
+                                'name': label,
+                                'currency': meta.get('currency') or '',
+                                'price': round(float(price), 2),
+                                'change_pct': round(chg_pct, 2) if chg_pct is not None else None,
+                                'exchange': meta.get('exchangeName') or '',
+                                'source_url': f'https://finance.yahoo.com/quote/{sym}',
+                            })
+            if stocks_out:
+                out['stocks'] = stocks_out
+                record_provider_outcome('yahoo_finance', True)
+        except Exception as exc:
+            record_provider_outcome('yahoo_finance', False, str(exc))
+
+    return out if (out['fx'] or out['crypto'] or out.get('stocks')) else None
+
+
+def search_bing_news_rss(
+    queries: list[str],
+    max_results: int = 8,
+    timeout_s: float = 4.0,
+) -> list[dict[str, Any]]:
+    """
+    Free, keyless Bing News RSS retriever (`https://www.bing.com/news/search?q=...&format=rss`)
+    providing reliable live coverage with publication timestamps and real publisher links even when
+    DDGS or Gemini Google Grounding are rate-limited on datacenter IPs.
+    """
+    if not queries or is_circuit_open('bing_news_rss'):
+        return []
+    t_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    headers = {'User-Agent': 'Mozilla/5.0 (compatible; NexusAI/2.0)'}
+    results: list[dict[str, Any]] = []
+    any_ok = False
+    last_err = ''
+    try:
+        with httpx.Client(timeout=timeout_s, follow_redirects=True, headers=headers) as client:
+            for q in queries[:2]:
+                clean_q = ' '.join(str(q or '').split()).strip()
+                if not clean_q:
+                    continue
+                resp = client.get(f'https://www.bing.com/news/search?q={quote_plus(clean_q)}&format=rss')
+                if resp.status_code != 200:
+                    last_err = f'HTTP {resp.status_code}'
+                    continue
+                any_ok = True
+                feed = feedparser.parse(resp.text)
+                for row in (getattr(feed, 'entries', None) or [])[:max_results]:
+                    raw_link = str(row.get('link') or '').strip()
+                    target_u = raw_link
+                    if 'bing.com/news/apiclick' in raw_link:
+                        qs = parse_qs(urlparse(raw_link).query)
+                        if qs.get('url'):
+                            target_u = qs['url'][0]
+                    ok_url, clean_url, _ = validate_public_url(target_u)
+                    if not ok_url:
+                        continue
+                    dom = _domain_of(clean_url)
+                    cred_label, cred_score = _credibility_score(dom)
+                    pub_raw = str(row.get('published') or '').strip()
+                    pub_iso = pub_raw
+                    if pub_raw:
+                        try:
+                            dt = email.utils.parsedate_to_datetime(pub_raw)
+                            if dt.tzinfo is None:
+                                dt = dt.replace(tzinfo=datetime.timezone.utc)
+                            pub_iso = dt.astimezone(datetime.timezone.utc).isoformat()
+                        except Exception:
+                            pass
+                    thumb = None
+                    raw_img = str(row.get('news_image') or '').strip()
+                    if raw_img:
+                        ok_im, clean_im, _ = validate_public_url(raw_img)
+                        if ok_im:
+                            thumb = clean_im
+                    publisher = str(row.get('news_source') or dom)[:90]
+                    snippet = sanitize_untrusted_web_text(row.get('summary') or row.get('description') or '', max_chars=480)
+                    results.append({
+                        'title': str(row.get('title') or dom)[:200],
+                        'publisher': publisher,
+                        'url': clean_url,
+                        'canonical_url': _canonical_url(clean_url),
+                        'domain': dom,
+                        'snippet': snippet,
+                        'published_at': pub_iso[:64],
+                        'retrieved_at': t_now,
+                        'thumbnail_url': thumb,
+                        'provider': 'bing_news_rss',
+                        'credibility': cred_label,
+                        'credibility_score': max(0.75, cred_score),
+                        'query': clean_q,
+                    })
+        record_provider_outcome('bing_news_rss', any_ok, last_err if not any_ok else '')
+    except Exception as exc:
+        record_provider_outcome('bing_news_rss', False, str(exc))
+    return results
 
 
 def search_ddgs(
@@ -672,7 +807,10 @@ def rank_and_deduplicate_sources(
         if (
             len(terms) >= 2
             and matched_count == 0
-            and src.get('provider') not in ('url_direct', 'open_meteo', 'frankfurter', 'coingecko', 'google_grounding', 'feedparser_rss')
+            and src.get('provider') not in (
+                'url_direct', 'open_meteo', 'frankfurter', 'coingecko', 'yahoo_finance',
+                'google_grounding', 'feedparser_rss', 'bing_news_rss', 'cricinfo_rss', 'espn_scoreboard', 'bbc_sport_rss',
+            )
         ):
             continue
 
@@ -680,8 +818,8 @@ def rank_and_deduplicate_sources(
         freshness_bonus = _freshness_adjustment(src.get('published_at', ''), title_snip, now_utc, intent)
         content_bonus = 0.14 if src.get('extracted_text') else 0.0
         provider_bonus = (
-            0.25 if src.get('provider') in ('open_meteo', 'frankfurter', 'coingecko')
-            else (0.16 if src.get('provider') in ('ddgs_news', 'feedparser_rss') else (0.12 if src.get('provider') == 'google_grounding' else (0.10 if src.get('provider') == 'url_direct' else 0.0)))
+            0.35 if src.get('provider') in ('open_meteo', 'frankfurter', 'coingecko', 'yahoo_finance', 'cricinfo_rss', 'espn_scoreboard')
+            else (0.18 if src.get('provider') in ('ddgs_news', 'feedparser_rss', 'bing_news_rss', 'bbc_sport_rss') else (0.12 if src.get('provider') == 'google_grounding' else (0.10 if src.get('provider') == 'url_direct' else 0.0)))
         )
         live_bonus = 0.38 if _LIVE_DATA_RE.search(title_snip) else 0.0
         preview_penalty = -0.35 if (intent == 'sports' and not wants_preview and _PREMATCH_NOISE_RE.search(title_snip)) else 0.0

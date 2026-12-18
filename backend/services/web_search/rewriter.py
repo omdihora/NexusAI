@@ -74,6 +74,13 @@ TERM_CORRECTIONS = {
     'scroe': 'score',
     'scor': 'score',
     'scroecard': 'scorecard',
+    'ive': 'live',
+    'lve': 'live',
+    'llive': 'live',
+    'tody': 'today',
+    'tday': 'today',
+    'sauth': 'south',
+    'engalnd': 'england',
     'pric': 'price',
     'pice': 'price',
     'releaze': 'release',
@@ -142,7 +149,10 @@ def deterministic_spell_and_expand(query: str) -> tuple[str, list[str], bool]:
                 changed = True
                 continue
         out.append(tok)
-        if tok[0].isupper() or len(low) >= 4:
+        if (tok[0].isupper() or len(low) >= 4) and low not in {
+            'tell', 'give', 'show', 'find', 'want', 'need', 'today', 'live', 'score', 'match', 'news', 'latest',
+            'about', 'please', 'what', 'when', 'where', 'which',
+        }:
             entities.append(tok)
 
     rebuilt = ' '.join(out)

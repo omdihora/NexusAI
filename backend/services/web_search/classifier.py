@@ -105,7 +105,8 @@ def _build_optimized_queries(
     filler_prefix = re.compile(
         r'^(?:hey\b|hi\b|hello\b|bro\b|please\b|can\s+you(?:\s+please)?\b|could\s+you(?:\s+please)?\b|would\s+you\b|'
         r'i\s+want(?:\s+to\s+(?:know|see|find|check|get))?\b|i\s+need(?:\s+to\s+(?:know|check|find))?\b|'
-        r'tell\s+me(?:\s+about)?\b|give\s+me(?:\s+the)?\b|show\s+me(?:\s+the)?\b|find(?:\s+out)?\b|'
+        r'tell\s+me(?:\s+(?:the|about))?\b|give\s+me(?:\s+the)?\b|show\s+me(?:\s+the)?\b|find(?:\s+out)?\b|'
+        r'(?:the\s+)?(?:live|latest|current)?\s*scores?(?:\s+of|\s+for)?\b|'
         r'what(?:\'s|\s+is|\s+are)(?:\s+the)?\b|who(?:\'s|\s+is|\s+are)(?:\s+the)?\b|'
         r'search(?:\s+the\s+web)?(?:\s+for)?\b|check(?:\s+the)?\b|look\s+up\b)\s*[,:-]*\s*',
         re.I,

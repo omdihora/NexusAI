@@ -5,7 +5,7 @@ import hashlib
 import html
 import re
 from typing import Any
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import parse_qs, quote_plus, urlparse
 
 import httpx
 
@@ -243,7 +243,10 @@ def _build_rss_feed_urls(queries: list[str], category: str, freshness: str) -> l
         seen_q.add(target_q.lower())
         encoded = quote_plus(f'{target_q} {when_tok}')
         urls.append((f'https://news.google.com/rss/search?q={encoded}&hl={hl}&gl={gl}&ceid={ceid}', 'rss_search'))
-    return urls[:5]
+        urls.append((f'https://www.bing.com/news/search?q={quote_plus(target_q)}&format=rss', 'bing_news_rss'))
+    if not seen_q and category == 'All News':
+        urls.append(('https://feeds.bbci.co.uk/news/world/rss.xml', 'bbc_world'))
+    return urls[:6]
 
 
 async def _fetch_feeds_async(feed_specs: list[tuple[str, str]], timeout_s: float) -> list[tuple[str, str, str]]:
@@ -314,6 +317,10 @@ def fetch_google_news_rss(
         parsed = feedparser.parse(xml_text)
         for entry in (parsed.entries or [])[:24]:
             link = str(entry.get('link') or '').strip()
+            if 'bing.com/news/apiclick' in link:
+                qs_map = parse_qs(urlparse(link).query)
+                if qs_map.get('url'):
+                    link = qs_map['url'][0]
             ok_u, clean_u, _ = validate_public_url(link)
             if not ok_u:
                 continue
@@ -324,6 +331,8 @@ def fetch_google_news_rss(
 
             source_obj = entry.get('source')
             headline, publisher = _clean_rss_title_and_publisher(raw_title, source_obj)
+            if not publisher and entry.get('news_source'):
+                publisher = html.unescape(str(entry.get('news_source') or '')).strip()[:90]
             source_href = str(source_obj.get('href') or '').strip() if isinstance(source_obj, dict) else ''
             dom = _domain_of(source_href) if source_href else _domain_of(clean_u)
             if not publisher:
@@ -336,6 +345,10 @@ def fetch_google_news_rss(
                 raw_summary = ''
             clean_summary = sanitize_untrusted_web_text(raw_summary, max_chars=420)
             thumb = _extract_entry_image(entry)
+            if not thumb and entry.get('news_image'):
+                ok_im, clean_im, _ = validate_public_url(str(entry.get('news_image')))
+                if ok_im:
+                    thumb = clean_im
 
             articles.append({
                 'title': headline,

@@ -2017,6 +2017,8 @@ class UniversalWebSearchAndGroundingTests(TestCase):
 
         with patch('services.web_search.classifier.rewrite_and_route_with_ai', return_value=None), \
              patch('services.web_search.orchestrator.search_ddgs', side_effect=_fake_ddgs_with_retry), \
+             patch('services.web_search.orchestrator.search_bing_news_rss', return_value=[]), \
+             patch('services.web_search.orchestrator.fetch_live_sports_scores', return_value=[]), \
              patch('services.web_search.orchestrator.search_gemini_google_grounding', return_value=None), \
              patch('services.web_search.orchestrator.fetch_and_extract_pages', return_value={}):
             bundle = run_web_search_sync('ind vs scrilanka?', search_mode='auto')
@@ -2115,6 +2117,7 @@ class UniversalWebSearchAndGroundingTests(TestCase):
         # 3. Full news orchestrator produces internal research context + clean citations (without news card grid clutter)
         with patch('services.web_search.classifier.rewrite_and_route_with_ai', return_value=None), \
              patch('services.web_search.orchestrator.fetch_google_news_rss', return_value=parsed), \
+             patch('services.web_search.orchestrator.search_bing_news_rss', return_value=[]), \
              patch('services.web_search.orchestrator.search_ddgs', return_value=[]), \
              patch('services.web_search.orchestrator.search_gemini_google_grounding', return_value=None), \
              patch('services.web_search.orchestrator.fetch_and_extract_pages', return_value={}):
