@@ -186,7 +186,7 @@ def search_ddgs_images(
     last_err = ''
     per_q = max(4, min(12, max_results))
 
-    for q in queries[:2]:
+    for q in queries[:1]:
         try:
             kwargs: dict[str, Any] = {
                 'max_results': per_q,
@@ -198,7 +198,7 @@ def search_ddgs_images(
             if layout_hint in ('Square', 'Tall', 'Wide'):
                 kwargs['layout'] = layout_hint
 
-            with DDGS() as ddgs:
+            with DDGS(timeout=4) as ddgs:
                 rows = list(ddgs.images(q, **kwargs))
             any_ok = True
             for r in rows or []:
@@ -223,7 +223,7 @@ def search_ddgs_images(
     return out
 
 
-def search_openverse_images(queries: list[str], *, max_results: int = 8, timeout_s: float = 8.0) -> list[dict[str, Any]]:
+def search_openverse_images(queries: list[str], *, max_results: int = 8, timeout_s: float = 3.5) -> list[dict[str, Any]]:
     if not queries or is_circuit_open('openverse'):
         return []
 
@@ -233,7 +233,7 @@ def search_openverse_images(queries: list[str], *, max_results: int = 8, timeout
     headers = {'User-Agent': WIKIMEDIA_UA}
 
     with httpx.Client(timeout=timeout_s, follow_redirects=False, headers=headers) as client:
-        for q in queries[:2]:
+        for q in queries[:1]:
             try:
                 resp = client.get(
                     'https://api.openverse.org/v1/images/',
@@ -281,7 +281,7 @@ def _strip_html(raw: str) -> str:
     return re.sub(r'<[^>]+>', ' ', str(raw or '')).strip()
 
 
-def search_wikimedia_images(queries: list[str], *, max_results: int = 8, timeout_s: float = 8.0) -> list[dict[str, Any]]:
+def search_wikimedia_images(queries: list[str], *, max_results: int = 8, timeout_s: float = 3.5) -> list[dict[str, Any]]:
     """
     Retrieves high-res public-domain / CC images from Wikimedia Commons API, falling back
     to Wikipedia PageImages API if Commons CirrusSearch experiences transient load.
@@ -293,67 +293,72 @@ def search_wikimedia_images(queries: list[str], *, max_results: int = 8, timeout
     any_ok = False
     last_err = ''
     headers = {'User-Agent': WIKIMEDIA_UA}
+    commons_busy = bool(_cache_get('nexus:img:commons_busy'))
 
-    with httpx.Client(timeout=timeout_s, follow_redirects=False, headers=headers) as client:
-        for q in queries[:2]:
+    with httpx.Client(timeout=min(3.5, timeout_s), follow_redirects=False, headers=headers) as client:
+        for q in queries[:1]:
             got_from_commons = False
-            try:
-                resp = client.get(
-                    'https://commons.wikimedia.org/w/api.php',
-                    params={
-                        'action': 'query',
-                        'generator': 'search',
-                        'gsrsearch': q,
-                        'gsrnamespace': 6,
-                        'gsrlimit': max(4, min(10, max_results)),
-                        'prop': 'imageinfo',
-                        'iiprop': 'url|size|mime|extmetadata',
-                        'iiurlwidth': 960,
-                        'format': 'json',
-                    },
-                )
-                if resp.status_code == 200:
-                    payload = resp.json() or {}
-                    if not payload.get('error'):
-                        any_ok = True
-                        pages = (payload.get('query') or {}).get('pages') or {}
-                        for page in pages.values():
-                            infos = page.get('imageinfo') or []
-                            if not infos:
-                                continue
-                            ii = infos[0]
-                            mime = str(ii.get('mime') or '').lower()
-                            if mime and not mime.startswith('image/'):
-                                continue
-                            if 'svg' in mime or 'tiff' in mime:
-                                continue
-                            meta = ii.get('extmetadata') or {}
-                            lic = _strip_html((meta.get('LicenseShortName') or {}).get('value') or 'Wikimedia Commons')
-                            artist = _strip_html((meta.get('Artist') or {}).get('value') or 'Wikimedia Commons')
-                            lic_url = str((meta.get('LicenseUrl') or {}).get('value') or '')
-                            raw_title = str(page.get('title') or '').replace('File:', '', 1).rsplit('.', 1)[0].replace('_', ' ')
-                            cand = _normalize_candidate(
-                                title=raw_title or q,
-                                image_url=str(ii.get('url') or ''),
-                                thumbnail_url=str(ii.get('thumburl') or ii.get('url') or ''),
-                                source_url=str(ii.get('descriptionurl') or ii.get('url') or ''),
-                                attribution=artist or 'Wikimedia Commons',
-                                license_name=lic or 'Wikimedia Commons',
-                                license_url=lic_url,
-                                width=ii.get('width'),
-                                height=ii.get('height'),
-                                provider='wikimedia',
-                                query=q,
-                            )
-                            if cand:
-                                out.append(cand)
-                                got_from_commons = True
+            if not commons_busy:
+                try:
+                    resp = client.get(
+                        'https://commons.wikimedia.org/w/api.php',
+                        params={
+                            'action': 'query',
+                            'generator': 'search',
+                            'gsrsearch': q,
+                            'gsrnamespace': 6,
+                            'gsrlimit': max(4, min(10, max_results)),
+                            'prop': 'imageinfo',
+                            'iiprop': 'url|size|mime|extmetadata',
+                            'iiurlwidth': 960,
+                            'format': 'json',
+                        },
+                    )
+                    if resp.status_code == 200:
+                        payload = resp.json() or {}
+                        if not payload.get('error'):
+                            any_ok = True
+                            pages = (payload.get('query') or {}).get('pages') or {}
+                            for page in pages.values():
+                                infos = page.get('imageinfo') or []
+                                if not infos:
+                                    continue
+                                ii = infos[0]
+                                mime = str(ii.get('mime') or '').lower()
+                                if mime and not mime.startswith('image/'):
+                                    continue
+                                if 'svg' in mime or 'tiff' in mime:
+                                    continue
+                                meta = ii.get('extmetadata') or {}
+                                lic = _strip_html((meta.get('LicenseShortName') or {}).get('value') or 'Wikimedia Commons')
+                                artist = _strip_html((meta.get('Artist') or {}).get('value') or 'Wikimedia Commons')
+                                lic_url = str((meta.get('LicenseUrl') or {}).get('value') or '')
+                                raw_title = str(page.get('title') or '').replace('File:', '', 1).rsplit('.', 1)[0].replace('_', ' ')
+                                cand = _normalize_candidate(
+                                    title=raw_title or q,
+                                    image_url=str(ii.get('url') or ''),
+                                    thumbnail_url=str(ii.get('thumburl') or ii.get('url') or ''),
+                                    source_url=str(ii.get('descriptionurl') or ii.get('url') or ''),
+                                    attribution=artist or 'Wikimedia Commons',
+                                    license_name=lic or 'Wikimedia Commons',
+                                    license_url=lic_url,
+                                    width=ii.get('width'),
+                                    height=ii.get('height'),
+                                    provider='wikimedia',
+                                    query=q,
+                                )
+                                if cand:
+                                    out.append(cand)
+                                    got_from_commons = True
+                        else:
+                            err_code = str((payload.get('error') or {}).get('code') or 'commons_error')
+                            last_err = err_code
+                            if 'busy' in err_code.lower():
+                                _cache_set('nexus:img:commons_busy', 1, 180)
                     else:
-                        last_err = str((payload.get('error') or {}).get('code') or 'commons_error')
-                else:
-                    last_err = f'Wikimedia HTTP {resp.status_code}'
-            except Exception as exc:
-                last_err = str(exc)
+                        last_err = f'Wikimedia HTTP {resp.status_code}'
+                except Exception as exc:
+                    last_err = str(exc)
 
             # Fallback to Wikipedia PageImages (does not depend on heavy CirrusSearch File: index)
             if not got_from_commons:
@@ -479,34 +484,57 @@ def rank_and_deduplicate_images(
     return final, rejected
 
 
-def probe_image_accessibility(images: list[dict[str, Any]], timeout_s: float = 3.5) -> list[dict[str, Any]]:
+def probe_image_accessibility(images: list[dict[str, Any]], timeout_s: float = 1.6) -> list[dict[str, Any]]:
     """
-    Fast best-effort verification that top candidate image URLs return valid 2xx/image headers
+    Parallel best-effort verification that candidate image URLs return valid 2xx/image headers
     so broken links are replaced cleanly by verified thumbnails or dropped before UI render.
+    Trusts already-verified Wikimedia/Openverse CDNs and Bing thumbnail proxies without blocking.
     """
     if not images:
         return []
-    checked: list[dict[str, Any]] = []
+    from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
+
     headers = {'User-Agent': WIKIMEDIA_UA, 'Accept': 'image/*,*/*;q=0.8'}
-    with httpx.Client(timeout=timeout_s, follow_redirects=False, headers=headers) as client:
-        for img in images[:10]:
-            target = img.get('thumbnail_url') or img.get('image_url') or ''
-            if not target:
-                continue
-            try:
+    trusted_hosts = ('upload.wikimedia.org', 'thumb.wikimedia.org', 'api.openverse.org', 'mm.bing.net', 'images.unsplash.com')
+
+    def _probe_one(img: dict[str, Any]) -> dict[str, Any] | None:
+        target = img.get('thumbnail_url') or img.get('image_url') or ''
+        if not target:
+            return None
+        dom = _domain_of(target)
+        if img.get('provider') in ('wikimedia', 'openverse') or any(dom.endswith(h) for h in trusted_hosts):
+            return img
+        try:
+            with httpx.Client(timeout=timeout_s, follow_redirects=False, headers=headers) as client:
                 r = client.head(target)
                 if r.status_code in (405, 403):
-                    # Some CDNs block HEAD but allow GET range
                     r = client.get(target, headers={**headers, 'Range': 'bytes=0-64'})
                 if r.status_code < 400 or r.status_code == 416:
                     ctype = (r.headers.get('content-type') or '').lower()
                     if not ctype or ctype.startswith('image/') or 'octet-stream' in ctype:
-                        checked.append(img)
-                elif img.get('thumbnail_url') and img['thumbnail_url'] != img['image_url']:
-                    # Keep fallback if secondary URL differs
-                    checked.append({**img, 'image_url': img['thumbnail_url']})
-            except Exception:
-                # Timeout or transient network blip on CDN shouldn't drop already-ranked Wikimedia/Openverse URLs
-                if img.get('provider') in ('wikimedia', 'openverse'):
-                    checked.append(img)
+                        return img
+                if img.get('thumbnail_url') and img['thumbnail_url'] != img['image_url']:
+                    return {**img, 'image_url': img['thumbnail_url']}
+                return None
+        except Exception:
+            if img.get('thumbnail_url') and img['thumbnail_url'] != img['image_url']:
+                return {**img, 'image_url': img['thumbnail_url']}
+            return img
+
+    slice_imgs = images[:10]
+    checked: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=6, thread_name_prefix='nexus-imgprobe') as pool:
+        futs = [pool.submit(_probe_one, im) for im in slice_imgs]
+        futures_wait(futs, timeout=max(1.2, timeout_s + 0.3))
+        for im, f in zip(slice_imgs, futs):
+            if f.done() and not f.cancelled():
+                try:
+                    res = f.result()
+                    if res is not None:
+                        checked.append(res)
+                except Exception:
+                    checked.append(im)
+            else:
+                f.cancel()
+                checked.append(im)
     return checked or images

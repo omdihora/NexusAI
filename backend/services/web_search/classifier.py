@@ -133,14 +133,16 @@ def _build_optimized_queries(
             queries.append(f'{clean} {day_month_year}')
         elif intent in ('career_edu', 'tech_software', 'shopping_travel') and str(year) not in clean:
             queries.append(f'{clean} {year}')
-        queries.append(clean)
+        else:
+            queries.append(clean)
         if intent == 'sports' and 'live score' not in clean.lower():
             queries.append(f'{clean} live score {year}')
         elif intent == 'finance_crypto' and 'price' not in clean.lower() and 'rate' not in clean.lower():
             queries.append(f'{clean} live price market')
         elif intent == 'news_politics':
             cleaned_topic = re.sub(r'\b(latest|breaking|top|today|headlines|news)\b', '', clean, flags=re.I).strip() or clean
-            queries.append(f'{cleaned_topic} top breaking news headlines {day_month_year}'.strip())
+            if cleaned_topic.lower() not in clean.lower() or len(queries) < 2:
+                queries.append(f'{cleaned_topic} top news {day_month_year}'.strip())
 
     # Deduplicate preserving order, max 3 queries
     unique = []
@@ -194,8 +196,9 @@ def classify_search_need(
         }
 
     # Step 1: Fast deterministic spell-correction & abbreviation expansion (<1ms)
+    det_changed = False
     if cfg['enable_spell_correction']:
-        corrected_text, det_entities, _ = deterministic_spell_and_expand(raw_text)
+        corrected_text, det_entities, det_changed = deterministic_spell_and_expand(raw_text)
     else:
         corrected_text, det_entities = raw_text, []
 
@@ -233,11 +236,15 @@ def classify_search_need(
                     best_intent = intent_name
                 break
 
-    # Skip AI rewriter cleanly for obvious greetings / pure offline coding/math/docs or URL-only
+    # Skip slow external AI rewriter whenever deterministic intent is already high-confidence & clean
+    # (saves ~700-1300ms per query!). Reserve AI rewriter for short/ambiguous/vague queries.
     obvious_static = best_conf < 0.86 and any(p.search(raw_text) for p in STATIC_SKIP_RE)
+    word_count = len(raw_text.split())
+    needs_ai_disambiguation = (best_conf < 0.85) or (word_count <= 2 and best_intent not in ('weather', 'date_time', 'news_politics'))
     ai_plan = None
     if (
         use_ai_rewriter
+        and needs_ai_disambiguation
         and (cfg['enable_query_rewriting'] or cfg['enable_semantic_routing'])
         and not urls
         and not obvious_static
@@ -272,10 +279,12 @@ def classify_search_need(
     rewriter_used = (ai_plan or {}).get('rewriter_provider', 'deterministic')
     max_par = cfg['parallel_queries']
 
-    # Merge deterministic domain cluster with AI semantic intent
+    # Merge deterministic domain cluster with AI semantic intent (preserve explicit high-confidence news/sports/weather)
     if ai_plan and cfg['enable_semantic_routing']:
         ai_int = ai_plan['intent']
-        if ai_int != 'static_offline' and (best_conf == 0.0 or ai_int != 'general_web'):
+        if best_intent == 'news_politics' and best_conf >= 0.90 and ai_int in ('tech_software', 'general_web'):
+            pass
+        elif ai_int != 'static_offline' and (best_conf == 0.0 or ai_int != 'general_web'):
             best_intent = ai_int
             best_conf = max(best_conf, 0.91 if ai_plan['needs_search'] else 0.15)
         elif ai_int == 'static_offline' and best_conf < 0.85 and mode != 'always':

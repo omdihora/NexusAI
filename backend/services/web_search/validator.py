@@ -110,9 +110,14 @@ def validate_and_filter_sources(
     when bounded automatic search retries are warranted.
     """
     now_utc = datetime.datetime.now(datetime.timezone.utc)
-    ent_tokens = [e.lower() for e in entities if len(e) >= 3]
-    if not ent_tokens:
-        ent_tokens = [t for t in re.findall(r'[a-z0-9\u0900-\u0d7f]+', corrected_query.lower()) if len(t) >= 3]
+    generic_news_words = {
+        'latest', 'news', 'today', 'updates', 'headlines', 'breaking', 'current', 'recent',
+        'live', 'top', 'technology', 'tech', 'business', 'sports', 'world', 'science', 'entertainment',
+    }
+    raw_ents = [e.lower() for e in entities if len(e) >= 3]
+    if not raw_ents:
+        raw_ents = [t for t in re.findall(r'[a-z0-9\u0900-\u0d7f]+', corrected_query.lower()) if len(t) >= 3]
+    ent_tokens = [e for e in raw_ents if e not in generic_news_words] if intent == 'news_politics' else raw_ents
 
     accepted: list[dict[str, Any]] = []
     rejected: list[dict[str, str]] = []

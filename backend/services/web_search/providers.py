@@ -5,7 +5,7 @@ import os
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
@@ -49,7 +49,7 @@ _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT_EVENTS: dict[str, threading.Event] = {}
 _INFLIGHT_RESULTS: dict[str, Any] = {}
 
-_SHARED_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix='nexus-web')
+_SHARED_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix='nexus-web')
 
 
 def get_cache_stats() -> dict[str, Any]:
@@ -289,7 +289,7 @@ def search_ddgs(
     last_err = ''
 
     def _run_one(q: str, news: bool):
-        with DDGS() as ddgs:
+        with DDGS(timeout=3.5) as ddgs:
             if news:
                 kwargs = {'max_results': per_query}
                 if timelimit in ('d', 'w', 'm'):
@@ -298,15 +298,25 @@ def search_ddgs(
             return list(ddgs.text(q, max_results=per_query))
 
     futures = []
-    for idx, q in enumerate(queries[:3]):
-        if not news_only:
+    # Run at most 2 text + 1 news (or 2 news) cleanly in parallel without saturating workers
+    text_limit = 2 if not news_only else 0
+    news_limit = 2 if news_only else (1 if include_news else 0)
+    for idx, q in enumerate(queries[:2]):
+        if idx < text_limit:
             futures.append((_SHARED_EXECUTOR.submit(_run_one, q, False), 'text', q))
-        if (include_news or news_only) and idx < 2:
+        if idx < news_limit:
             futures.append((_SHARED_EXECUTOR.submit(_run_one, q, True), 'news', q))
 
+    if futures:
+        futures_wait([f for f, _, _ in futures], timeout=3.3)
+
     for fut, kind, q in futures:
+        if not fut.done():
+            fut.cancel()
+            last_err = 'DDGS request timed out (4.2s budget)'
+            continue
         try:
-            rows = fut.result(timeout=10)
+            rows = fut.result()
             any_ok = True
             for row in rows or []:
                 url = row.get('href') or row.get('url') or ''
@@ -394,7 +404,7 @@ def search_tavily(queries: list[str], max_results: int = 6, timeout_s: float = 1
     return out
 
 
-def search_gemini_google_grounding(query: str, timeout_s: float = 12.0) -> dict[str, Any] | None:
+def search_gemini_google_grounding(query: str, timeout_s: float = 5.0) -> dict[str, Any] | None:
     """
     Executes Gemini Google Search Grounding (`types.Tool(google_search=types.GoogleSearch())`)
     within the free-tier limits to obtain Google-verified live URLs, titles, and a factual brief.
@@ -409,7 +419,7 @@ def search_gemini_google_grounding(query: str, timeout_s: float = 12.0) -> dict[
 
         client = genai.Client(
             api_key=key,
-            http_options=types.HttpOptions(timeout=int(max(4, timeout_s) * 1000)),
+            http_options=types.HttpOptions(timeout=int(max(3, min(6, timeout_s)) * 1000)),
         )
         model_id = 'gemini-2.5-flash'
         prompt = (
@@ -469,7 +479,8 @@ def search_gemini_google_grounding(query: str, timeout_s: float = 12.0) -> dict[
         }
     except Exception as exc:
         err_s = str(exc)
-        cd = 180 if ('429' in err_s or 'RESOURCE_EXHAUSTED' in err_s or 'quota' in err_s.lower()) else 0
+        low_err = err_s.lower()
+        cd = 300 if any(tok in low_err for tok in ('429', 'resource_exhausted', 'quota', 'permission', 'not supported', '403', '400', 'api key')) else 0
         record_provider_outcome('google_grounding', False, err_s[:180], cooldown_override=cd)
         return None
 
@@ -566,7 +577,7 @@ async def _fetch_many_pages_async(urls: list[str], timeout_s: float) -> dict[str
     return {u: info for u, info in pairs if info and (info.get('extracted_text') or info.get('title'))}
 
 
-def fetch_and_extract_pages(urls: list[str], timeout_s: float = 10.0) -> dict[str, dict[str, str]]:
+def fetch_and_extract_pages(urls: list[str], timeout_s: float = 4.0) -> dict[str, dict[str, str]]:
     clean_urls = []
     seen = set()
     for u in urls:
@@ -577,11 +588,13 @@ def fetch_and_extract_pages(urls: list[str], timeout_s: float = 10.0) -> dict[st
     if not clean_urls:
         return {}
 
+    eff_t = min(4.5, float(timeout_s))
+
     def _runner():
-        return asyncio.run(_fetch_many_pages_async(clean_urls[:3], timeout_s))
+        return asyncio.run(_fetch_many_pages_async(clean_urls[:3], eff_t))
 
     try:
-        return _SHARED_EXECUTOR.submit(_runner).result(timeout=min(14.0, timeout_s + 2.0))
+        return _SHARED_EXECUTOR.submit(_runner).result(timeout=eff_t + 0.8)
     except Exception:
         return {}
 
@@ -656,7 +669,11 @@ def rank_and_deduplicate_sources(
         blob = f"{title_snip} {src.get('extracted_text', '')}".lower()
         matched_count = sum(1 for t in terms if t in blob)
         # Drop completely off-topic hits (like generic dictionary/disambiguation articles) when domain entity terms don't appear
-        if len(terms) >= 2 and matched_count == 0 and src.get('provider') not in ('url_direct', 'open_meteo', 'frankfurter', 'coingecko', 'google_grounding'):
+        if (
+            len(terms) >= 2
+            and matched_count == 0
+            and src.get('provider') not in ('url_direct', 'open_meteo', 'frankfurter', 'coingecko', 'google_grounding', 'feedparser_rss')
+        ):
             continue
 
         overlap = matched_count / max(1, len(terms)) if terms else 0.3

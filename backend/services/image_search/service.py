@@ -3,7 +3,7 @@ import hashlib
 import json
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from typing import Any
 
 from .analyzer import analyze_reference_image_for_search, detect_image_search_intent
@@ -134,14 +134,22 @@ def execute_image_search(
                 color_hint=decision.get('color_hint'),
                 layout_hint=decision.get('layout_hint'),
             )
-        futs['openverse'] = _IMG_EXEC.submit(search_openverse_images, queries, max_results=8, timeout_s=8.0)
-        futs['wikimedia'] = _IMG_EXEC.submit(search_wikimedia_images, queries, max_results=6, timeout_s=8.0)
+        futs['openverse'] = _IMG_EXEC.submit(search_openverse_images, queries, max_results=8, timeout_s=3.2)
+        futs['wikimedia'] = _IMG_EXEC.submit(search_wikimedia_images, queries, max_results=6, timeout_s=3.2)
+
+        if futs:
+            futures_wait(list(futs.values()), timeout=3.4)
+            for f in futs.values():
+                if not f.done():
+                    f.cancel()
 
         collected: list[dict[str, Any]] = []
         used: list[str] = []
         for pname, fut in futs.items():
+            if not fut.done() or fut.cancelled():
+                continue
             try:
-                rows = fut.result(timeout=10.0) or []
+                rows = fut.result() or []
                 if rows:
                     used.append(pname)
                     collected.extend(rows)
@@ -154,7 +162,7 @@ def execute_image_search(
             max_results=max_results,
         )
         if verify_urls and ranked:
-            ranked = probe_image_accessibility(ranked, timeout_s=3.5)[:max_results]
+            ranked = probe_image_accessibility(ranked, timeout_s=1.5)[:max_results]
         return {
             'images': ranked,
             'providers_used': used,

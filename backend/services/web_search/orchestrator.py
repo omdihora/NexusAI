@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from typing import Any, Iterator
 
 from django.core.cache import cache
@@ -33,7 +33,7 @@ from .validator import extract_verified_sports_card, validate_and_filter_sources
 
 _logger = logging.getLogger('nexus.web_search')
 
-_ORCH_EXEC = ThreadPoolExecutor(max_workers=2, thread_name_prefix='nexus-orch')
+_ORCH_EXEC = ThreadPoolExecutor(max_workers=6, thread_name_prefix='nexus-orch')
 
 UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS = (
     "INTERNET RETRIEVAL & REAL-TIME GROUNDING CAPABILITY:\n"
@@ -314,13 +314,14 @@ def stream_web_search_pipeline(
         history=history,
         has_documents=has_documents,
         user_timezone=user_tz,
+        use_ai_rewriter=not bool(image_bundle),
     )
 
-    # Pure visual discovery / similar-image requests do not need redundant text search unless a strong
-    # non-visual factual intent (news, weather, finance, sports, URLs) or Always Search is also active.
+    # Pure visual discovery / similar-image requests do not need redundant text search unless an explicit
+    # non-visual factual intent (news, weather, finance, sports, URLs) is detected alongside it.
     if image_bundle and (
         not decision.get('should_search')
-        or (eff_mode != 'always' and decision.get('confidence', 0.0) < 0.88 and decision.get('intent') not in ('news_politics', 'sports', 'finance_crypto', 'weather', 'url_analysis'))
+        or decision.get('intent') not in ('news_politics', 'sports', 'finance_crypto', 'weather', 'url_analysis')
     ):
         yield {
             'type': 'bundle',
@@ -467,25 +468,25 @@ def stream_web_search_pipeline(
 
         futs: dict[str, Any] = {}
         if include_specialists and urls:
-            futs['url_direct'] = _ORCH_EXEC.submit(fetch_and_extract_pages, urls, float(cfg['timeout_seconds']))
+            futs['url_direct'] = _ORCH_EXEC.submit(fetch_and_extract_pages, urls, min(6.0, float(cfg['timeout_seconds'])))
         if include_specialists and intent == 'weather' and batch_queries:
-            futs['open_meteo'] = _ORCH_EXEC.submit(fetch_open_meteo_weather, corrected_query or query, 8.0)
+            futs['open_meteo'] = _ORCH_EXEC.submit(fetch_open_meteo_weather, corrected_query or query, 4.2)
         if include_specialists and intent == 'finance_crypto':
-            futs['finance_api'] = _ORCH_EXEC.submit(fetch_fx_or_crypto_snapshot, corrected_query or query, 8.0)
+            futs['finance_api'] = _ORCH_EXEC.submit(fetch_fx_or_crypto_snapshot, corrected_query or query, 4.2)
         if include_specialists and intent == 'news_politics' and batch_queries:
             futs['feedparser_rss'] = _ORCH_EXEC.submit(
                 fetch_google_news_rss,
                 batch_queries[:2],
                 news_category,
                 freshness_window,
-                min(8.5, float(cfg['timeout_seconds'])),
+                4.2,
             )
         if cfg['enable_ddgs'] and batch_queries:
             if intent == 'news_politics':
                 ddgs_tl = {'1h': 'd', '24h': 'd', '7d': 'w', '30d': 'm'}.get(freshness_window, 'd')
                 futs['ddgs'] = _ORCH_EXEC.submit(
                     search_ddgs,
-                    batch_queries[:cfg['parallel_queries']],
+                    batch_queries[:2],
                     cfg['max_results'],
                     True,
                     ddgs_tl,
@@ -494,18 +495,34 @@ def stream_web_search_pipeline(
             else:
                 futs['ddgs'] = _ORCH_EXEC.submit(
                     search_ddgs,
-                    batch_queries[:cfg['parallel_queries']],
+                    batch_queries[:2],
                     cfg['max_results'],
                     intent in ('sports', 'finance_crypto', 'tech_software'),
                 )
         if cfg['tavily_configured'] and batch_queries and _within_provider_daily_quota('tavily', cfg['daily_tavily_free_limit']):
-            futs['tavily'] = _ORCH_EXEC.submit(search_tavily, batch_queries, cfg['max_results'], float(cfg['timeout_seconds']))
+            futs['tavily'] = _ORCH_EXEC.submit(search_tavily, batch_queries, cfg['max_results'], 4.5)
         if include_specialists and cfg['enable_google_grounding'] and not skip_google_grounding and batch_queries and intent != 'date_time' and _within_provider_daily_quota('google_grounding', cfg['daily_google_grounding_free_limit']):
-            futs['google_grounding'] = _ORCH_EXEC.submit(search_gemini_google_grounding, batch_queries[0], float(cfg['timeout_seconds']))
+            futs['google_grounding'] = _ORCH_EXEC.submit(search_gemini_google_grounding, batch_queries[0], 4.5)
+
+        if futs:
+            batch_budget = 6.2 if urls else 4.6
+            futures_wait(list(futs.values()), timeout=batch_budget)
+            for fut in futs.values():
+                if not fut.done():
+                    fut.cancel()
+
+        def _fut_val(name: str, default=None):
+            fut = futs.get(name)
+            if not fut or not fut.done() or fut.cancelled():
+                return default
+            try:
+                return fut.result()
+            except Exception:
+                return default
 
         t_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         if 'url_direct' in futs:
-            page_map = futs['url_direct'].result() or {}
+            page_map = _fut_val('url_direct', {}) or {}
             if page_map:
                 providers_used_local.append('url_reader')
             for raw_u, info in page_map.items():
@@ -528,7 +545,7 @@ def stream_web_search_pipeline(
                 })
 
         if 'open_meteo' in futs:
-            weather_local = futs['open_meteo'].result()
+            weather_local = _fut_val('open_meteo')
             if weather_local:
                 providers_used_local.append('open_meteo')
                 raw_sources_local.append({
@@ -547,7 +564,7 @@ def stream_web_search_pipeline(
                 })
 
         if 'finance_api' in futs:
-            finance_local = futs['finance_api'].result()
+            finance_local = _fut_val('finance_api')
             if finance_local:
                 providers_used_local.append('live_market_api')
                 if finance_local.get('fx'):
@@ -581,25 +598,25 @@ def stream_web_search_pipeline(
                     })
 
         if 'feedparser_rss' in futs:
-            rss_rows = futs['feedparser_rss'].result() or []
+            rss_rows = _fut_val('feedparser_rss', []) or []
             if rss_rows:
                 providers_used_local.append('feedparser_rss')
                 raw_sources_local.extend(rss_rows)
 
         if 'ddgs' in futs:
-            ddgs_rows = futs['ddgs'].result() or []
+            ddgs_rows = _fut_val('ddgs', []) or []
             if ddgs_rows:
                 providers_used_local.append('ddgs')
                 raw_sources_local.extend(ddgs_rows)
 
         if 'tavily' in futs:
-            tav_rows = futs['tavily'].result() or []
+            tav_rows = _fut_val('tavily', []) or []
             if tav_rows:
                 providers_used_local.append('tavily')
                 raw_sources_local.extend(tav_rows)
 
         if 'google_grounding' in futs:
-            gg = futs['google_grounding'].result()
+            gg = _fut_val('google_grounding')
             if gg:
                 providers_used_local.append('google_grounding')
                 grounding_summary_local = gg.get('summary') or ''
@@ -640,7 +657,7 @@ def stream_web_search_pipeline(
         and intent != 'url_analysis'
     ):
         for attempt_idx in range(1, cfg['max_retries'] + 1):
-            if (time.monotonic() - t0) > max(4.0, cfg['timeout_seconds'] - 4.0):
+            if (time.monotonic() - t0) > 4.2:
                 break
             retry_qs = rewrite_retry_queries(
                 original_query=query,
@@ -684,8 +701,17 @@ def stream_web_search_pipeline(
 
     accepted_sources = val_report['accepted']
 
-    # Extract full article body from top validated direct publisher URLs (skip opaque redirect wrappers)
-    if accepted_sources and not cache_hit:
+    # Fast-path page extraction: skip slow external HTML downloads whenever specialist APIs,
+    # live evidence, or >=2 substantive snippets already provide enough facts.
+    snippet_ok_count = sum(1 for s in accepted_sources if len(str(s.get('snippet') or '')) >= 65)
+    has_sufficient_snips = (snippet_ok_count >= 2) or bool(val_report.get('has_live_evidence') and len(accepted_sources) >= 2)
+    skip_page_fetch = (
+        cache_hit
+        or intent in ('weather', 'finance_crypto', 'date_time', 'url_analysis')
+        or bool(raw_bundle.get('weather_data') or raw_bundle.get('finance_data'))
+        or has_sufficient_snips
+    )
+    if accepted_sources and not skip_page_fetch and (time.monotonic() - t0) < 2.6:
         to_read = []
         prioritized = sorted(
             accepted_sources,
@@ -697,7 +723,7 @@ def stream_web_search_pipeline(
                 continue
             if u not in to_read:
                 to_read.append(u)
-            if len(to_read) >= 3:
+            if len(to_read) >= 1:
                 break
         if to_read:
             yield {
@@ -706,7 +732,7 @@ def stream_web_search_pipeline(
                 'intent': intent,
                 'source_count': len(to_read),
             }
-            extracted_map = fetch_and_extract_pages(to_read, timeout_s=min(9.0, float(cfg['timeout_seconds'])))
+            extracted_map = fetch_and_extract_pages(to_read, timeout_s=1.8)
             extracted_updated = False
             for s in accepted_sources:
                 ex = extracted_map.get(s.get('url', ''))

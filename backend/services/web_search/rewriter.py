@@ -277,7 +277,7 @@ def rewrite_and_route_with_ai(
         }
         if provider == 'openrouter':
             payload['reasoning'] = {'effort': 'low', 'exclude': True}
-        with httpx.Client(timeout=3.5) as client:
+        with httpx.Client(timeout=2.2) as client:
             resp = client.post(p_cfg['url'], headers=headers, json=payload)
             if resp.status_code != 200:
                 return None
