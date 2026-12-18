@@ -345,10 +345,18 @@ def _build_grounding_context(
             lines.append(f"Yahoo Finance Live Quote ({st.get('name')} / {st.get('symbol')}): Price={st.get('price')} {st.get('currency')}, Change={st.get('change_pct')}%, Exchange={st.get('exchange')}.")
 
     if grounding_summary:
-        lines.append(f'Google Search Grounding Brief:\n{grounding_summary[:1400]}')
+        lines.append(f'Gemini Google Search Grounding Brief:\n{grounding_summary[:1800]}')
+
+    has_specialist_evidence = bool(
+        grounding_summary
+        or weather_data
+        or (nearby_data and nearby_data.get('places'))
+        or (finance_data and (finance_data.get('fx') or finance_data.get('crypto') or finance_data.get('stocks')))
+        or intent == 'date_time'
+    )
 
     if citations:
-        lines.append(f'\nInternal Verified Research Material ({len(citations)} recent articles — synthesize into fluent informative paragraphs with compact clickable citations; do NOT repeat raw snippets):')
+        lines.append(f'\nInternal Verified Research Material ({len(citations)} recent sources — synthesize into fluent informative prose; do NOT repeat raw snippets):')
         max_ctx_items = 6 if intent == 'news_politics' else 8
         for c in citations[:max_ctx_items]:
             snip = str(c.get('snippet') or '').strip()
@@ -366,7 +374,7 @@ def _build_grounding_context(
                 f'[Context {c["index"]}] Headline: {c["title"]} | Publisher: {pub_name} | Published: {pub_at} | Link: {art_url}\n'
                 f'{combined_body}\n'
             )
-    else:
+    elif not has_specialist_evidence:
         lines.append(
             '\nNOTE: Live web search ran but returned 0 accessible public sources or providers were temporarily throttled. '
             'Be completely honest about this gap and do NOT invent recent events, scores, prices, or URLs.'
@@ -784,12 +792,20 @@ def stream_web_search_pipeline(
         if cfg['tavily_configured'] and batch_queries and intent not in ('weather', 'local_places') and _within_provider_daily_quota('tavily', cfg['daily_tavily_free_limit']):
             futs['tavily'] = _ORCH_EXEC.submit(search_tavily, batch_queries, cfg['max_results'], 4.5)
         if include_specialists and cfg['enable_google_grounding'] and not skip_google_grounding and batch_queries and intent not in ('date_time', 'weather', 'local_places') and _within_provider_daily_quota('google_grounding', cfg['daily_google_grounding_free_limit']):
-            futs['google_grounding'] = _ORCH_EXEC.submit(search_gemini_google_grounding, batch_queries[0], 5.2, gg_diag_local)
+            futs['google_grounding'] = _ORCH_EXEC.submit(
+                search_gemini_google_grounding,
+                corrected_query or batch_queries[0],
+                6.0,
+                gg_diag_local,
+                history=history,
+                location_ctx=loc_ctx,
+                user_timezone=user_tz,
+            )
         elif include_specialists and intent not in ('date_time', 'weather', 'local_places'):
             gg_diag_local['status'] = 'disabled_or_quota_cap'
 
         if futs:
-            batch_budget = 6.2 if urls else 5.0
+            batch_budget = 6.2 if (urls or 'google_grounding' in futs) else 5.0
             futures_wait(list(futs.values()), timeout=batch_budget)
             for fut in futs.values():
                 if not fut.done():
@@ -986,6 +1002,7 @@ def stream_web_search_pipeline(
     if (
         cfg['enable_search_retry']
         and not cache_hit
+        and not raw_bundle.get('grounding_summary')
         and val_report['needs_retry']
         and cfg['max_retries'] > 0
         and intent != 'url_analysis'
@@ -1147,7 +1164,7 @@ def stream_web_search_pipeline(
     dur_ms = int((time.monotonic() - t0) * 1000)
     validation_outcome = (
         'verified_live'
-        if (val_report['has_live_evidence'] or raw_bundle.get('weather_data') or raw_bundle.get('finance_data') or (raw_bundle.get('nearby_data') or {}).get('places'))
+        if (val_report['has_live_evidence'] or raw_bundle.get('grounding_summary') or raw_bundle.get('weather_data') or raw_bundle.get('finance_data') or (raw_bundle.get('nearby_data') or {}).get('places'))
         else ('valid_recent' if citations else 'no_valid_sources')
     )
     diagnostics = {

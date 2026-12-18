@@ -25,6 +25,12 @@ STATIC_SKIP_RE = [
     re.compile(r'\b(?:write\s+a\s+(?:poem|story|haiku|essay|fiction)|roleplay|invent\s+a\s+fictional)\b', re.I),
     re.compile(r'^\s*(?:solve|simplify|factor|differentiate|integrate|calculate)\s+[0-9xXyYzZ\s+\-*/^=().]+\s*$', re.I),
     re.compile(r'\b(?:translate\s+(?:this|the\s+following)|correct\s+the\s+grammar|fix\s+(?:my|this)\s+(?:code|bug|python|js|react|sql))\b', re.I),
+    re.compile(
+        r'^(?!.*\b(?:latest|202[4-9]|release|changelog|cve|version|update|news|price)\b)'
+        r'.*\b(?:write|create|implement|refactor|optimize|explain|debug|sort|reverse|binary\s+search|linked\s+list)\b'
+        r'.*\b(?:python|javascript|typescript|java|c\+\+|rust|golang|react|django|sql|html|css|regex|function|class|algorithm)\b',
+        re.I,
+    ),
 ]
 
 INTENT_CLUSTERS = [
@@ -36,7 +42,7 @@ INTENT_CLUSTERS = [
         re.compile(r'\b(?:restaurants?|hospitals?|clinics?|cafes?|coffee\s+shops?|pharmacies|chemist|atms?|banks?|hotels?|petrol\s+pumps?|gas\s+stations?|ev\s+chargers?|parks?|malls?|gyms?|places?)\s+(?:near\s+me|nearby|around\s+me|close\s+to\s+me|in\s+my\s+area)|\bnearby\s+(?:restaurants?|hospitals?|clinics?|cafes?|pharmacies|atms?|hotels?|parks?|medical)\b', re.I),
     ]),
     ('sports', 0.94, [
-        re.compile(r'\b(score(?:card|s)?|match(?:es)?|vs\.?|fixture|schedule|points\s+table|standings|ipl|bcci|icc|world\s+cup|cricket|football|soccer|premier\s+league|champions\s+league|nba|f1|formula\s+1|tennis|wimbledon|olympics|wickets?|runs?|goal(?:s)?|won\s+yesterday|who\s+won|who\s+is\s+(?:batting|bowling)|batting|bowling|innings|overs?|run\s*rate|crr|rrr|partnership|toss|trail\s+by|lead\s+by|स्कोर|मैच|ક્રિકેટ|સ્કોર)\b', re.I),
+        re.compile(r'\b(score(?:card|s)?|match(?:es)?|vs\.?|fixture|schedule|points\s+table|standings|ipl|bcci|icc|world\s+cup|cricket|football|soccer|premier\s+league|champions\s+league|nba|f1|formula\s+1|tennis|wimbledon|olympics|wickets?|runs?|goal(?:s)?|won\s+yesterday|who\s+won\s+(?:yesterday|the\s+match|the\s+game|the\s+series|the\s+ipl|the\s+world\s+cup|the\s+final|the\s+toss)|who\s+is\s+(?:batting|bowling)|batting|bowling|innings|overs?|run\s*rate|crr|rrr|partnership|toss|trail\s+by|lead\s+by|स्कोर|मैच|ક્રિકેટ|સ્કોર)\b', re.I),
     ]),
     ('finance_crypto', 0.94, [
         re.compile(r'\b(stock\s+price|share\s+price|nse|bse|sensex|nifty|nasdaq|s&p\s*500|dow\s+jones|market\s+cap|crypto(?:currency)?|bitcoin|btc|ethereum|eth|solana|dogecoin|exchange\s+rate|forex|usd\s+to\s+inr|eur\s+to\s+usd|gold\s+rate|silver\s+rate|ipo|earnings|शेयर|सोना|क्रिप्टो|ભાવ)\b', re.I),
@@ -322,15 +328,19 @@ def classify_search_need(
     rewriter_used = (ai_plan or {}).get('rewriter_provider', 'deterministic')
     max_par = cfg['parallel_queries']
 
-    # Merge deterministic domain cluster with AI semantic intent (preserve explicit high-confidence news/sports/weather)
+    # Merge deterministic signals with Gemini semantic determination (no fixed-category lock-in)
     if ai_plan and cfg['enable_semantic_routing']:
         ai_int = ai_plan['intent']
-        if best_intent == 'news_politics' and best_conf >= 0.90 and ai_int in ('tech_software', 'general_web'):
-            pass
-        elif ai_int != 'static_offline' and (best_conf == 0.0 or ai_int != 'general_web'):
-            best_intent = ai_int
-            best_conf = max(best_conf, 0.91 if ai_plan['needs_search'] else 0.15)
-        elif ai_int == 'static_offline' and best_conf < 0.85 and mode != 'always':
+        ai_needs = bool(ai_plan.get('needs_search'))
+        if ai_needs and ai_int != 'static_offline':
+            if best_intent == 'news_politics' and best_conf >= 0.90 and ai_int in ('tech_software', 'general_web'):
+                pass
+            elif best_conf < 0.90 or ai_int != 'general_web':
+                best_intent = ai_int
+                best_conf = max(best_conf, 0.90)
+            else:
+                best_conf = max(best_conf, 0.90)
+        elif ai_int == 'static_offline' and not ai_needs and best_conf < 0.85 and mode != 'always':
             return {
                 'should_search': False,
                 'search_mode': 'auto',

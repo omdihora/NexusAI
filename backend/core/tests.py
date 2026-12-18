@@ -3191,4 +3191,112 @@ class LocationContextIntegrationAndWeatherTests(TestCase):
         self.assertIn('Tokyo, Tokyo, Japan', b_tokyo['rich_cards'][0]['title'])
 
 
+class GeminiGoogleSearchGroundingUpgradeTests(TestCase):
+    def test_grounding_model_priority_metadata_verification_and_open_routing(self):
+        from types import SimpleNamespace
+        from django.core.cache import cache
+        from services.web_search.classifier import classify_search_need
+        from services.web_search.config import record_provider_outcome
+        from services.web_search.orchestrator import run_web_search_sync
+        from services.web_search.providers import search_gemini_google_grounding
+
+        # Ensure clean cache state for grounding model 404/circuit checks
+        for m in ('gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'):
+            cache.delete(f'nexus:gemini_model_404:{m}')
+        record_provider_outcome('google_grounding', True)
+
+        # 1. Greetings & pure coding MUST NOT trigger web search
+        cls_greet = classify_search_need('hello there how are you', use_ai_rewriter=False)
+        self.assertFalse(cls_greet['should_search'])
+        cls_code = classify_search_need('write a python function to reverse a linked list', use_ai_rewriter=False)
+        self.assertFalse(cls_code['should_search'])
+
+        # 2. Open-ended real-world query outside predefined keyword clusters triggers search when semantic analyzer enables it
+        fake_ai_plan = {
+            'needs_search': True,
+            'clarification_needed': False,
+            'clarification_question': '',
+            'intent': 'general_web',
+            'corrected_query': '2026 Booker Prize winner',
+            'entities': ['Booker Prize'],
+            'search_queries': ['2026 Booker Prize winner announcement'],
+            'rewriter_provider': 'gemini:gemini-3.5-flash-lite',
+        }
+        with patch('services.web_search.classifier.rewrite_and_route_with_ai', return_value=fake_ai_plan):
+            cls_open = classify_search_need('who won the Booker Prize?', use_ai_rewriter=True)
+        self.assertTrue(cls_open['should_search'])
+        self.assertEqual(cls_open['intent'], 'general_web')
+        self.assertIn('2026 Booker Prize winner announcement', cls_open['queries'][0])
+
+        # 3. Prioritizes gemini-2.5-flash-lite -> falls back cleanly on 404 NOT_FOUND to gemini-3.5-flash-lite & inspects grounding_metadata
+        calls = []
+
+        class _FakeModels:
+            def generate_content(self, model=None, contents=None, config=None):
+                calls.append(model)
+                if model == 'gemini-2.5-flash-lite':
+                    raise RuntimeError('404 NOT_FOUND: models/gemini-2.5-flash-lite is no longer available to new users')
+                return SimpleNamespace(
+                    text='India beat Sri Lanka in the cricket update.',
+                    candidates=[
+                        SimpleNamespace(
+                            grounding_metadata=SimpleNamespace(
+                                web_search_queries=['latest cricket news today'],
+                                grounding_chunks=[
+                                    SimpleNamespace(web=SimpleNamespace(uri='https://www.espncricinfo.com/story/latest', title='Latest Cricket News'))
+                                ],
+                                grounding_supports=[
+                                    SimpleNamespace(segment=SimpleNamespace(text='India won by 5 wickets in the latest clash.'), grounding_chunk_indices=[0])
+                                ],
+                            )
+                        )
+                    ],
+                )
+
+        fake_client = SimpleNamespace(models=_FakeModels())
+        diag = {}
+        with patch.dict(os.environ, {'GEMINI_API_KEY': 'test_valid_key_placeholder_123456', 'CONFIRM_GEMINI_FREE': 'true', 'ENABLE_GOOGLE_GROUNDING': 'true'}), \
+             patch('google.genai.Client', return_value=fake_client):
+            gg = search_gemini_google_grounding(
+                'What is the latest cricket news today?',
+                diag_out=diag,
+                history=[{'role': 'user', 'content': 'Tell me sports updates'}],
+                location_ctx={'authorized': True, 'display_location': 'Ahmedabad, Gujarat, India'},
+            )
+        self.assertEqual(calls, ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'])
+        self.assertIsNotNone(gg)
+        self.assertTrue(gg['grounding_verified'])
+        self.assertEqual(diag['status'], 'eligible_ok')
+        self.assertEqual(diag['model'], 'gemini-3.5-flash-lite')
+        self.assertEqual(diag['chunks_count'], 1)
+        self.assertEqual(diag['supports_count'], 1)
+        self.assertIn('5 wickets', gg['sources'][0]['snippet'])
+
+        # 4. Response lacking grounding_metadata must be rejected rather than faking retrieval
+        class _FakeNoMetaModels:
+            def generate_content(self, model=None, contents=None, config=None):
+                return SimpleNamespace(text='Some ungrounded text.', candidates=[SimpleNamespace(grounding_metadata=None)])
+
+        diag2 = {}
+        with patch.dict(os.environ, {'GEMINI_API_KEY': 'test_valid_key_placeholder_123456', 'CONFIRM_GEMINI_FREE': 'true', 'ENABLE_GOOGLE_GROUNDING': 'true'}), \
+             patch('google.genai.Client', return_value=SimpleNamespace(models=_FakeNoMetaModels())):
+            gg2 = search_gemini_google_grounding('latest update', diag_out=diag2)
+        self.assertIsNone(gg2)
+        self.assertEqual(diag2['status'], 'no_grounding_metadata')
+
+        # 5. Orchestrator with verified Google Grounding skips retry loop and omits contradictory 0-sources message
+        with patch('services.web_search.orchestrator.search_gemini_google_grounding', return_value=gg), \
+             patch('services.web_search.orchestrator.search_bing_news_rss', return_value=[]), \
+             patch('services.web_search.orchestrator.search_ddgs', return_value=[]), \
+             patch('services.web_search.orchestrator.fetch_google_news_rss', return_value=[]), \
+             patch('services.web_search.orchestrator.fetch_and_extract_pages', return_value={}):
+            b = run_web_search_sync('latest cricket news today', cache_bypass=True)
+        self.assertIn('google_grounding', b['providers_used'])
+        self.assertIn('Gemini Google Search Grounding Brief', b['context_prompt'])
+        self.assertNotIn('returned 0 accessible public sources', b['context_prompt'])
+        self.assertEqual(b['diagnostics']['retry_attempts'], 0)
+        self.assertEqual(b['diagnostics']['validation_outcome'], 'verified_live')
+
+
+
 

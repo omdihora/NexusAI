@@ -203,11 +203,11 @@ STATIC_FREE_MODELS = {
     ],
     'gemini': [
         {
-            'id': 'gemini-2.5-flash',
+            'id': 'gemini-2.5-flash-lite',
             'provider': 'gemini',
-            'name': 'Gemini · gemini-2.5-flash',
-            'description': 'Balanced Google free-tier reasoning, vision & multilingual model.',
-            'capabilities': ['coding', 'reasoning', 'math', 'research', 'general', 'multilingual', 'translation', 'multimodal'],
+            'name': 'Gemini · gemini-2.5-flash-lite',
+            'description': 'Fast Google Flash-Lite model with native Search Grounding where project-eligible.',
+            'capabilities': ['general', 'summarization', 'multilingual', 'research', 'multimodal'],
             'context_window': 1048576,
             'supports_streaming': True,
             'supports_multimodal': True,
@@ -220,6 +220,18 @@ STATIC_FREE_MODELS = {
             'name': 'Gemini · gemini-3.5-flash-lite',
             'description': 'Low-latency Google free-tier Flash Lite multilingual & document model.',
             'capabilities': ['general', 'summarization', 'document_analysis', 'writing', 'multilingual', 'multimodal'],
+            'context_window': 1048576,
+            'supports_streaming': True,
+            'supports_multimodal': True,
+            'supports_tools': True,
+            'free_tier': True,
+        },
+        {
+            'id': 'gemini-2.5-flash',
+            'provider': 'gemini',
+            'name': 'Gemini · gemini-2.5-flash',
+            'description': 'Balanced Google free-tier reasoning, vision & multilingual model.',
+            'capabilities': ['coding', 'reasoning', 'math', 'research', 'general', 'multilingual', 'translation', 'multimodal'],
             'context_window': 1048576,
             'supports_streaming': True,
             'supports_multimodal': True,
@@ -1668,10 +1680,21 @@ def _check_auxiliary_services() -> list[dict]:
     }
     out.append(g_status)
 
-    # 4. Free Web Search (Open-Meteo / Frankfurter / DDGS)
+    # 4. Free Web Search & Native Gemini Grounding Eligibility
     try:
         from services.web_search import get_search_config, get_circuit_snapshots
+        from services.web_search.providers import probe_gemini_grounding_eligibility
         scfg = get_search_config()
+        g_probe = probe_gemini_grounding_eligibility(force_refresh=False)
+        out.append({
+            'id': 'gemini_grounding',
+            'name': 'Gemini Google Search Grounding',
+            'masked_key': mask_api_key(os.getenv('GEMINI_API_KEY', '').strip()),
+            'configured': scfg['enable_google_grounding'],
+            'status': 'operational' if g_probe.get('grounding_eligible') else ('quota_exhausted' if g_probe.get('http_status') == 429 else 'degraded'),
+            'detail': g_probe.get('summary') or 'Not checked yet',
+            'probe': g_probe,
+        })
         out.append({
             'id': 'web_search',
             'name': 'Live Web Search & News',

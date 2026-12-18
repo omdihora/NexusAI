@@ -20,11 +20,11 @@ PREFERENCE_BY_CATEGORY = {
     'mathematics': [('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-120b'), ('gemini', 'gemini-3.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'nvidia/nemotron-3-ultra-550b-a55b:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'reasoning': [('gemini', 'gemini-2.5-flash'), ('groq', 'openai/gpt-oss-120b'), ('gemini', 'gemini-3.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'z-ai/glm-5.3:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'document_analysis': [('gemini', 'gemini-3.5-flash-lite'), ('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'nvidia/nemotron-3.5-super-vl:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
-    'research': [('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('groq', 'openai/gpt-oss-120b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
-    'web_research': [('groq', 'qwen/qwen3.8-27b'), ('groq', 'openai/gpt-oss-120b'), ('gemini', 'gemini-2.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('gemini', 'gemini-3.5-flash-lite'), ('openrouter', 'nvidia/nemotron-3.5-lightning:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'research': [('gemini', 'gemini-2.5-flash-lite'), ('gemini', 'gemini-3.5-flash-lite'), ('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('groq', 'openai/gpt-oss-120b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'web_research': [('gemini', 'gemini-2.5-flash-lite'), ('gemini', 'gemini-3.5-flash-lite'), ('gemini', 'gemini-2.5-flash'), ('groq', 'qwen/qwen3.8-27b'), ('groq', 'openai/gpt-oss-120b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'nvidia/nemotron-3.5-lightning:free'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'creative_writing': [('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-3.5-flash-lite'), ('gemini', 'gemini-2.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
     'summarization': [('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-3.5-flash-lite'), ('groq', 'openai/gpt-oss-20b'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
-    'general': [('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-3.5-flash-lite'), ('gemini', 'gemini-2.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('groq', 'openai/gpt-oss-20b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
+    'general': [('groq', 'qwen/qwen3.8-27b'), ('gemini', 'gemini-3.5-flash-lite'), ('gemini', 'gemini-2.5-flash-lite'), ('gemini', 'gemini-2.5-flash'), ('nvidia', 'qwen/qwen4-35b-a3b'), ('groq', 'openai/gpt-oss-20b'), ('openrouter', 'openrouter/free'), ('ollama', None)],
 }
 
 

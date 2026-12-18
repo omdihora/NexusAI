@@ -174,15 +174,21 @@ def _server_date_strings(user_timezone: str = 'UTC') -> tuple[str, str, str]:
     )
 
 
-def _select_free_rewriter_provider() -> tuple[str, str] | None:
-    """Picks the fastest available already-configured free-tier AI key for lightweight query rewriting."""
+def _select_free_rewriter_provider(exclude: tuple[str, ...] = ()) -> tuple[str, str] | None:
+    """Picks Gemini Flash-Lite first (unless 404/blocked), then fastest free-tier fallback."""
     from services.ai_providers.providers import _is_model_blocked, is_provider_enabled
     for pid, mid in (
-        ('groq', 'qwen/qwen3.8-27b'),
+        ('gemini', 'gemini-2.5-flash-lite'),
         ('gemini', 'gemini-3.5-flash-lite'),
+        ('gemini', 'gemini-2.5-flash'),
+        ('groq', 'qwen/qwen3.8-27b'),
         ('nvidia', 'qwen/qwen4-35b-a3b'),
         ('openrouter', 'openrouter/free'),
     ):
+        if pid in exclude:
+            continue
+        if pid == 'gemini' and cache.get(f'nexus:gemini_model_404:{mid}'):
+            continue
         enabled, _ = is_provider_enabled(pid)
         if enabled:
             blocked, _ = _is_model_blocked(pid, mid)
@@ -263,12 +269,79 @@ def rewrite_and_route_with_ai(
         "1. Fix spelling errors and expand sports/country/finance abbreviations using context (e.g. 'ind vs scrilanka?' -> 'India vs Sri Lanka current cricket match', intent='sports', needs_search=true).\n"
         "2. Set clarification_needed=true ONLY if genuinely unresolvable (e.g. 'ind vs?' with no prior topic).\n"
         f"3. Write up to {cfg['parallel_queries']} diverse, high-signal date-aware search queries (include '{short_date}' or current match/series keywords for live sports/news; avoid conversational words like 'i want').\n"
-        "4. Pure coding questions, math calculations, creative writing, translations of provided text, or greetings have needs_search=false and intent='static_offline'.\n"
-        "5. Never include PII, secrets, or emails in search_queries."
+        "4. Activate needs_search=true for ANY question needing external, live, verifiable, post-cutoff, or real-world facts (not restricted to fixed categories — e.g. policies, schedules, rankings, events, venues, public figures, releases, local facts).\n"
+        "5. Pure coding questions (writing/debugging algorithms, syntax, SQL, React/Python snippets), math equations, creative writing, translations of user-provided text, or casual greetings MUST set needs_search=false and intent='static_offline'.\n"
+        "6. Never include PII, secrets, or emails in search_queries."
     )
     user_msg = f"Recent conversation:\n{hist_ctx}\n\nDocuments attached: {has_documents}\nUser message: {scrub_sensitive_from_query(raw)}"
 
+    def _finalize_parsed(parsed: dict[str, Any] | None, used_p: str, used_m: str) -> dict[str, Any] | None:
+        if not parsed or 'intent' not in parsed:
+            return None
+        valid_intents = {
+            'sports', 'news_politics', 'weather', 'finance_crypto', 'career_edu',
+            'tech_software', 'shopping_travel', 'research_facts', 'url_analysis',
+            'date_time', 'local_places', 'general_web', 'static_offline',
+        }
+        intent = str(parsed.get('intent', 'general_web'))
+        if intent not in valid_intents:
+            intent = 'general_web'
+        queries = [
+            scrub_sensitive_from_query(str(q))
+            for q in (parsed.get('search_queries') or [])
+            if str(q).strip()
+        ][:cfg['parallel_queries']]
+        result = {
+            'needs_search': bool(parsed.get('needs_search', False)),
+            'clarification_needed': bool(parsed.get('clarification_needed', False)),
+            'clarification_question': str(parsed.get('clarification_question') or '').strip()[:240],
+            'intent': intent,
+            'corrected_query': scrub_sensitive_from_query(str(parsed.get('corrected_query') or raw)),
+            'entities': [str(e).strip() for e in (parsed.get('entities') or []) if str(e).strip()][:8],
+            'search_queries': queries,
+            'rewriter_provider': f'{used_p}:{used_m}',
+        }
+        cache.set(cache_key, result, timeout=180)
+        return result
+
     try:
+        if provider == 'gemini':
+            try:
+                from google import genai
+                from google.genai import types
+                client = genai.Client(
+                    api_key=os.environ['GEMINI_API_KEY'].strip(),
+                    http_options=types.HttpOptions(timeout=2800),
+                )
+                for gmid in (model_id, 'gemini-3.5-flash-lite', 'gemini-2.5-flash'):
+                    if not gmid or cache.get(f'nexus:gemini_model_404:{gmid}'):
+                        continue
+                    try:
+                        gr = client.models.generate_content(
+                            model=gmid,
+                            contents=user_msg,
+                            config=types.GenerateContentConfig(
+                                system_instruction=sys_prompt,
+                                temperature=0.0,
+                                max_output_tokens=260,
+                            ),
+                        )
+                        parsed = _parse_json_object(getattr(gr, 'text', '') or '')
+                        fin = _finalize_parsed(parsed, 'gemini', gmid)
+                        if fin:
+                            return fin
+                    except Exception as gexc:
+                        gs = str(gexc).lower()
+                        if '404' in gs or 'not_found' in gs:
+                            cache.set(f'nexus:gemini_model_404:{gmid}', True, timeout=3600)
+                        continue
+            except Exception:
+                pass
+            fallback_p = _select_free_rewriter_provider(exclude=('gemini',))
+            if not fallback_p:
+                return None
+            provider, model_id = fallback_p
+
         from services.ai_providers.providers import PROVIDERS
         p_cfg = PROVIDERS[provider]
         headers = {
@@ -294,35 +367,7 @@ def rewrite_and_route_with_ai(
             data = resp.json() or {}
             content = ((data.get('choices') or [{}])[0].get('message') or {}).get('content') or ''
             parsed = _parse_json_object(content)
-            if not parsed or 'intent' not in parsed:
-                return None
-
-            valid_intents = {
-                'sports', 'news_politics', 'weather', 'finance_crypto', 'career_edu',
-                'tech_software', 'shopping_travel', 'research_facts', 'url_analysis',
-                'date_time', 'general_web', 'static_offline',
-            }
-            intent = str(parsed.get('intent', 'general_web'))
-            if intent not in valid_intents:
-                intent = 'general_web'
-
-            queries = [
-                scrub_sensitive_from_query(str(q))
-                for q in (parsed.get('search_queries') or [])
-                if str(q).strip()
-            ][:cfg['parallel_queries']]
-            result = {
-                'needs_search': bool(parsed.get('needs_search', False)),
-                'clarification_needed': bool(parsed.get('clarification_needed', False)),
-                'clarification_question': str(parsed.get('clarification_question') or '').strip()[:240],
-                'intent': intent,
-                'corrected_query': scrub_sensitive_from_query(str(parsed.get('corrected_query') or raw)),
-                'entities': [str(e).strip() for e in (parsed.get('entities') or []) if str(e).strip()][:8],
-                'search_queries': queries,
-                'rewriter_provider': f'{provider}:{model_id}',
-            }
-            cache.set(cache_key, result, timeout=180)
-            return result
+            return _finalize_parsed(parsed, provider, model_id)
     except Exception:
         return None
 

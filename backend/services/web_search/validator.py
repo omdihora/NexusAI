@@ -131,11 +131,12 @@ def validate_and_filter_sources(
         ext = str(src.get('extracted_text', '') or '')
         combined = f'{title} {snip} {ext}'.lower()
 
-        # Live telemetry APIs and direct user URLs bypass web-age pruning
-        if provider in ('open_meteo', 'frankfurter', 'coingecko', 'yahoo_finance', 'cricinfo_rss', 'espn_scoreboard', 'url_direct'):
+        # Live telemetry APIs, verified Google Search Grounding chunks, and direct user URLs bypass web-age pruning
+        if provider in ('open_meteo', 'frankfurter', 'coingecko', 'yahoo_finance', 'cricinfo_rss', 'espn_scoreboard', 'url_direct', 'google_grounding'):
             accepted.append({**src, 'freshness_status': 'live_verified', 'is_fresh': True})
             fresh_hits += 1
-            has_live_evidence = True
+            if provider != 'google_grounding' or snip or ext:
+                has_live_evidence = True
             continue
 
         age_days, date_label = extract_source_age_days(src, now_utc)
