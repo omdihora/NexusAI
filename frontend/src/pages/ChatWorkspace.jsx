@@ -628,6 +628,35 @@ export default function ChatWorkspace({
     }
   };
 
+  const handleRefreshLiveCard = async (assistantMsg) => {
+    if (!assistantMsg?.id) return;
+    try {
+      const data = await api('live/refresh/', 'POST', {
+        conversation_id: activeConvId,
+        message_id: assistantMsg.id,
+        query: assistantMsg.routing_info?.corrected_query || '',
+      });
+      if (Array.isArray(data?.rich_cards) && data.rich_cards.length > 0) {
+        setMessages((prev) =>
+          prev.map((item) =>
+            item.id === assistantMsg.id
+              ? {
+                  ...item,
+                  routing_info: {
+                    ...(item.routing_info || {}),
+                    rich_cards: data.rich_cards,
+                    last_refreshed_at: data.retrieved_at,
+                  },
+                }
+              : item
+          )
+        );
+      }
+    } catch (e) {
+      setError(e.message || 'Could not refresh live card right now.');
+    }
+  };
+
   const handleExportMarkdown = () => {
     const md = messages
       .map((m) => `### ${m.role === 'user' ? 'You' : `Nexus AI (${m.model || ''})`}\n\n${m.content}\n`)
@@ -853,6 +882,7 @@ export default function ChatWorkspace({
                               routingInfo={m.routing_info}
                               cardMode="data"
                               showSources={false}
+                              onRefreshCard={m.role === 'assistant' ? () => handleRefreshLiveCard(m) : null}
                             />
                             <MarkdownView
                               content={showingTranslation ? tr.text : m.content}

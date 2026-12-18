@@ -2162,6 +2162,112 @@ class UniversalWebSearchAndGroundingTests(TestCase):
         self.assertGreaterEqual(adm_stats['news_searches'], 1)
         self.assertGreaterEqual(adm_stats['rejected_outdated_total'], 1)
 
+    def test_google_grounding_pydantic_schemas_followups_refresh_and_diagnostics(self):
+        import datetime
+        from unittest.mock import patch
+        from django.contrib.auth.models import User
+        from rest_framework.test import APIClient
+        from apps.accounts.models import UserProfile
+        from core.models import Conversation, Message
+        from services.web_search import classify_search_need, run_web_search_sync
+        from services.web_search.schemas import validate_rich_card
+
+        # 1. Pydantic structured schema validation (valid vs malformed scorecard)
+        valid_card = validate_rich_card({
+            'type': 'sports_scorecard',
+            'title': 'South Africa v England 245/4 *',
+            'match_meta': '1st Test · International Test Cricket',
+            'venue': 'Johannesburg',
+            'status_badge': 'Live',
+            'status_note': 'South Africa trail by 67 runs.',
+            'run_rate': '3.59',
+            'rows': [
+                {'team': 'South Africa', 'score': '245/4', 'overs': '68.2 overs · 1st innings', 'batting': True, 'source': 'espncricinfo.com'},
+                {'team': 'England', 'score': '312', 'overs': '', 'batting': False, 'source': 'espncricinfo.com'},
+            ],
+            'refreshable': True,
+        })
+        self.assertIsNotNone(valid_card)
+        self.assertEqual(valid_card['type'], 'sports_scorecard')
+        self.assertIsNone(validate_rich_card({'type': 'sports_scorecard', 'title': 'Broken', 'rows': []}))
+
+        # 2. Contextual follow-ups ("who is batting?", "what happened today?")
+        hist = [{'role': 'user', 'content': 'South Africa vs England 1st Test score'}]
+        f_bat = classify_search_need('who is batting?', search_mode='auto', history=hist, use_ai_rewriter=False)
+        self.assertTrue(f_bat['should_search'])
+        self.assertEqual(f_bat['intent'], 'sports')
+        self.assertIn('South Africa', f_bat['queries'][0])
+
+        f_news = classify_search_need('what happened today?', search_mode='auto', use_ai_rewriter=False)
+        self.assertTrue(f_news['should_search'])
+        self.assertEqual(f_news['intent'], 'news_politics')
+
+        # 3. Live card refresh endpoint & Admin grounding diagnostics
+        u = User.objects.create_user(username='ref_u@example.com', email='ref_u@example.com', password='StrongPassword123!', is_active=True)
+        UserProfile.objects.update_or_create(user=u, defaults={'email_verified': True, 'role': 'user'})
+        adm = User.objects.create_user(username='ref_a@example.com', email='ref_a@example.com', password='StrongAdminPassword123!', is_active=True, is_staff=True)
+        UserProfile.objects.update_or_create(user=adm, defaults={'email_verified': True, 'role': 'admin'})
+
+        conv = Conversation.objects.create(user=u, title='Cricket')
+        Message.objects.create(conversation=conv, role='user', content='South Africa vs England test match live score')
+        a_msg = Message.objects.create(
+            conversation=conv,
+            role='assistant',
+            content='England scored 342/9.',
+            routing_info={'corrected_query': 'South Africa vs England test match', 'rich_cards': []},
+        )
+
+        # Unauthenticated refresh blocked
+        anon = APIClient()
+        self.assertEqual(anon.post('/api/v1/live/refresh/', {'query': 'SA vs ENG'}, format='json').status_code, 403)
+
+        cu = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        cu.post('/api/v1/auth/login/', {'email': 'ref_u@example.com', 'password': 'StrongPassword123!'}, format='json', HTTP_X_CSRFTOKEN=cu.get('/api/v1/auth/bootstrap/').json()['csrf'])
+        csrf_u = cu.get('/api/v1/auth/bootstrap/').json()['csrf']
+
+        today_iso = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d')
+        fake_cric = [{
+            'title': 'Live Cricket Score: South Africa 245/4 * v England 312',
+            'publisher': 'ESPNcricinfo Live Feed',
+            'url': 'https://www.espncricinfo.com/ci/engine/match/1525671.html',
+            'canonical_url': 'https://espncricinfo.com/ci/engine/match/1525671.html',
+            'domain': 'espncricinfo.com',
+            'snippet': '1st Test in Johannesburg. South Africa trail by 67 runs. CRR 3.59 (68.2 ov).',
+            'published_at': today_iso,
+            'retrieved_at': f'{today_iso}T09:00:00+00:00',
+            'provider': 'cricinfo_rss',
+            'credibility': 'high',
+            'credibility_score': 1.0,
+        }]
+
+        with patch('services.web_search.classifier.rewrite_and_route_with_ai', return_value=None), \
+             patch('services.web_search.orchestrator.fetch_live_sports_scores', return_value=fake_cric), \
+             patch('services.web_search.orchestrator.search_bing_news_rss', return_value=[]), \
+             patch('services.web_search.orchestrator.search_ddgs', return_value=[]), \
+             patch('services.web_search.orchestrator.search_gemini_google_grounding', return_value=None), \
+             patch('services.web_search.orchestrator.fetch_and_extract_pages', return_value={}):
+            r_ref = cu.post(
+                '/api/v1/live/refresh/',
+                {'conversation_id': conv.id, 'message_id': a_msg.id},
+                format='json',
+                HTTP_X_CSRFTOKEN=csrf_u,
+            )
+
+        self.assertEqual(r_ref.status_code, 200, r_ref.content)
+        r_data = r_ref.json()
+        self.assertEqual(r_data['rich_cards'][0]['type'], 'sports_scorecard')
+        self.assertEqual(r_data['rich_cards'][0]['run_rate'], '3.59')
+        self.assertIn('trail by 67', r_data['rich_cards'][0]['status_note'])
+        a_msg.refresh_from_db()
+        self.assertEqual(len(a_msg.routing_info.get('rich_cards') or []), 1)
+
+        ca = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        ca.post('/api/v1/admin/auth/login/', {'email': 'ref_a@example.com', 'password': 'StrongAdminPassword123!'}, format='json', HTTP_X_CSRFTOKEN=ca.get('/api/v1/auth/bootstrap/').json()['csrf'])
+        diag_list = ca.get('/api/v1/admin/ai-analytics/').json()['web_search_analytics']['recent_diagnostics']
+        self.assertGreaterEqual(len(diag_list), 1)
+        self.assertIn('grounding_status', diag_list[0]['diagnostics_detail'])
+        self.assertIn('sports_scorecard', diag_list[0]['diagnostics_detail']['rich_card_types'])
+
 
 
 class DeviceDetectionAndSessionMonitoringTests(TestCase):

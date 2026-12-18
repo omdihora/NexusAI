@@ -33,7 +33,7 @@ INTENT_CLUSTERS = [
         re.compile(r'\b(weather|temperature|forecast|rain(?:ing|fall)?|humidity|aqi|air\s+quality|monsoon|cyclone|heatwave|climate\s+in|mausam|ता.?मान|मौसम|હવામાન|વરસાદ)\b', re.I),
     ]),
     ('sports', 0.94, [
-        re.compile(r'\b(score(?:card|s)?|match|vs\.?|fixture|schedule|points\s+table|standings|ipl|bcci|icc|world\s+cup|cricket|football|soccer|premier\s+league|champions\s+league|nba|f1|formula\s+1|tennis|wimbledon|olympics|wickets?|runs?|goal(?:s)?|won\s+yesterday|who\s+won|स्कोर|मैच|ક્રિકેટ|સ્કોર)\b', re.I),
+        re.compile(r'\b(score(?:card|s)?|match(?:es)?|vs\.?|fixture|schedule|points\s+table|standings|ipl|bcci|icc|world\s+cup|cricket|football|soccer|premier\s+league|champions\s+league|nba|f1|formula\s+1|tennis|wimbledon|olympics|wickets?|runs?|goal(?:s)?|won\s+yesterday|who\s+won|who\s+is\s+(?:batting|bowling)|batting|bowling|innings|overs?|run\s*rate|crr|rrr|partnership|toss|trail\s+by|lead\s+by|स्कोर|मैच|ક્રિકેટ|સ્કોર)\b', re.I),
     ]),
     ('finance_crypto', 0.94, [
         re.compile(r'\b(stock\s+price|share\s+price|nse|bse|sensex|nifty|nasdaq|s&p\s*500|dow\s+jones|market\s+cap|crypto(?:currency)?|bitcoin|btc|ethereum|eth|solana|dogecoin|exchange\s+rate|forex|usd\s+to\s+inr|eur\s+to\s+usd|gold\s+rate|silver\s+rate|ipo|earnings|शेयर|सोना|क्रिप्टो|ભાવ)\b', re.I),
@@ -42,7 +42,7 @@ INTENT_CLUSTERS = [
         re.compile(r'\b(what\s+(?:is\s+the\s+)?(?:current\s+)?(?:date|day|time)|today\'?s\s+date|current\s+time\s+in|what\s+time\s+is\s+it|aaj\s+ki\s+tarikh|आज\s+क्या\s+तारीख|આજે\s+કઈ\s+તારીખ)\b', re.I),
     ]),
     ('news_politics', 0.91, [
-        re.compile(r'\b(news|headlines|breaking|updates?|recent\s+events|current\s+affairs|election(?:s)?|political\s+developments?|prime\s+minister|president|cm\s+of|chief\s+minister|governor|cabinet|parliament|budget\s+20|policy|bill\s+passed|supreme\s+court|summit|geopolitics|treaty|war\s+update|ceasefire|who\s+is\s+the\s+(?:current|new)\b|stock\s+market\s+news|tech(?:nology)?\s+updates?|sports\s+updates?|ahmedabad\s+news|india\s+news|international\s+news|world\s+news|business\s+news|science\s+news|entertainment\s+news|समाचार|ताजा\s+खबर|તાજા\s+સમાચાર|સમાચાર|aaj\s+ki\s+khabar|taaza\s+khabar)\b', re.I),
+        re.compile(r'\b(news|headlines|breaking|updates?|recent\s+events|current\s+events|current\s+affairs|what\s+happened\s+today|what\'?s\s+happening|latest\s+update|election(?:s)?|political\s+developments?|prime\s+minister|president|cm\s+of|chief\s+minister|governor|cabinet|parliament|budget\s+20|policy|bill\s+passed|supreme\s+court|summit|geopolitics|treaty|war\s+update|ceasefire|who\s+is\s+the\s+(?:current|new)\b|stock\s+market\s+news|tech(?:nology)?\s+updates?|sports\s+updates?|ahmedabad\s+news|india\s+news|international\s+news|world\s+news|business\s+news|science\s+news|entertainment\s+news|समाचार|ताजा\s+खबर|તાજા\s+સમાચાર|સમાચાર|aaj\s+ki\s+khabar|taaza\s+khabar)\b', re.I),
     ]),
     ('career_edu', 0.88, [
         re.compile(r'\b(admission(?:s)?|cut[\s-]?off|merit\s+list|neet|jee|upsc|gate|cat\s+exam|scholarship(?:s)?|fellowship|job\s+opening(?:s)?|hiring|internship(?:s)?|vacancy|recruitment|exam\s+date|admit\s+card|result\s+declared)\b', re.I),
@@ -62,7 +62,7 @@ INTENT_CLUSTERS = [
 ]
 
 FOLLOWUP_HINT_RE = re.compile(
-    r'\b(what\s+about|how\s+about|and\s+(?:their|his|her|its|today|tomorrow)|who\s+(?:won|leads?|is\s+#?1)|more\s+details?|verify|check\s+(?:online|again|sources?)|in\s+india|price\s+now|their\s+next)\b',
+    r'\b(what\s+about|how\s+about|and\s+(?:their|his|her|its|today|tomorrow)|who\s+(?:won|leads?|is\s+#?1|is\s+batting|is\s+bowling)|score\s+now|what\s+is\s+the\s+score|latest\s+update|more\s+details?|verify|check\s+(?:online|again|sources?)|in\s+india|price\s+now|their\s+next)\b',
     re.I,
 )
 
@@ -82,11 +82,19 @@ def extract_urls_from_text(text: str) -> list[str]:
 def _extract_prior_context_topic(history: list[dict] | None) -> str:
     if not history:
         return ''
+    vague_re = re.compile(r'^(?:current\s+match|what\s+is\s+the\s+score(?:\s+now)?|who\s+is\s+(?:batting|bowling)|what\s+happened\s+today|give\s+me\s+the\s+latest\s+update)\??$', re.I)
     for item in reversed(history[-6:]):
-        if item.get('role') == 'user':
-            txt = ' '.join(str(item.get('content') or '').split()).strip()
-            if txt and len(txt) > 8:
-                return txt[:140]
+        role = item.get('role')
+        txt = ' '.join(str(item.get('content') or '').split()).strip()
+        if not txt or len(txt) <= 8:
+            continue
+        if role == 'user' and not vague_re.match(txt):
+            return txt[:140]
+        if role == 'assistant':
+            # Capture first meaningful line/match title from assistant reply when resolving follow-ups
+            first_line = txt.split('.')[0][:140]
+            if first_line and not first_line.lower().startswith(('i am unable', 'i cannot')):
+                return first_line
     return ''
 
 

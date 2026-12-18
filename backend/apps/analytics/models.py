@@ -185,6 +185,7 @@ class WebSearchLog(models.Model):
     duration_ms = models.PositiveIntegerField(default=0)
     success = models.BooleanField(default=True, db_index=True)
     error_message = models.CharField(max_length=255, blank=True)
+    diagnostics_detail = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:

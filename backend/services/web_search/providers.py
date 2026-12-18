@@ -551,14 +551,25 @@ def search_tavily(queries: list[str], max_results: int = 6, timeout_s: float = 1
     return out
 
 
-def search_gemini_google_grounding(query: str, timeout_s: float = 5.0) -> dict[str, Any] | None:
+def search_gemini_google_grounding(
+    query: str,
+    timeout_s: float = 5.0,
+    diag_out: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """
     Executes Gemini Google Search Grounding (`types.Tool(google_search=types.GoogleSearch())`)
-    within the free-tier limits to obtain Google-verified live URLs, titles, and a factual brief.
+    within verified zero-cost eligibility. Records grounding metadata counts and HTTP status
+    into `diag_out` (if provided) so fallback and admin monitoring remain completely transparent.
     """
     cfg = get_search_config()
     key = os.getenv('GEMINI_API_KEY', '').strip()
-    if not key or not cfg['enable_google_grounding'] or is_circuit_open('google_grounding'):
+    if not key or not cfg['enable_google_grounding']:
+        if diag_out is not None:
+            diag_out.update({'status': 'disabled_or_unconfigured', 'http_status': None, 'queries_count': 0, 'chunks_count': 0, 'supports_count': 0})
+        return None
+    if is_circuit_open('google_grounding'):
+        if diag_out is not None:
+            diag_out.update({'status': 'circuit_open', 'http_status': 429, 'queries_count': 0, 'chunks_count': 0, 'supports_count': 0})
         return None
     try:
         from google import genai
@@ -566,33 +577,51 @@ def search_gemini_google_grounding(query: str, timeout_s: float = 5.0) -> dict[s
 
         client = genai.Client(
             api_key=key,
-            http_options=types.HttpOptions(timeout=int(max(3, min(6, timeout_s)) * 1000)),
+            http_options=types.HttpOptions(timeout=int(max(3, min(7, timeout_s)) * 1000)),
         )
-        model_id = 'gemini-2.5-flash'
         prompt = (
             f"Search the web for accurate, verifiable, up-to-date facts to help answer:\n{query}\n\n"
             "Return concise factual bullet points with dates and numbers observed from search results. "
             "If live data is unavailable, say so clearly."
         )
-        resp = client.models.generate_content(
-            model=model_id,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                tools=[types.Tool(google_search=types.GoogleSearch())],
-                temperature=0.1,
-                max_output_tokens=900,
-            ),
-        )
+        last_exc: Exception | None = None
+        resp = None
+        used_model = ''
+        for model_id in ('gemini-2.5-flash', 'gemini-3.5-flash-lite'):
+            try:
+                resp = client.models.generate_content(
+                    model=model_id,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        tools=[types.Tool(google_search=types.GoogleSearch())],
+                        temperature=0.1,
+                        max_output_tokens=900,
+                    ),
+                )
+                used_model = model_id
+                break
+            except Exception as exc:
+                last_exc = exc
+                low_e = str(exc).lower()
+                if any(tok in low_e for tok in ('429', 'resource_exhausted', 'quota', '403', 'api key')):
+                    continue
+                break
+
+        if resp is None:
+            raise last_exc or RuntimeError('Gemini Google Grounding unavailable')
+
         t_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         text_summary = str(getattr(resp, 'text', '') or '').strip()
         sources: list[dict[str, Any]] = []
         web_queries: list[str] = []
+        supports_count = 0
 
         cands = getattr(resp, 'candidates', None) or []
         if cands:
             gm = getattr(cands[0], 'grounding_metadata', None)
             if gm:
                 web_queries = list(getattr(gm, 'web_search_queries', None) or [])
+                supports_count = len(getattr(gm, 'grounding_supports', None) or [])
                 for chunk in (getattr(gm, 'grounding_chunks', None) or []):
                     web = getattr(chunk, 'web', None)
                     if not web:
@@ -617,6 +646,15 @@ def search_gemini_google_grounding(query: str, timeout_s: float = 5.0) -> dict[s
                         'query': ', '.join(web_queries[:2]) or query,
                     })
 
+        if diag_out is not None:
+            diag_out.update({
+                'status': 'eligible_ok' if (sources or text_summary) else 'no_grounding_chunks',
+                'http_status': 200,
+                'model': used_model,
+                'queries_count': len(web_queries),
+                'chunks_count': len(sources),
+                'supports_count': supports_count,
+            })
         record_provider_outcome('google_grounding', True)
         return {
             'summary': sanitize_untrusted_web_text(text_summary, max_chars=2000),
@@ -627,6 +665,20 @@ def search_gemini_google_grounding(query: str, timeout_s: float = 5.0) -> dict[s
     except Exception as exc:
         err_s = str(exc)
         low_err = err_s.lower()
+        http_code = None
+        for code_tok in (429, 403, 401, 400, 404, 500, 503, 504):
+            if str(code_tok) in err_s:
+                http_code = code_tok
+                break
+        if diag_out is not None:
+            diag_out.update({
+                'status': 'quota_exhausted' if ('429' in err_s or 'resource_exhausted' in low_err or 'quota' in low_err) else 'failed',
+                'http_status': http_code,
+                'queries_count': 0,
+                'chunks_count': 0,
+                'supports_count': 0,
+                'error': err_s[:160],
+            })
         cd = 300 if any(tok in low_err for tok in ('429', 'resource_exhausted', 'quota', 'permission', 'not supported', '403', '400', 'api key')) else 0
         record_provider_outcome('google_grounding', False, err_s[:180], cooldown_override=cd)
         return None

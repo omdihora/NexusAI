@@ -354,16 +354,46 @@ def extract_verified_sports_card(citations: list[dict[str, Any]], query: str) ->
     overs_match = re.search(r'\b(\d{1,3}(?:\.\d)?)\s*(?:ov|overs?)\b', all_blob, re.I)
     overs_str = f'{overs_match.group(1)} overs' if overs_match else ''
 
+    innings_match = re.search(r'\b(1st|2nd|first|second)\s+innings\b', all_blob, re.I)
+    innings_str = innings_match.group(0).capitalize() if innings_match else ('1st innings' if ('test' in match_meta.lower() and len(rows) <= 2) else '')
+
+    status_note = ''
+    m_note = re.search(
+        r'([A-Z][A-Za-z\s]{2,28}\s+(?:trail|lead|need|won)\s+by\s+\d+[^.\n]{0,60}\.?)',
+        all_blob,
+    )
+    if m_note:
+        status_note = ' '.join(m_note.group(1).split())[:120]
+
+    run_rate = ''
+    m_crr = re.search(r'\b(?:crr|current\s+run\s+rate)[:\s]*(\d{1,2}\.\d{1,2})\b', all_blob, re.I)
+    if m_crr:
+        run_rate = m_crr.group(1)
+
+    toss = ''
+    m_toss = re.search(r'([A-Z][A-Za-z\s]{2,28}\s+won\s+the\s+toss[^.\n]{0,70}\.?)', all_blob)
+    if m_toss:
+        toss = ' '.join(m_toss.group(1).split())[:120]
+
     clean_rows = []
     for r in rows[:4]:
         sc_raw = str(r.get('score') or '')
         is_batting = '*' in sc_raw
         sc_clean = re.sub(r'\s*\*\s*', '', sc_raw).strip()
-        ov_val = r.get('overs') or (f'{overs_str}' if (is_batting and overs_str) else ('Batting' if is_batting else ''))
+        ov_parts = []
+        if r.get('overs'):
+            ov_parts.append(str(r['overs']))
+        elif is_batting and overs_str:
+            ov_parts.append(overs_str)
+        elif is_batting:
+            ov_parts.append('Batting')
+        if is_batting and innings_str and 'innings' not in ' '.join(ov_parts).lower():
+            ov_parts.append(innings_str)
         clean_rows.append({
             **r,
             'score': sc_clean,
-            'overs': ov_val,
+            'overs': ' · '.join(p for p in ov_parts if p),
+            'innings': innings_str if is_batting else '',
             'batting': is_batting,
         })
     # Order active / scored team first when another side has "Yet to bat"
@@ -377,9 +407,13 @@ def extract_verified_sports_card(citations: list[dict[str, Any]], query: str) ->
         'title': match_title or 'Live Match Scorecard',
         'match_meta': match_meta,
         'venue': venue,
+        'toss': toss,
         'status_badge': status_badge,
+        'status_note': status_note,
+        'run_rate': run_rate,
         'rows': clean_rows,
         'verified_at': now_str,
+        'refreshable': True,
         'source_domain': source_domain,
         'source_url': source_url,
     }

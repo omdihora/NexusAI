@@ -1504,6 +1504,29 @@ def admin_ai_analytics(r):
         'recent_errors': img_recent_errors,
     }
 
+    recent_diagnostics = [
+        {
+            'id': row['id'],
+            'intent': row['intent'],
+            'search_mode': row['search_mode'],
+            'provider_used': row['provider_used'],
+            'model_id': row['model_id'],
+            'source_count': row['source_count'],
+            'rejected_count': row['rejected_count'],
+            'cache_hit': row['cache_hit'],
+            'duration_ms': row['duration_ms'],
+            'success': row['success'],
+            'error_message': row['error_message'],
+            'diagnostics_detail': row['diagnostics_detail'] or {},
+            'created_at': row['created_at'],
+        }
+        for row in wqs.order_by('-created_at')[:15].values(
+            'id', 'intent', 'search_mode', 'provider_used', 'model_id',
+            'source_count', 'rejected_count', 'cache_hit', 'duration_ms',
+            'success', 'error_message', 'diagnostics_detail', 'created_at',
+        )
+    ]
+
     web_search_analytics = {
         'total_searches': w_tot,
         'successful_searches': w_ok,
@@ -1519,6 +1542,7 @@ def admin_ai_analytics(r):
         'by_model': ws_by_model,
         'by_intent': ws_by_intent,
         'recent_errors': ws_recent_errors,
+        'recent_diagnostics': recent_diagnostics,
         'image_search_analytics': image_search_analytics,
         'circuit_breakers': get_circuit_snapshots(),
         'quotas': {

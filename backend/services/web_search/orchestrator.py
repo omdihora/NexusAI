@@ -15,6 +15,7 @@ from .classifier import classify_search_need
 from .config import get_search_config
 from .news import fetch_google_news_rss
 from .rewriter import rewrite_retry_queries
+from .schemas import validate_rich_card
 from .sports import fetch_live_sports_scores
 from .providers import (
     _canonical_url,
@@ -176,8 +177,14 @@ def _build_rich_cards(
                 'freshness': freshness or '24h',
                 'items': clean_items,
                 'verified_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                'refreshable': True,
             })
-    return cards
+    validated_cards = []
+    for raw_c in cards:
+        vc = validate_rich_card(raw_c)
+        if vc:
+            validated_cards.append(vc)
+    return validated_cards
 
 
 def _build_grounding_context(
@@ -262,6 +269,7 @@ def _record_web_search_log(user, provider_used: str, model_id: str, bundle: dict
             prof = getattr(user, 'profile', None)
             consent_q = bool(prof and prof.search_analytics_consent)
         queries = bundle.get('queries') or []
+        diag = bundle.get('diagnostics') or {}
         WebSearchLog.objects.create(
             user=user if getattr(user, 'is_authenticated', False) else None,
             intent=str(bundle.get('intent') or 'general_web')[:32],
@@ -271,11 +279,27 @@ def _record_web_search_log(user, provider_used: str, model_id: str, bundle: dict
             query_preview=('; '.join(queries)[:220] if consent_q else '[redacted: search consent disabled]'),
             news_category=str(bundle.get('news_category') or '')[:32],
             source_count=len(bundle.get('citations') or []),
-            rejected_count=min(65000, int((bundle.get('diagnostics') or {}).get('rejected_count') or 0)),
+            rejected_count=min(65000, int(diag.get('rejected_count') or 0)),
             cache_hit=bool(bundle.get('cache_hit', False)),
             duration_ms=max(0, int(duration_ms)),
             success=success,
             error_message=str(err or '')[:255],
+            diagnostics_detail={
+                'detected_intent': diag.get('detected_intent', ''),
+                'rewriter_provider': diag.get('rewriter_provider', ''),
+                'rewritten_queries_count': len(diag.get('rewritten_queries') or []),
+                'providers_used': diag.get('providers_used') or [],
+                'validation_outcome': diag.get('validation_outcome', ''),
+                'retry_attempts': int(diag.get('retry_attempts') or 0),
+                'grounding_status': (diag.get('google_grounding') or {}).get('status', 'not_attempted'),
+                'grounding_http_status': (diag.get('google_grounding') or {}).get('http_status'),
+                'grounding_queries_count': int((diag.get('google_grounding') or {}).get('queries_count') or 0),
+                'grounding_chunks_count': int((diag.get('google_grounding') or {}).get('chunks_count') or 0),
+                'context_injected': bool(bundle.get('context_prompt')),
+                'context_chars': len(bundle.get('context_prompt') or ''),
+                'rich_card_types': [rc.get('type') for rc in (bundle.get('rich_cards') or []) if isinstance(rc, dict)],
+                'rejected_reasons': (diag.get('rejected_reasons') or [])[:3],
+            },
         )
     except Exception:
         pass
@@ -294,6 +318,7 @@ def stream_web_search_pipeline(
     visual_parts: list[dict[str, Any]] | None = None,
     prior_image_cards: list[dict[str, Any]] | None = None,
     has_non_image_doc: bool = False,
+    cache_bypass: bool = False,
 ) -> Iterator[dict[str, Any]]:
     """
     Yields real-time execution status events (`phase`, `detail`, ...) and finally yields
@@ -506,6 +531,7 @@ def stream_web_search_pipeline(
         providers_used_local = []
         raw_sources_local: list[dict[str, Any]] = []
         grounding_summary_local = ''
+        gg_diag_local: dict[str, Any] = {'status': 'skipped' if skip_google_grounding else 'not_run', 'http_status': None}
         weather_local = None
         finance_local = None
 
@@ -549,7 +575,9 @@ def stream_web_search_pipeline(
         if cfg['tavily_configured'] and batch_queries and _within_provider_daily_quota('tavily', cfg['daily_tavily_free_limit']):
             futs['tavily'] = _ORCH_EXEC.submit(search_tavily, batch_queries, cfg['max_results'], 4.5)
         if include_specialists and cfg['enable_google_grounding'] and not skip_google_grounding and batch_queries and intent != 'date_time' and _within_provider_daily_quota('google_grounding', cfg['daily_google_grounding_free_limit']):
-            futs['google_grounding'] = _ORCH_EXEC.submit(search_gemini_google_grounding, batch_queries[0], 5.2)
+            futs['google_grounding'] = _ORCH_EXEC.submit(search_gemini_google_grounding, batch_queries[0], 5.2, gg_diag_local)
+        elif include_specialists and intent != 'date_time':
+            gg_diag_local['status'] = 'disabled_or_quota_cap'
 
         if futs:
             batch_budget = 6.2 if urls else 5.0
@@ -699,11 +727,15 @@ def stream_web_search_pipeline(
             'providers_used': providers_used_local,
             'raw_sources': raw_sources_local,
             'grounding_summary': grounding_summary_local,
+            'google_grounding_diag': gg_diag_local,
             'weather_data': weather_local,
             'finance_data': finance_local,
         }
 
-    raw_bundle = deduplicated_cached_search(cache_key, effective_ttl, lambda: _run_retrieval_batch(queries, True))
+    if cache_bypass:
+        raw_bundle = {**_run_retrieval_batch(queries, True), 'cache_hit': False}
+    else:
+        raw_bundle = deduplicated_cached_search(cache_key, effective_ttl, lambda: _run_retrieval_batch(queries, True))
     raw_sources = list(raw_bundle.get('raw_sources') or [])
     providers_used = list(raw_bundle.get('providers_used') or [])
     cache_hit = bool(raw_bundle.get('cache_hit', False))
@@ -897,6 +929,9 @@ def stream_web_search_pipeline(
         'retry_attempts': retry_attempts,
         'retrieval_latency_ms': dur_ms,
         'validation_outcome': validation_outcome,
+        'google_grounding': raw_bundle.get('google_grounding_diag') or {'status': 'not_run'},
+        'context_chars': len(context_prompt),
+        'rich_card_types': [rc.get('type') for rc in rich_cards if isinstance(rc, dict)],
     }
     _logger.info(
         'nexus_web_search intent=%s corrected=%r providers=%s retrieved=%d valid=%d rejected=%d retries=%d latency_ms=%d outcome=%s',
@@ -974,6 +1009,7 @@ def run_web_search_sync(
     visual_parts: list[dict[str, Any]] | None = None,
     prior_image_cards: list[dict[str, Any]] | None = None,
     has_non_image_doc: bool = False,
+    cache_bypass: bool = False,
 ) -> dict[str, Any]:
     final = {}
     for evt in stream_web_search_pipeline(
@@ -987,6 +1023,7 @@ def run_web_search_sync(
         visual_parts=visual_parts,
         prior_image_cards=prior_image_cards,
         has_non_image_doc=has_non_image_doc,
+        cache_bypass=cache_bypass,
     ):
         if evt.get('type') == 'bundle':
             final = evt['bundle']

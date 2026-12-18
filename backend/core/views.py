@@ -2492,6 +2492,79 @@ def live_news_feed(r):
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
 @api_view(['POST'])
+def refresh_live_card(r):
+    """
+    Re-fetches verified live sports/weather/finance/news card data for an existing
+    message without consuming LLM generation tokens, respecting rate limits.
+    """
+    from django.core.cache import cache as _cache
+    from services.web_search.orchestrator import check_user_search_rate_limit, run_web_search_sync
+
+    ok_q, q_err, q_code = check_ai_quota_and_feature(r.user, 'feature_web_search')
+    if not ok_q:
+        return error(q_err, q_code)
+    ok_rpm, rpm_err = check_user_search_rate_limit(r.user)
+    if not ok_rpm:
+        return error(rpm_err, 429)
+
+    query = str(r.data.get('query', '')).strip()[:240]
+    conv_id = r.data.get('conversation_id')
+    msg_id = r.data.get('message_id')
+
+    msg_obj = None
+    if msg_id and conv_id:
+        msg_obj = Message.objects.filter(
+            pk=msg_id,
+            conversation_id=conv_id,
+            conversation__user=r.user,
+            role='assistant',
+        ).first()
+        if not query and msg_obj:
+            ri = msg_obj.routing_info if isinstance(msg_obj.routing_info, dict) else {}
+            query = str(ri.get('corrected_query') or '').strip()[:240]
+            if not query:
+                prev_u = Message.objects.filter(
+                    conversation_id=conv_id,
+                    role='user',
+                    id__lt=msg_obj.id,
+                ).order_by('-id').first()
+                if prev_u:
+                    query = prev_u.content.strip()[:240]
+
+    if not query:
+        return error('A search topic or message reference is required to refresh live data.', 400)
+
+    cool_key = f'nexus:live_refresh_cd:{r.user.id}:{hash(query.lower())}'
+    if _cache.get(cool_key):
+        return error('Please wait a few seconds before refreshing this live card again.', 429)
+    _cache.set(cool_key, 1, timeout=6)
+
+    wb = run_web_search_sync(
+        query,
+        user=r.user,
+        search_mode='always',
+        selected_model='live_card_refresh',
+        cache_bypass=True,
+    )
+    rich_cards = wb.get('rich_cards') or []
+    retrieved_at = timezone.now().isoformat()
+
+    if msg_obj and rich_cards:
+        ri = dict(msg_obj.routing_info) if isinstance(msg_obj.routing_info, dict) else {}
+        ri['rich_cards'] = rich_cards
+        ri['last_refreshed_at'] = retrieved_at
+        msg_obj.routing_info = ri
+        msg_obj.save(update_fields=['routing_info', 'updated_at'])
+
+    return Response({
+        'rich_cards': rich_cards,
+        'retrieved_at': retrieved_at,
+        'diagnostics': wb.get('diagnostics') or {},
+    })
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(['POST'])
 def image_search_view(r):
     from services.image_search import execute_image_search
 
