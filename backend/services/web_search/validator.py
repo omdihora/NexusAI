@@ -311,12 +311,75 @@ def extract_verified_sports_card(citations: list[dict[str, Any]], query: str) ->
         if len(rows) >= 2:
             break
 
-    if not rows:
+    # Enrich scorecard context ONLY from retrieved verified sources matching this matchup
+    all_blob = ' | '.join(
+        f"{c.get('title', '')} {c.get('snippet', '')}"
+        for c in fresh_sports[:6]
+        if not req_teams or any(rt in f"{c.get('title', '')} {c.get('snippet', '')}".lower() for rt in req_teams)
+    )
+    match_meta = ''
+    m_series = re.search(r'\b(\d+(?:st|nd|rd|th)\s+(?:Test|ODI|T20I?|Match)(?:\s*,\s*Day\s*\d+)?)\b', all_blob, re.I)
+    if m_series:
+        match_meta = m_series.group(1)
+
+    status_badge = ''
+    for pat_st in (
+        r'\b(Stumps(?:\s*[—-]\s*Day\s*\d+)?)\b',
+        r'\b(End\s+(?:of\s+)?Day\s*\d+)\b',
+        r'\b(Lunch\s+Break|Tea\s+Break|Innings\s+Break|Drinks\s+Break)\b',
+        r'\b([A-Za-z\s]+\s+won\s+by\s+\d+\s+(?:wickets?|runs?))\b',
+        r'\b(Match\s+(?:Drawn|Tied|Abandoned))\b',
+    ):
+        ms_b = re.search(pat_st, all_blob, re.I)
+        if ms_b:
+            st_raw = ' '.join(ms_b.group(1).split())
+            if re.match(r'^end\s+(?:of\s+)?day\s*(\d+)$', st_raw, re.I):
+                dnum = re.search(r'(\d+)', st_raw).group(1)
+                status_badge = f'Stumps — Day {dnum}'
+            else:
+                status_badge = st_raw[:48]
+            break
+    if not status_badge and any('*' in str(r.get('score', '')) for r in rows):
+        status_badge = 'Live'
+
+    venue = ''
+    m_venue = re.search(
+        r'\b(?:in|at)\s+(Johannesburg|Cape\s+Town|Centurion|Durban|London|Lord\'?s|Oval|Melbourne|Sydney|Perth|Brisbane|Adelaide|Ahmedabad|Mumbai|Delhi|Chennai|Kolkata|Bengaluru|Hyderabad|Colombo|Galle|Lahore|Karachi|Wellington|Auckland|Christchurch|Manchester|Birmingham|Edgbaston)\b',
+        all_blob,
+        re.I,
+    )
+    if m_venue:
+        venue = m_venue.group(1)
+
+    overs_match = re.search(r'\b(\d{1,3}(?:\.\d)?)\s*(?:ov|overs?)\b', all_blob, re.I)
+    overs_str = f'{overs_match.group(1)} overs' if overs_match else ''
+
+    clean_rows = []
+    for r in rows[:4]:
+        sc_raw = str(r.get('score') or '')
+        is_batting = '*' in sc_raw
+        sc_clean = re.sub(r'\s*\*\s*', '', sc_raw).strip()
+        ov_val = r.get('overs') or (f'{overs_str}' if (is_batting and overs_str) else ('Batting' if is_batting else ''))
+        clean_rows.append({
+            **r,
+            'score': sc_clean,
+            'overs': ov_val,
+            'batting': is_batting,
+        })
+    # Order active / scored team first when another side has "Yet to bat"
+    clean_rows.sort(key=lambda r: (0 if r.get('batting') or ('yet to bat' not in str(r.get('score', '')).lower()) else 1))
+
+    if not clean_rows:
         return None
+    now_str = datetime.datetime.now(datetime.timezone.utc).isoformat()
     return {
         'type': 'sports_scorecard',
-        'title': match_title or 'Verified Live Scorecard',
-        'rows': rows[:4],
+        'title': match_title or 'Live Match Scorecard',
+        'match_meta': match_meta,
+        'venue': venue,
+        'status_badge': status_badge,
+        'rows': clean_rows,
+        'verified_at': now_str,
         'source_domain': source_domain,
         'source_url': source_url,
     }

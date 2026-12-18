@@ -22,6 +22,149 @@ function fmtTime(val) {
   }
 }
 
+function fmtShortTime(val) {
+  if (!val) return '';
+  try {
+    const d = new Date(val);
+    if (Number.isNaN(d.getTime())) return String(val);
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  } catch {
+    return String(val);
+  }
+}
+
+function fmtMatchDate(val) {
+  if (!val) return '';
+  try {
+    const d = new Date(val);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' });
+  } catch {
+    return '';
+  }
+}
+
+function TeamFlagBadge({ team }) {
+  const n = String(team || '').toLowerCase();
+  const baseCls = 'w-7 h-7 rounded-full border border-[#E5E7EB] overflow-hidden shrink-0 flex items-center justify-center bg-[#F8F9FC] shadow-2xs';
+
+  if (n.includes('england')) {
+    return (
+      <span className={baseCls} aria-hidden="true">
+        <svg viewBox="0 0 28 28" className="w-full h-full">
+          <rect width="28" height="28" fill="#FFFFFF" />
+          <rect x="11.5" width="5" height="28" fill="#CE1124" />
+          <rect y="11.5" width="28" height="5" fill="#CE1124" />
+        </svg>
+      </span>
+    );
+  }
+  if (n.includes('south africa')) {
+    return (
+      <span className={baseCls} aria-hidden="true">
+        <svg viewBox="0 0 28 28" className="w-full h-full">
+          <rect width="28" height="14" fill="#E03C31" />
+          <rect y="14" width="28" height="14" fill="#001489" />
+          <path d="M0 0 L15 14 L0 28 Z" fill="#000000" />
+          <path d="M0 4 L11 14 L0 24 M11 14 L28 14" stroke="#007749" strokeWidth="5.5" fill="none" />
+          <path d="M0 6.5 L8.5 14 L0 21.5" stroke="#FFB81C" strokeWidth="2" fill="none" />
+        </svg>
+      </span>
+    );
+  }
+  if (n.includes('india')) {
+    return (
+      <span className={baseCls} aria-hidden="true">
+        <svg viewBox="0 0 28 28" className="w-full h-full">
+          <rect width="28" height="9.3" fill="#FF9933" />
+          <rect y="9.3" width="28" height="9.4" fill="#FFFFFF" />
+          <rect y="18.7" width="28" height="9.3" fill="#138808" />
+          <circle cx="14" cy="14" r="3.4" fill="none" stroke="#000080" strokeWidth="1.2" />
+        </svg>
+      </span>
+    );
+  }
+  if (n.includes('australia')) {
+    return (
+      <span className={baseCls} aria-hidden="true">
+        <svg viewBox="0 0 28 28" className="w-full h-full">
+          <rect width="28" height="28" fill="#00008B" />
+          <circle cx="20" cy="10" r="1.4" fill="#FFFFFF" />
+          <circle cx="22" cy="16" r="1.2" fill="#FFFFFF" />
+          <circle cx="18" cy="20" r="1.2" fill="#FFFFFF" />
+          <circle cx="8" cy="19" r="2.2" fill="#FFFFFF" />
+          <rect x="0" y="0" width="13" height="12" fill="#012169" />
+          <rect x="5" y="0" width="3" height="12" fill="#FFFFFF" />
+          <rect x="0" y="4.5" width="13" height="3" fill="#FFFFFF" />
+          <rect x="5.7" y="0" width="1.6" height="12" fill="#C8102E" />
+          <rect x="0" y="5.2" width="13" height="1.6" fill="#C8102E" />
+        </svg>
+      </span>
+    );
+  }
+  if (n.includes('new zealand')) {
+    return (
+      <span className={baseCls} aria-hidden="true">
+        <svg viewBox="0 0 28 28" className="w-full h-full">
+          <rect width="28" height="28" fill="#00247D" />
+          <circle cx="20" cy="9" r="1.3" fill="#CC142B" stroke="#FFFFFF" strokeWidth="0.6" />
+          <circle cx="22" cy="15" r="1.3" fill="#CC142B" stroke="#FFFFFF" strokeWidth="0.6" />
+          <circle cx="18" cy="20" r="1.5" fill="#CC142B" stroke="#FFFFFF" strokeWidth="0.6" />
+          <path d="M5 18 Q14 14 21 19" stroke="#FFFFFF" strokeWidth="1.2" fill="none" />
+        </svg>
+      </span>
+    );
+  }
+  if (n.includes('pakistan')) {
+    return (
+      <span className={baseCls} aria-hidden="true">
+        <svg viewBox="0 0 28 28" className="w-full h-full">
+          <rect width="8" height="28" fill="#FFFFFF" />
+          <rect x="8" width="20" height="28" fill="#01411C" />
+          <circle cx="18" cy="14" r="5" fill="#FFFFFF" />
+          <circle cx="19.5" cy="13" r="4.3" fill="#01411C" />
+        </svg>
+      </span>
+    );
+  }
+  if (n.includes('sri lanka')) {
+    return (
+      <span className={baseCls} aria-hidden="true">
+        <svg viewBox="0 0 28 28" className="w-full h-full">
+          <rect width="28" height="28" fill="#8D153A" />
+          <rect width="5" height="28" fill="#00534E" />
+          <rect x="5" width="5" height="28" fill="#EB7400" />
+          <circle cx="19" cy="14" r="4.5" fill="#FFBE29" />
+        </svg>
+      </span>
+    );
+  }
+  if (n.includes('bangladesh')) {
+    return (
+      <span className={baseCls} aria-hidden="true">
+        <svg viewBox="0 0 28 28" className="w-full h-full">
+          <rect width="28" height="28" fill="#006A4E" />
+          <circle cx="13" cy="14" r="6" fill="#F42A41" />
+        </svg>
+      </span>
+    );
+  }
+
+  const abbr = String(team || 'TM')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0])
+    .join('')
+    .toUpperCase()
+    .slice(0, 3);
+  return (
+    <span className={`${baseCls} text-[10px] font-bold text-[#4B5563] tracking-tight`} aria-hidden="true">
+      {abbr}
+    </span>
+  );
+}
+
 function RichCards({ richCards, onFindSimilar }) {
   if (!Array.isArray(richCards) || richCards.length === 0) return null;
 
@@ -117,22 +260,54 @@ function RichCards({ richCards, onFindSimilar }) {
         }
 
         if (card.type === 'sports_scorecard' && Array.isArray(card.rows) && card.rows.length > 0) {
+          const dateLabel = fmtMatchDate(card.verified_at);
+          const timeLabel = fmtShortTime(card.verified_at);
+          const headerTop = card.match_meta || card.title;
+          const headerSub = [dateLabel, card.venue].filter(Boolean).join(' · ');
           return (
             <div
               key={`sc-${idx}`}
-              className="p-4 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] text-xs space-y-2.5"
+              className="rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs overflow-hidden text-sm"
             >
-              <div className="font-semibold text-[#111827] truncate">{card.title}</div>
-              <div className="grid sm:grid-cols-2 gap-2">
-                {card.rows.map((r, ri) => (
-                  <div key={ri} className="p-2.5 rounded-lg bg-white border border-[#E5E7EB] flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[#111827]">{r.team}</span>
-                    <span className="font-mono text-[#7C3AED] font-bold">
-                      {r.score}{r.overs ? <span className="text-[11px] font-normal text-[#6B7280] ml-1">({r.overs})</span> : null}
-                    </span>
-                  </div>
-                ))}
+              <div className="px-5 py-3.5 border-b border-[#E5E7EB]/80 space-y-0.5">
+                <div className="text-xs font-medium text-[#6B7280] truncate">{headerTop}</div>
+                {headerSub && <div className="text-xs text-[#6B7280]">{headerSub}</div>}
               </div>
+              <div className="px-5 py-2 divide-y divide-[#E5E7EB]/70">
+                {card.rows.map((r, ri) => {
+                  const isYet = /yet to bat|scheduled/i.test(String(r.score || ''));
+                  return (
+                    <div key={ri} className="py-3 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <TeamFlagBadge team={r.team} />
+                        <span className="font-semibold text-[#111827] text-[15px] truncate">{r.team}</span>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className={isYet ? 'text-sm font-medium text-[#6B7280]' : 'text-xl font-bold tracking-tight text-[#111827] tabular-nums'}>
+                          {r.score}
+                        </div>
+                        {r.overs && (
+                          <div className="text-[11px] text-[#6B7280] mt-0.5">{r.overs}</div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {(card.status_badge || timeLabel) && (
+                <div className="px-5 py-3 border-t border-[#E5E7EB]/80 bg-[#F8F9FC]/45 space-y-1.5">
+                  {card.status_badge && (
+                    <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#F3F4F6] border border-[#E5E7EB] text-[11px] font-semibold text-[#111827]">
+                      {card.status_badge}
+                    </span>
+                  )}
+                  {timeLabel && (
+                    <div className="text-[11px] text-[#6B7280]">
+                      Latest verified score as of {timeLabel}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           );
         }
@@ -143,28 +318,42 @@ function RichCards({ richCards, onFindSimilar }) {
   );
 }
 
-export default function WebSearchResults({ citations = [], routingInfo = null, onFindSimilar = null }) {
+export default function WebSearchResults({
+  citations = [],
+  routingInfo = null,
+  onFindSimilar = null,
+  showSources = false,
+  cardMode = 'all',
+}) {
   const [sourcesOpen, setSourcesOpen] = useState(false);
 
-  const docCitations = Array.isArray(citations)
-    ? citations.filter((c) => c && c.type !== 'web' && !c.url && c.filename)
-    : [];
-  const webCitations = Array.isArray(citations)
+  const docCitations =
+    cardMode === 'data'
+      ? []
+      : Array.isArray(citations)
+      ? citations.filter((c) => c && c.type !== 'web' && !c.url && c.filename)
+      : [];
+  const webCitations = showSources && Array.isArray(citations)
     ? citations.filter((c) => c && c.url)
     : [];
-  const richCards = Array.isArray(routingInfo?.rich_cards)
+  const allRich = Array.isArray(routingInfo?.rich_cards)
     ? routingInfo.rich_cards.filter((rc) => rc && rc.type !== 'news' && rc.type !== 'sports_sources')
     : [];
+  const richCards = allRich.filter((rc) => {
+    if (cardMode === 'data') return rc.type !== 'image_gallery';
+    if (cardMode === 'media') return rc.type === 'image_gallery';
+    return true;
+  });
 
   if (docCitations.length === 0 && richCards.length === 0 && webCitations.length === 0) {
     return null;
   }
 
   return (
-    <div className="mt-3 space-y-2">
+    <div className="my-2.5 space-y-2">
       <RichCards richCards={richCards} onFindSimilar={onFindSimilar} />
 
-      {webCitations.length > 0 && (
+      {showSources && webCitations.length > 0 && (
         <div className="pt-1">
           <button
             type="button"

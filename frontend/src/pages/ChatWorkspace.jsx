@@ -848,6 +848,12 @@ export default function ChatWorkspace({
                                 </button>
                               </div>
                             )}
+                            <WebSearchResults
+                              citations={[]}
+                              routingInfo={m.routing_info}
+                              cardMode="data"
+                              showSources={false}
+                            />
                             <MarkdownView
                               content={showingTranslation ? tr.text : m.content}
                               dir={showingTranslation ? (tr.rtl ? 'rtl' : 'ltr') : ''}
@@ -859,6 +865,8 @@ export default function ChatWorkspace({
                       <WebSearchResults
                         citations={m.citations}
                         routingInfo={m.routing_info}
+                        cardMode="media"
+                        showSources={false}
                         onFindSimilar={
                           m.role === 'assistant'
                             ? (img, idx) =>
@@ -1016,6 +1024,16 @@ export default function ChatWorkspace({
                       <span>{searchStatus.phase}…</span>
                     </div>
                   )}
+                  {(searchStatus?.rich_cards?.length > 0 || streamingMeta?.routing_info?.rich_cards?.length > 0) && (
+                    <WebSearchResults
+                      citations={[]}
+                      routingInfo={{
+                        rich_cards: searchStatus?.rich_cards || streamingMeta?.routing_info?.rich_cards || [],
+                      }}
+                      cardMode="data"
+                      showSources={false}
+                    />
+                  )}
                   {(streamingText ? (
                     <MarkdownView
                       content={streamingText}
@@ -1034,6 +1052,8 @@ export default function ChatWorkspace({
                       routingInfo={{
                         rich_cards: searchStatus?.rich_cards || streamingMeta?.routing_info?.rich_cards || [],
                       }}
+                      cardMode="media"
+                      showSources={false}
                     />
                   )}
                 </article>
