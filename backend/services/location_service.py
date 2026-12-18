@@ -232,6 +232,8 @@ def record_user_login_location(
     captured_at_raw: Any = None,
     retain_precise: bool | None = None,
     auth_method: str = '',
+    timezone_str: str = '',
+    allow_refresh_same_session: bool = False,
 ) -> LoginLocation:
     """
     Records either a consented browser geolocation event (with approximate city storage by
@@ -269,8 +271,14 @@ def record_user_login_location(
     elif eff_status in ('denied', 'skipped'):
         if eff_status == 'denied' or eff_perm == 'denied':
             prof.location_consent_status = 'denied'
+            prof.retain_precise_coordinates = False
             prof.location_consent_updated_at = now
-            prof.save(update_fields=['location_consent_status', 'location_consent_updated_at'])
+            prof.save(update_fields=['location_consent_status', 'retain_precise_coordinates', 'location_consent_updated_at'])
+            LoginLocation.objects.filter(user=user).update(
+                precise_latitude=None,
+                precise_longitude=None,
+                precision_level='city_approx',
+            )
 
     # If user did NOT grant permission, store status metadata ONLY — NEVER coordinates or IP fallback
     if eff_status != 'granted':
@@ -310,8 +318,8 @@ def record_user_login_location(
             precision_level='none',
         )
 
-    # Deduplicate same-session granted records cleanly if page reloads
-    if sk:
+    # Deduplicate same-session granted records cleanly on page reload unless an explicit on-demand refresh is requested
+    if sk and not allow_refresh_same_session:
         same_sess = LoginLocation.objects.filter(user=user, session_key=sk, consent_status='granted').first()
         if same_sess:
             return same_sess
@@ -319,6 +327,10 @@ def record_user_login_location(
     # Reverse geocode via free OSM Nominatim (or fallback) using rounded city-level coords
     geo = reverse_geocode_coordinates(lat, lon)
     store_precise = bool(prof.retain_precise_coordinates)
+    eff_tz = str(timezone_str or (user_session.timezone if user_session else '') or prof.timezone or '')[:64]
+    if eff_tz and eff_tz != 'UTC' and prof.timezone != eff_tz:
+        prof.timezone = eff_tz
+        prof.save(update_fields=['timezone'])
 
     approx_lat = _quantize_decimal(lat, '0.01')
     approx_lon = _quantize_decimal(lon, '0.01')
@@ -397,6 +409,7 @@ def record_user_login_location(
         country_code=geo['country_code'],
         postal_code=geo['postal_code'],
         display_location=geo['display_location'],
+        timezone=eff_tz,
         geocode_provider=geo['provider'],
         is_unusual_location=is_unusual,
         unusual_reason=unusual_reason[:200],
@@ -407,3 +420,107 @@ def record_user_login_location(
         _send_unusual_location_alert_throttled(request, user, rec)
 
     return rec
+
+
+def resolve_user_location_context(
+    user,
+    *,
+    session_key: str = '',
+    browser_permission: str = '',
+    max_age_hours: int = 24,
+) -> dict[str, Any]:
+    """
+    Centralized User Location Context Service accessible to all NexusAI models and tools.
+    Strictly verifies:
+      1. Authenticated user & active UserProfile location_consent_status == 'granted'
+      2. Current browser permission status is not 'denied'
+      3. Session-preferring lookup with freshness check (`max_age_hours`) so old login
+         records are never assumed to be the user's current physical location.
+    Returns `internal_lat`/`internal_lon` for backend weather/OSM tools only, alongside
+    minimal public city/state/country/timezone labels safe for AI model context.
+    """
+    if not user or not getattr(user, 'is_authenticated', False):
+        return {
+            'authorized': False,
+            'reason': 'unauthenticated',
+            'consent_status': 'unset',
+            'can_prompt_browser': False,
+        }
+
+    prof, _ = UserProfile.objects.get_or_create(user=user)
+    consent = (prof.location_consent_status or 'unset').strip().lower()
+    perm_norm = (browser_permission or '').strip().lower()
+
+    if perm_norm == 'denied':
+        return {
+            'authorized': False,
+            'reason': 'browser_denied',
+            'consent_status': 'denied',
+            'can_prompt_browser': False,
+        }
+
+    if consent != 'granted':
+        return {
+            'authorized': False,
+            'reason': f'consent_{consent}',
+            'consent_status': consent,
+            'can_prompt_browser': perm_norm != 'denied',
+        }
+
+    base_qs = LoginLocation.objects.filter(
+        user=user,
+        consent_status='granted',
+        approx_latitude__isnull=False,
+        approx_longitude__isnull=False,
+    )
+    loc = None
+    same_session = False
+    if session_key:
+        loc = base_qs.filter(session_key=session_key).order_by('-captured_at', '-created_at').first()
+        same_session = bool(loc)
+    if not loc:
+        loc = base_qs.order_by('-captured_at', '-created_at').first()
+
+    if not loc:
+        return {
+            'authorized': False,
+            'reason': 'no_coordinates_recorded',
+            'consent_status': consent,
+            'can_prompt_browser': perm_norm != 'denied',
+        }
+
+    ref_ts = loc.captured_at or loc.created_at
+    age_hours = (timezone.now() - ref_ts).total_seconds() / 3600.0 if ref_ts else 9999.0
+    if age_hours > float(max_age_hours):
+        return {
+            'authorized': False,
+            'stale': True,
+            'reason': 'stale',
+            'consent_status': consent,
+            'can_prompt_browser': perm_norm != 'denied',
+            'stale_city': loc.city or loc.district or loc.state or '',
+            'stale_captured_at': ref_ts.isoformat() if ref_ts else '',
+        }
+
+    lat_val = float(loc.precise_latitude if loc.precise_latitude is not None else loc.approx_latitude)
+    lon_val = float(loc.precise_longitude if loc.precise_longitude is not None else loc.approx_longitude)
+    place_lbl = loc.display_location or ', '.join(x for x in (loc.city or loc.district, loc.state, loc.country) if x)
+    return {
+        'authorized': True,
+        'stale': False,
+        'reason': 'authorized',
+        'consent_status': consent,
+        'same_session': same_session,
+        'internal_lat': lat_val,
+        'internal_lon': lon_val,
+        'accuracy_meters': loc.accuracy_meters,
+        'city': loc.city or loc.district or '',
+        'district': loc.district or '',
+        'state': loc.state or '',
+        'country': loc.country or '',
+        'country_code': loc.country_code or '',
+        'timezone': loc.timezone or prof.timezone or 'UTC',
+        'display_location': place_lbl,
+        'captured_at': ref_ts.isoformat() if ref_ts else '',
+        'can_prompt_browser': perm_norm != 'denied',
+    }

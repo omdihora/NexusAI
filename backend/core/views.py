@@ -1688,6 +1688,8 @@ def login_location_view(r):
         captured_at_raw=r.data.get('captured_at'),
         retain_precise=retain_precise,
         auth_method=str(r.data.get('auth_method', '')).strip()[:32],
+        timezone_str=str(r.data.get('timezone', '')).strip()[:64],
+        allow_refresh_same_session=bool(r.data.get('refresh')),
     )
     p.refresh_from_db()
     record_activity_event(
@@ -2355,6 +2357,8 @@ def chat(r, pk):
             raw_user_text=text,
         )
         prior_image_cards = _extract_prior_image_cards(c)
+        req_sk = (getattr(getattr(r, 'session', None), 'session_key', '') or '')[:64]
+        req_loc_perm = str(r.data.get('location_permission', '')).strip().lower()
         web_bundle = run_web_search_sync(
             effective_text,
             user=r.user,
@@ -2366,6 +2370,8 @@ def chat(r, pk):
             visual_parts=visual_parts,
             prior_image_cards=prior_image_cards,
             has_non_image_doc=bool(doc_context and not visual_parts),
+            session_key=req_sk,
+            browser_permission=req_loc_perm,
         )
         citations, routing_info = _apply_web_bundle_to_turn(msgs, routing_info, doc_citations, web_bundle)
         eff_doc_ctx = f"{web_bundle['context_prompt']}\n\n{doc_context}" if (web_bundle.get('context_prompt') and doc_context) else (web_bundle.get('context_prompt') or doc_context)
@@ -2545,6 +2551,8 @@ def refresh_live_card(r):
         search_mode='always',
         selected_model='live_card_refresh',
         cache_bypass=True,
+        session_key=(getattr(getattr(r, 'session', None), 'session_key', '') or '')[:64],
+        browser_permission=str(r.data.get('location_permission', '')).strip().lower(),
     )
     rich_cards = wb.get('rich_cards') or []
     retrieved_at = timezone.now().isoformat()
@@ -2726,6 +2734,9 @@ def chat_stream(r, pk):
         _release_inflight_guard(guard_key)
         return error(str(e), 503)
 
+    req_sk = (getattr(getattr(r, 'session', None), 'session_key', '') or '')[:64]
+    req_loc_perm = str(r.data.get('location_permission', '')).strip().lower()
+
     def event_stream():
         full_chunks = []
         active_provider = chosen_provider
@@ -2756,6 +2767,8 @@ def chat_stream(r, pk):
                 visual_parts=visual_parts,
                 prior_image_cards=prior_image_cards,
                 has_non_image_doc=bool(doc_context and not visual_parts),
+                session_key=req_sk,
+                browser_permission=req_loc_perm,
             ):
                 if evt.get('type') == 'status':
                     yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
@@ -2965,6 +2978,8 @@ def message_action(r, pk, msg_id):
             selected_model=chosen_model,
             history=history,
             has_documents=bool(doc_context or visual_parts),
+            session_key=(getattr(getattr(r, 'session', None), 'session_key', '') or '')[:64],
+            browser_permission=str(r.data.get('location_permission', '')).strip().lower(),
         )
         citations, routing_info = _apply_web_bundle_to_turn(msgs, routing_info, doc_citations, web_bundle)
         eff_doc_ctx = f"{web_bundle['context_prompt']}\n\n{doc_context}" if (web_bundle.get('context_prompt') and doc_context) else (web_bundle.get('context_prompt') or doc_context)

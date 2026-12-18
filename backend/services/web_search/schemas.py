@@ -28,11 +28,23 @@ class SportsScorecardSchema(BaseModel):
     source_url: str = ''
 
 
+class WeatherHourlySlotSchema(BaseModel):
+    time: str
+    temp_c: float | None = None
+    rain_pct: float | int | None = None
+    condition: str = ''
+    icon_kind: str = 'sun'
+
+
 class WeatherForecastDaySchema(BaseModel):
     date: str
     max_c: float | None = None
     min_c: float | None = None
     rain_pct: float | int | None = None
+    condition: str = ''
+    icon_kind: str = 'sun'
+    sunrise: str = ''
+    sunset: str = ''
 
 
 class WeatherCardSchema(BaseModel):
@@ -41,14 +53,30 @@ class WeatherCardSchema(BaseModel):
     temperature_c: float | None = None
     feels_like_c: float | None = None
     humidity_pct: float | int | None = None
+    precipitation_mm: float | None = None
     wind_kmh: float | None = None
+    weather_code: int | None = None
+    condition: str = ''
+    icon_kind: str = 'sun'
+    sunrise: str = ''
+    sunset: str = ''
     us_aqi: int | float | None = None
     pm2_5: float | None = None
     observed_at: str = ''
     timezone: str = ''
+    hourly: list[WeatherHourlySlotSchema] = Field(default_factory=list)
     forecast: list[WeatherForecastDaySchema] = Field(default_factory=list)
     source_url: str | None = None
     refreshable: bool = True
+
+
+class LocationPermissionRequiredSchema(BaseModel):
+    type: Literal['location_permission_required'] = 'location_permission_required'
+    title: str = 'Location access needed'
+    reason: str = 'missing'
+    message: str = 'Enable location access so NexusAI can check live conditions and nearby results for your area without asking for your city.'
+    can_prompt_browser: bool = True
+    requested_query: str = ''
 
 
 class FinanceRowSchema(BaseModel):
@@ -88,6 +116,7 @@ _CARD_MODELS = {
     'weather': WeatherCardSchema,
     'finance': FinanceCardSchema,
     'live_news_brief': LiveNewsBriefSchema,
+    'location_permission_required': LocationPermissionRequiredSchema,
 }
 
 

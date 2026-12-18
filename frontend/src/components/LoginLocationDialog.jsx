@@ -25,7 +25,7 @@ export function clearLoginLocationSessionState() {
   }
 }
 
-async function queryGeolocationPermission() {
+export async function queryGeolocationPermission() {
   if (typeof navigator === 'undefined' || !navigator.geolocation) return 'unsupported';
   try {
     if (navigator.permissions && typeof navigator.permissions.query === 'function') {
@@ -38,7 +38,7 @@ async function queryGeolocationPermission() {
   return 'prompt';
 }
 
-function getBrowserPositionOnce() {
+export function getBrowserPositionOnce() {
   return new Promise((resolve, reject) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       reject({ code: 0, kind: 'unavailable', message: 'Browser geolocation is not supported on this device.' });
@@ -62,6 +62,62 @@ function getBrowserPositionOnce() {
       { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 }
     );
   });
+}
+
+const LOCATION_QUERY_RE = /\b(weather|temperature|forecast|rain(?:ing|fall)?|humidity|aqi|air\s+quality|near\s+me|nearby|around\s+me|close\s+to\s+me|local\s+news|now\s+tell\s+me|tell\s+me\s+now|what\s+about\s+now|umbrella)\b/i;
+
+export async function ensureOnDemandLocation(promptText, user, setUser) {
+  const perm = await queryGeolocationPermission();
+  if (!LOCATION_QUERY_RE.test(String(promptText || ''))) {
+    return perm;
+  }
+  const consent = user?.location_consent_status || 'unset';
+  if (perm === 'denied' && consent === 'granted') {
+    await api('auth/location/', 'POST', {
+      consent_status: 'denied',
+      permission_state: 'denied',
+    }).catch(() => {});
+    if (typeof setUser === 'function') {
+      setUser((prev) => (prev ? { ...prev, location_consent_status: 'denied', retain_precise_coordinates: false } : prev));
+    }
+    return 'denied';
+  }
+  if (perm === 'granted' && consent === 'granted') {
+    try {
+      const lastTs = Number(sessionStorage.getItem('nexus_loc_last_refresh') || '0');
+      const staleMs = 15 * 60 * 1000;
+      if (!lastTs || Date.now() - lastTs > staleMs) {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+        const coords = await getBrowserPositionOnce();
+        const res = await api('auth/location/', 'POST', {
+          consent_status: 'granted',
+          permission_state: 'granted',
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          accuracy_meters: coords.accuracy_meters,
+          captured_at: coords.captured_at,
+          timezone: tz,
+          refresh: true,
+        });
+        sessionStorage.setItem('nexus_loc_last_refresh', String(Date.now()));
+        if (res?.location_consent_status && typeof setUser === 'function') {
+          setUser((prev) => (prev ? { ...prev, location_consent_status: res.location_consent_status } : prev));
+        }
+      }
+    } catch (err) {
+      if (err?.kind === 'denied') {
+        await api('auth/location/', 'POST', {
+          consent_status: 'denied',
+          permission_state: 'denied',
+        }).catch(() => {});
+        if (typeof setUser === 'function') {
+          setUser((prev) => (prev ? { ...prev, location_consent_status: 'denied' } : prev));
+        }
+        return 'denied';
+      }
+    }
+  }
+  return perm;
 }
 
 export default function LoginLocationDialog({ user, onConsentSynced }) {
@@ -153,6 +209,7 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
       // If browser & user preference are BOTH already granted, capture once cleanly without interrupting
       if (detectedPerm === 'granted' && userConsent === 'granted') {
         try {
+          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
           const coords = await getBrowserPositionOnce();
           const res = await api('auth/location/', 'POST', {
             consent_status: 'granted',
@@ -161,8 +218,10 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
             longitude: coords.longitude,
             accuracy_meters: coords.accuracy_meters,
             captured_at: coords.captured_at,
+            timezone: tz,
             auth_method: authMethod,
           });
+          sessionStorage.setItem('nexus_loc_last_refresh', String(Date.now()));
           if (!cancelled && res?.location_consent_status) {
             onConsentSyncedRef.current?.(res);
           }
@@ -217,6 +276,7 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
     })();
 
     try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
       const coords = await getBrowserPositionOnce();
       const res = await api('auth/location/', 'POST', {
         consent_status: 'granted',
@@ -226,8 +286,10 @@ export default function LoginLocationDialog({ user, onConsentSynced }) {
         accuracy_meters: coords.accuracy_meters,
         captured_at: coords.captured_at,
         retain_precise_coordinates: retainPrecise,
+        timezone: tz,
         auth_method: authMethod,
       });
+      sessionStorage.setItem('nexus_loc_last_refresh', String(Date.now()));
       onConsentSyncedRef.current?.(res);
       const place = res?.location?.display_location;
       if (place) {

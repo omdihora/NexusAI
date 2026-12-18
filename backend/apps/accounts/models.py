@@ -328,6 +328,7 @@ class LoginLocation(models.Model):
     country_code = models.CharField(max_length=8, blank=True, db_index=True)
     postal_code = models.CharField(max_length=32, blank=True)
     display_location = models.CharField(max_length=255, blank=True)
+    timezone = models.CharField(max_length=64, blank=True, default='')
     geocode_provider = models.CharField(max_length=32, blank=True)
     is_unusual_location = models.BooleanField(default=False, db_index=True)
     unusual_reason = models.CharField(max_length=200, blank=True)

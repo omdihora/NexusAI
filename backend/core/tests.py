@@ -3015,3 +3015,180 @@ class LoginLocationAndGeoAnalyticsTests(TestCase):
         self.assertGreaterEqual(purge_res.json()['deleted_locations'], 1)
 
 
+class LocationContextIntegrationAndWeatherTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='wxlocusr',
+            email='wxlocusr@example.com',
+            password='StrongPassword123!',
+        )
+        UserProfile.objects.create(user=self.user, location_consent_status='granted')
+
+    def test_location_context_resolution_weather_nearby_followup_and_revocation(self):
+        from datetime import timedelta
+        from apps.accounts.models import LoginLocation
+        from services.location_service import resolve_user_location_context
+        from services.web_search.classifier import classify_search_need
+        from services.web_search.orchestrator import run_web_search_sync
+
+        # 1. Granted location resolves cleanly & hides precise coords from public metadata
+        loc = LoginLocation.objects.create(
+            user=self.user,
+            session_key='sess_live_1',
+            consent_status='granted',
+            permission_state='granted',
+            approx_latitude=23.02,
+            approx_longitude=72.57,
+            precise_latitude=23.02251,
+            precise_longitude=72.57136,
+            city='Ahmedabad',
+            state='Gujarat',
+            country='India',
+            timezone='Asia/Kolkata',
+            display_location='Ahmedabad, Gujarat, India',
+            captured_at=timezone.now(),
+        )
+
+        ctx = resolve_user_location_context(self.user, session_key='sess_live_1', browser_permission='granted')
+        self.assertTrue(ctx['authorized'])
+        self.assertEqual(ctx['city'], 'Ahmedabad')
+        self.assertEqual(ctx['timezone'], 'Asia/Kolkata')
+        self.assertAlmostEqual(ctx['internal_lat'], 23.02, places=2)
+
+        # 2. Browser permission denied or withdrawn immediately blocks stored location use
+        ctx_denied_browser = resolve_user_location_context(self.user, session_key='sess_live_1', browser_permission='denied')
+        self.assertFalse(ctx_denied_browser['authorized'])
+        self.assertEqual(ctx_denied_browser['reason'], 'browser_denied')
+        self.assertIsNone(ctx_denied_browser.get('internal_lat'))
+        self.assertNotIn('internal_lat', ctx_denied_browser)
+
+        # 3. Stale location (>24h old) is NOT assumed to be current physical location
+        LoginLocation.objects.filter(pk=loc.pk).update(
+            captured_at=timezone.now() - timedelta(hours=36),
+            created_at=timezone.now() - timedelta(hours=36),
+        )
+        ctx_stale = resolve_user_location_context(self.user, session_key='sess_live_1', browser_permission='granted')
+        self.assertFalse(ctx_stale['authorized'])
+        self.assertEqual(ctx_stale['reason'], 'stale')
+
+        # Refresh back to current timestamp
+        LoginLocation.objects.filter(pk=loc.pk).update(captured_at=timezone.now(), created_at=timezone.now())
+
+        # 4. Weather query without city uses authorized coordinates directly (7-day, hourly, sunrise/sunset) & omits precise lat/lon from LLM context
+        mock_wx = {
+            'place': 'Ahmedabad, Gujarat, India',
+            'latitude': 23.02,
+            'longitude': 72.57,
+            'timezone': 'Asia/Kolkata',
+            'observed_at': '2026-12-18T14:00',
+            'temperature_c': 28.4,
+            'feels_like_c': 27.9,
+            'humidity_pct': 41,
+            'precipitation_mm': 0.0,
+            'wind_kmh': 11.2,
+            'weather_code': 1,
+            'condition': 'Partly cloudy',
+            'icon_kind': 'partly-cloudy',
+            'sunrise': '07:11',
+            'sunset': '17:58',
+            'hourly': [
+                {'time': '14:00', 'temp_c': 28.4, 'rain_pct': 5, 'condition': 'Partly cloudy', 'icon_kind': 'partly-cloudy'},
+                {'time': '15:00', 'temp_c': 29.1, 'rain_pct': 5, 'condition': 'Clear sky', 'icon_kind': 'sun'},
+            ],
+            'us_aqi': 92,
+            'pm2_5': 31.4,
+            'daily_dates': ['2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24'],
+            'daily_max_c': [29.0, 29.5, 30.0, 28.8, 28.4, 29.2, 29.8],
+            'daily_min_c': [14.2, 14.5, 15.0, 14.0, 13.8, 14.1, 14.6],
+            'rain_prob_pct': [5, 0, 10, 5, 0, 0, 5],
+            'daily_weather_codes': [1, 0, 2, 1, 0, 0, 1],
+            'daily_sunrise': ['07:11'] * 7,
+            'daily_sunset': ['17:58'] * 7,
+            'source_url': 'https://open-meteo.com/en/docs#latitude=23.02&longitude=72.57',
+            'retrieved_at': timezone.now().isoformat(),
+        }
+        with patch('services.web_search.orchestrator.fetch_open_meteo_weather', return_value=mock_wx) as wx_mock:
+            b = run_web_search_sync(
+                'what is the weather today?',
+                user=self.user,
+                session_key='sess_live_1',
+                browser_permission='granted',
+                cache_bypass=True,
+            )
+        self.assertTrue(wx_mock.called)
+        self.assertEqual(b['intent'], 'weather')
+        self.assertEqual(len(b['rich_cards']), 1)
+        wx_card = b['rich_cards'][0]
+        self.assertEqual(wx_card['type'], 'weather')
+        self.assertEqual(len(wx_card['forecast']), 7)
+        self.assertEqual(len(wx_card['hourly']), 2)
+        self.assertEqual(wx_card['sunrise'], '07:11')
+        self.assertEqual(wx_card['sunset'], '17:58')
+        self.assertIn('Ahmedabad, Gujarat, India', b['context_prompt'])
+        self.assertNotIn('23.02251', b['context_prompt'])
+        self.assertNotIn('72.57136', b['context_prompt'])
+
+        # 5. Nearby places query ('restaurants near me') uses OSM provider with authorized context
+        mock_osm = {
+            'query_category': 'restaurant',
+            'area_label': 'Ahmedabad, Gujarat, India',
+            'places': [
+                {'name': 'Agashiye', 'category': 'Restaurant', 'address': 'Lal Darwaja, Ahmedabad', 'distance_km': 1.8},
+                {'name': 'Swati Snacks', 'category': 'Restaurant', 'address': 'Ellis Bridge, Ahmedabad', 'distance_km': 2.3},
+            ],
+            'attribution': 'OpenStreetMap contributors',
+            'retrieved_at': timezone.now().isoformat(),
+        }
+        with patch('services.web_search.orchestrator.fetch_nearby_places_osm', return_value=mock_osm):
+            nb = run_web_search_sync(
+                'restaurants near me',
+                user=self.user,
+                session_key='sess_live_1',
+                browser_permission='granted',
+                cache_bypass=True,
+            )
+        self.assertEqual(nb['intent'], 'local_places')
+        self.assertIn('Agashiye', nb['context_prompt'])
+        self.assertIn('Swati Snacks', nb['context_prompt'])
+
+        # 6. Follow-up 'now tell me' inherits previous weather topic accurately
+        cls_follow = classify_search_need(
+            'now tell me',
+            history=[
+                {'role': 'user', 'content': 'what is the weather today?'},
+                {'role': 'assistant', 'content': 'Please click Enable Location below so I can check your weather.'},
+            ],
+            use_ai_rewriter=False,
+        )
+        self.assertTrue(cls_follow['should_search'])
+        self.assertEqual(cls_follow['intent'], 'weather')
+
+        # 7. Denied consent emits 'location_permission_required' card for 'will it rain?'
+        self.user.profile.location_consent_status = 'denied'
+        self.user.profile.save(update_fields=['location_consent_status'])
+        b_denied = run_web_search_sync(
+            'will it rain?',
+            user=self.user,
+            session_key='sess_live_1',
+            browser_permission='denied',
+            cache_bypass=True,
+        )
+        self.assertTrue(b_denied.get('location_permission_required'))
+        self.assertEqual(b_denied['rich_cards'][0]['type'], 'location_permission_required')
+
+        # 8. Manual city override ('weather in Tokyo') still works cleanly even when device consent is denied
+        mock_tokyo = {**mock_wx, 'place': 'Tokyo, Tokyo, Japan', 'timezone': 'Asia/Tokyo', 'temperature_c': 11.5}
+        with patch('services.web_search.orchestrator.fetch_open_meteo_weather', return_value=mock_tokyo):
+            b_tokyo = run_web_search_sync(
+                'weather in Tokyo',
+                user=self.user,
+                session_key='sess_live_1',
+                browser_permission='denied',
+                cache_bypass=True,
+            )
+        self.assertFalse(b_tokyo.get('location_permission_required', False))
+        self.assertEqual(b_tokyo['rich_cards'][0]['type'], 'weather')
+        self.assertIn('Tokyo, Tokyo, Japan', b_tokyo['rich_cards'][0]['title'])
+
+
+

@@ -50,6 +50,11 @@ import {
 } from 'recharts';
 import LanguageSelector from '../components/LanguageSelector';
 import { NexusMark } from '../components/Brand';
+import {
+  ensureOnDemandLocation,
+  getBrowserPositionOnce,
+  queryGeolocationPermission,
+} from '../components/LoginLocationDialog';
 import MarkdownView from '../components/MarkdownView';
 import WebSearchResults from '../components/WebSearchResults';
 import { useAuth } from '../context/AuthContext';
@@ -103,7 +108,8 @@ export default function ChatWorkspace({
   onClearPrefill,
 }) {
   const { t } = useTranslation();
-  const { user } = useAuth();
+  const { user, setUser } = useAuth();
+  const [enablingLocationMsgId, setEnablingLocationMsgId] = useState(null);
   const hour = new Date().getHours();
   const greetingKey = hour < 12 ? 'chat.greetingMorning' : hour < 18 ? 'chat.greetingAfternoon' : 'chat.greetingEvening';
   const greeting = t(greetingKey, {
@@ -360,6 +366,8 @@ export default function ChatWorkspace({
       const controller = new AbortController();
       abortRef.current = controller;
 
+      const locationPerm = await ensureOnDemandLocation(raw, user, setUser);
+
       let acc = '';
       await streamConversationMessage(
         convId,
@@ -370,6 +378,7 @@ export default function ChatWorkspace({
           model_id: selectedModel,
           target_language: responseLanguage,
           search_mode: searchMode,
+          location_permission: locationPerm,
         },
         {
           onStatus: (st) => setSearchStatus(st),
@@ -631,10 +640,12 @@ export default function ChatWorkspace({
   const handleRefreshLiveCard = async (assistantMsg) => {
     if (!assistantMsg?.id) return;
     try {
+      const locationPerm = await queryGeolocationPermission();
       const data = await api('live/refresh/', 'POST', {
         conversation_id: activeConvId,
         message_id: assistantMsg.id,
         query: assistantMsg.routing_info?.corrected_query || '',
+        location_permission: locationPerm,
       });
       if (Array.isArray(data?.rich_cards) && data.rich_cards.length > 0) {
         setMessages((prev) =>
@@ -654,6 +665,60 @@ export default function ChatWorkspace({
       }
     } catch (e) {
       setError(e.message || 'Could not refresh live card right now.');
+    }
+  };
+
+  const handleEnableLocationForCard = async (assistantMsg, permCard) => {
+    if (!assistantMsg?.id || enablingLocationMsgId) return;
+    setEnablingLocationMsgId(assistantMsg.id);
+    setError('');
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+      const coords = await getBrowserPositionOnce();
+      const res = await api('auth/location/', 'POST', {
+        consent_status: 'granted',
+        permission_state: 'granted',
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        accuracy_meters: coords.accuracy_meters,
+        captured_at: coords.captured_at,
+        timezone: tz,
+        refresh: true,
+      });
+      try {
+        sessionStorage.setItem('nexus_loc_last_refresh', String(Date.now()));
+      } catch {
+        // ignore
+      }
+      if (typeof setUser === 'function') {
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                location_consent_status: res?.location_consent_status || 'granted',
+                retain_precise_coordinates: Boolean(res?.retain_precise_coordinates),
+              }
+            : prev
+        );
+      }
+      const origQuery = String(permCard?.requested_query || '').trim();
+      if (origQuery) {
+        await sendPrompt(origQuery);
+      } else {
+        await handleRefreshLiveCard(assistantMsg);
+      }
+    } catch (err) {
+      if (err?.kind === 'denied') {
+        await api('auth/location/', 'POST', {
+          consent_status: 'denied',
+          permission_state: 'denied',
+        }).catch(() => {});
+        setError('Browser location permission is blocked. Enable location in browser site settings or type your city name directly.');
+      } else {
+        setError(err?.message || 'Unable to access device location right now.');
+      }
+    } finally {
+      setEnablingLocationMsgId(null);
     }
   };
 
@@ -883,6 +948,8 @@ export default function ChatWorkspace({
                               cardMode="data"
                               showSources={false}
                               onRefreshCard={m.role === 'assistant' ? () => handleRefreshLiveCard(m) : null}
+                              onEnableLocation={m.role === 'assistant' ? (card) => handleEnableLocationForCard(m, card) : null}
+                              enablingLocation={enablingLocationMsgId === m.id}
                             />
                             <MarkdownView
                               content={showingTranslation ? tr.text : m.content}

@@ -2,12 +2,22 @@ import React, { useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Cloud,
+  CloudFog,
+  CloudLightning,
+  CloudRain,
+  CloudSnow,
   CloudSun,
+  Droplets,
   ExternalLink,
   FileText,
   Globe,
+  MapPin,
   Newspaper,
   RefreshCw,
+  Sun,
+  Sunrise,
+  Sunset,
   TrendingUp,
 } from 'lucide-react';
 
@@ -167,6 +177,16 @@ function TeamFlagBadge({ team }) {
   );
 }
 
+function WeatherIcon({ kind, className = 'w-4 h-4 text-[#7C3AED]' }) {
+  if (kind === 'sun') return <Sun className={className} />;
+  if (kind === 'cloud') return <Cloud className={className} />;
+  if (kind === 'fog') return <CloudFog className={className} />;
+  if (kind === 'rain') return <CloudRain className={className} />;
+  if (kind === 'snow') return <CloudSnow className={className} />;
+  if (kind === 'storm') return <CloudLightning className={className} />;
+  return <CloudSun className={className} />;
+}
+
 function RichCards({
   richCards,
   onFindSimilar,
@@ -174,6 +194,8 @@ function RichCards({
   refreshing,
   autoRefresh,
   onToggleAutoRefresh,
+  onEnableLocation,
+  enablingLocation,
 }) {
   if (!Array.isArray(richCards) || richCards.length === 0) return null;
 
@@ -216,45 +238,141 @@ function RichCards({
         if (card.type === 'image_gallery') {
           return <ImageGalleryCard key={`img-${idx}`} card={card} onFindSimilar={onFindSimilar} />;
         }
+        if (card.type === 'location_permission_required') {
+          return (
+            <div
+              key={`loc-${idx}`}
+              className="p-4 rounded-xl bg-white border border-[#DDD6FE] text-xs space-y-3 shadow-2xs"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-lg bg-[#F5F3FF] border border-[#DDD6FE] flex items-center justify-center shrink-0">
+                  <MapPin className="w-4 h-4 text-[#7C3AED]" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="font-semibold text-[#111827] text-sm">{card.title || 'Enable Location'}</div>
+                  <p className="text-[#4B5563] leading-relaxed">{card.message}</p>
+                </div>
+              </div>
+              {onEnableLocation && (
+                <div className="flex flex-wrap items-center gap-2 pl-11">
+                  <button
+                    type="button"
+                    disabled={enablingLocation}
+                    onClick={() => onEnableLocation(card)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold transition disabled:opacity-60"
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>{enablingLocation ? 'Requesting Location…' : 'Enable Location'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        }
         if (card.type === 'weather') {
           return (
             <div
               key={`wx-${idx}`}
-              className="p-4 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] text-xs space-y-2.5"
+              className="p-4 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] text-xs space-y-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-semibold flex items-center gap-1.5 text-[#111827]">
-                  <CloudSun className="w-4 h-4 text-[#7C3AED]" />
+                <div className="font-semibold flex items-center gap-1.5 text-[#111827] text-sm">
+                  <WeatherIcon kind={card.icon_kind} className="w-4 h-4 text-[#7C3AED]" />
                   <span>{card.title}</span>
+                  {card.condition && (
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[#4B5563]">
+                      {card.condition}
+                    </span>
+                  )}
                 </div>
                 {card.observed_at && (
                   <span className="text-[11px] text-[#6B7280]">
-                    Observed: {card.observed_at} ({card.timezone || 'local'})
+                    Updated {card.observed_at} ({card.timezone || 'local'})
                   </span>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-4">
-                <div className="text-2xl font-bold text-[#111827]">{card.temperature_c ?? '—'}°C</div>
-                <div className="text-xs text-[#6B7280] flex flex-wrap gap-3">
-                  <span>Feels like: <strong className="text-[#111827]">{card.feels_like_c ?? '—'}°C</strong></span>
-                  <span>Humidity: <strong className="text-[#111827]">{card.humidity_pct ?? '—'}%</strong></span>
+
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-white border border-[#E5E7EB] flex items-center justify-center shrink-0">
+                    <WeatherIcon kind={card.icon_kind} className="w-6 h-6 text-[#7C3AED]" />
+                  </div>
+                  <div>
+                    <div className="text-2xl font-bold text-[#111827] leading-tight">
+                      {card.temperature_c ?? '—'}°C
+                    </div>
+                    <div className="text-[11px] text-[#6B7280]">
+                      Feels like <strong className="text-[#111827]">{card.feels_like_c ?? '—'}°C</strong>
+                    </div>
+                  </div>
+                </div>
+                <div className="text-xs text-[#6B7280] flex flex-wrap gap-x-4 gap-y-1.5">
+                  <span className="inline-flex items-center gap-1">
+                    <Droplets className="w-3.5 h-3.5 text-[#7C3AED]" />
+                    Humidity: <strong className="text-[#111827]">{card.humidity_pct ?? '—'}%</strong>
+                  </span>
                   <span>Wind: <strong className="text-[#111827]">{card.wind_kmh ?? '—'} km/h</strong></span>
+                  {card.precipitation_mm != null && (
+                    <span>Precip: <strong className="text-[#111827]">{card.precipitation_mm} mm</strong></span>
+                  )}
                   {card.us_aqi != null && (
                     <span>AQI (US): <strong className="text-[#111827]">{card.us_aqi}</strong></span>
                   )}
+                  {card.sunrise && (
+                    <span className="inline-flex items-center gap-1">
+                      <Sunrise className="w-3.5 h-3.5 text-amber-500" />
+                      <strong className="text-[#111827]">{card.sunrise}</strong>
+                    </span>
+                  )}
+                  {card.sunset && (
+                    <span className="inline-flex items-center gap-1">
+                      <Sunset className="w-3.5 h-3.5 text-orange-500" />
+                      <strong className="text-[#111827]">{card.sunset}</strong>
+                    </span>
+                  )}
                 </div>
               </div>
-              {Array.isArray(card.forecast) && card.forecast.length > 0 && (
-                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#E5E7EB]">
-                  {card.forecast.map((d) => (
-                    <div key={d.date} className="p-2 rounded-lg bg-white border border-[#E5E7EB] text-[11px]">
-                      <div className="font-medium text-[#111827]">{d.date}</div>
-                      <div className="text-[#7C3AED] font-semibold">
-                        {d.max_c ?? '—'}° / {d.min_c ?? '—'}°C
+
+              {Array.isArray(card.hourly) && card.hourly.length > 0 && (
+                <div className="pt-2 border-t border-[#E5E7EB]">
+                  <div className="text-[11px] font-semibold text-[#4B5563] mb-1.5">Hourly Forecast</div>
+                  <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
+                    {card.hourly.map((h, hIdx) => (
+                      <div
+                        key={`${h.time}-${hIdx}`}
+                        className="min-w-[74px] p-2 rounded-lg bg-white border border-[#E5E7EB] flex flex-col items-center gap-1 text-center shrink-0"
+                      >
+                        <span className="text-[11px] text-[#6B7280] font-medium">{h.time}</span>
+                        <WeatherIcon kind={h.icon_kind} className="w-4 h-4 text-[#7C3AED]" />
+                        <span className="font-semibold text-[#111827]">{h.temp_c ?? '—'}°C</span>
+                        {h.rain_pct != null && (
+                          <span className="text-[10px] text-[#6B7280]">{h.rain_pct}% rain</span>
+                        )}
                       </div>
-                      {d.rain_pct != null && <div className="text-[#6B7280]">Rain: {d.rain_pct}%</div>}
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {Array.isArray(card.forecast) && card.forecast.length > 0 && (
+                <div className="pt-2 border-t border-[#E5E7EB]">
+                  <div className="text-[11px] font-semibold text-[#4B5563] mb-1.5">
+                    {card.forecast.length}-Day Forecast
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
+                    {card.forecast.map((d) => (
+                      <div key={d.date} className="p-2 rounded-lg bg-white border border-[#E5E7EB] text-[11px] space-y-0.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-medium text-[#111827]">{d.date.slice(5)}</span>
+                          <WeatherIcon kind={d.icon_kind} className="w-3.5 h-3.5 text-[#7C3AED]" />
+                        </div>
+                        <div className="text-[#7C3AED] font-semibold">
+                          {d.max_c ?? '—'}° / {d.min_c ?? '—'}°C
+                        </div>
+                        {d.rain_pct != null && <div className="text-[#6B7280]">Rain: {d.rain_pct}%</div>}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
               {renderRefreshControls(fmtShortTime(card.observed_at), false)}
@@ -426,6 +544,8 @@ export default function WebSearchResults({
   routingInfo = null,
   onFindSimilar = null,
   onRefreshCard = null,
+  onEnableLocation = null,
+  enablingLocation = false,
   showSources = false,
   cardMode = 'all',
 }) {
@@ -485,6 +605,8 @@ export default function WebSearchResults({
         richCards={richCards}
         onFindSimilar={onFindSimilar}
         onRefreshCard={onRefreshCard ? handleRefresh : null}
+        onEnableLocation={onEnableLocation}
+        enablingLocation={enablingLocation}
         refreshing={refreshing}
         autoRefresh={autoRefresh}
         onToggleAutoRefresh={() => {

@@ -21,9 +21,12 @@ from .providers import (
     _canonical_url,
     _credibility_score,
     _domain_of,
+    _extract_city_for_weather,
+    _wmo_label_and_icon,
     deduplicated_cached_search,
     fetch_and_extract_pages,
     fetch_fx_or_crypto_snapshot,
+    fetch_nearby_places_osm,
     fetch_open_meteo_weather,
     rank_and_deduplicate_sources,
     search_bing_news_rss,
@@ -107,16 +110,27 @@ def _build_rich_cards(
     providers_used: list[str] | None = None,
     rejected_outdated_count: int = 0,
     cache_hit: bool = False,
+    location_permission_card: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     cards = []
+    if location_permission_card:
+        cards.append(location_permission_card)
     if weather_data:
         forecast = []
+        d_codes = weather_data.get('daily_weather_codes') or []
+        d_sunr = weather_data.get('daily_sunrise') or []
+        d_suns = weather_data.get('daily_sunset') or []
         for idx, d in enumerate(weather_data.get('daily_dates', [])):
+            d_cond, d_icon = _wmo_label_and_icon(d_codes[idx] if idx < len(d_codes) else weather_data.get('weather_code'))
             forecast.append({
                 'date': d,
                 'max_c': weather_data['daily_max_c'][idx] if idx < len(weather_data.get('daily_max_c', [])) else None,
                 'min_c': weather_data['daily_min_c'][idx] if idx < len(weather_data.get('daily_min_c', [])) else None,
                 'rain_pct': weather_data['rain_prob_pct'][idx] if idx < len(weather_data.get('rain_prob_pct', [])) else None,
+                'condition': d_cond,
+                'icon_kind': d_icon,
+                'sunrise': d_sunr[idx] if idx < len(d_sunr) else '',
+                'sunset': d_suns[idx] if idx < len(d_suns) else '',
             })
         cards.append({
             'type': 'weather',
@@ -124,11 +138,18 @@ def _build_rich_cards(
             'temperature_c': weather_data.get('temperature_c'),
             'feels_like_c': weather_data.get('feels_like_c'),
             'humidity_pct': weather_data.get('humidity_pct'),
+            'precipitation_mm': weather_data.get('precipitation_mm'),
             'wind_kmh': weather_data.get('wind_kmh'),
+            'weather_code': weather_data.get('weather_code'),
+            'condition': weather_data.get('condition') or '',
+            'icon_kind': weather_data.get('icon_kind') or 'sun',
+            'sunrise': weather_data.get('sunrise') or '',
+            'sunset': weather_data.get('sunset') or '',
             'us_aqi': weather_data.get('us_aqi'),
             'pm2_5': weather_data.get('pm2_5'),
             'observed_at': weather_data.get('observed_at'),
             'timezone': weather_data.get('timezone'),
+            'hourly': weather_data.get('hourly') or [],
             'forecast': forecast,
             'source_url': weather_data.get('source_url'),
             'refreshable': True,
@@ -224,6 +245,8 @@ def _build_grounding_context(
     corrected_query: str = '',
     contradiction_notes: list[str] | None = None,
     clarification_question: str = '',
+    location_ctx: dict[str, Any] | None = None,
+    nearby_data: dict[str, Any] | None = None,
 ) -> str:
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     try:
@@ -259,21 +282,54 @@ def _build_grounding_context(
         for cn in contradiction_notes:
             lines.append(f'Source Notice: {cn}')
 
+    if location_ctx and location_ctx.get('authorized') and location_ctx.get('display_location'):
+        lines.append(
+            f"Authorized User Location Context (approximate only — never expose raw coordinates): "
+            f"{location_ctx['display_location']} (Timezone: {location_ctx.get('timezone') or user_timezone}). "
+            "Use this city automatically for weather, local news, and nearby queries without asking the user to repeat their city."
+        )
+
     if weather_data:
         aqi_str = f", US_AQI={weather_data['us_aqi']}, PM2.5={weather_data.get('pm2_5')}" if weather_data.get('us_aqi') is not None else ''
+        sun_str = f", Sunrise={weather_data.get('sunrise')}, Sunset={weather_data.get('sunset')}" if weather_data.get('sunrise') else ''
+        hr_parts = [
+            f"{h.get('time')}: {h.get('temp_c')}°C ({h.get('condition')}, rain {h.get('rain_pct')}%)"
+            for h in (weather_data.get('hourly') or [])[:6]
+        ]
+        hr_str = f" | Next Hours: {'; '.join(hr_parts)}" if hr_parts else ''
         fc_parts = []
         for idx, d in enumerate(weather_data.get('daily_dates') or []):
             mx = weather_data['daily_max_c'][idx] if idx < len(weather_data.get('daily_max_c') or []) else None
             mn = weather_data['daily_min_c'][idx] if idx < len(weather_data.get('daily_min_c') or []) else None
             rp = weather_data['rain_prob_pct'][idx] if idx < len(weather_data.get('rain_prob_pct') or []) else None
             fc_parts.append(f"{d}: {mn}–{mx}°C (rain {rp}%)")
-        fc_str = f" | Forecast: {'; '.join(fc_parts)}" if fc_parts else ''
-        lines.append(f"Open-Meteo Verified Weather ({weather_data['place']}): Temp={weather_data['temperature_c']}°C, FeelsLike={weather_data['feels_like_c']}°C, Humidity={weather_data['humidity_pct']}%, Wind={weather_data['wind_kmh']} km/h{aqi_str}, Observed={weather_data['observed_at']} ({weather_data['timezone']}){fc_str}.")
+        fc_str = f" | 7-Day Forecast: {'; '.join(fc_parts)}" if fc_parts else ''
+        lines.append(
+            f"Open-Meteo Verified Weather ({weather_data['place']}): Condition={weather_data.get('condition')}, "
+            f"Temp={weather_data['temperature_c']}°C, FeelsLike={weather_data['feels_like_c']}°C, "
+            f"Humidity={weather_data['humidity_pct']}%, Precipitation={weather_data.get('precipitation_mm', 0)} mm, "
+            f"Wind={weather_data['wind_kmh']} km/h{aqi_str}{sun_str}, Observed={weather_data['observed_at']} ({weather_data['timezone']}){hr_str}{fc_str}."
+        )
     elif intent == 'weather':
         lines.append(
-            'WEATHER LOCATION NEEDED: No city name was provided in the prompt and the user has not shared Login Location consent. '
-            'Politely ask which city they want live weather for (or mention enabling Login Location Permission in Settings → Privacy). '
-            'NEVER substitute an unrelated city from generic search articles!'
+            'LOCATION PERMISSION REQUIRED: User requested current-location weather without naming a city, '
+            'and authorized device location is unavailable/denied/stale. Do NOT ask them to manually type coordinates or substitute an unrelated city. '
+            'Briefly let them know an Enable Location button is shown in the chat so they can share location in one click, or they can name any city directly.'
+        )
+
+    if nearby_data and nearby_data.get('places'):
+        place_lines = [
+            f"- {p['name']} ({p['category']}) — {p['address']}" + (f" (~{p['distance_km']} km)" if p.get('distance_km') is not None else '')
+            for p in nearby_data['places']
+        ]
+        lines.append(
+            f"OpenStreetMap Verified Nearby {nearby_data.get('query_category', 'Places')} in {nearby_data.get('area_label')}:\n"
+            + '\n'.join(place_lines)
+        )
+    elif intent == 'local_places':
+        lines.append(
+            'LOCATION PERMISSION REQUIRED: User asked for nearby places without specifying a city and device location is not active. '
+            'Briefly mention the Enable Location button shown in chat or ask which neighborhood/city they want to search.'
         )
 
     if finance_data and finance_data.get('fx'):
@@ -377,6 +433,8 @@ def stream_web_search_pipeline(
     prior_image_cards: list[dict[str, Any]] | None = None,
     has_non_image_doc: bool = False,
     cache_bypass: bool = False,
+    session_key: str = '',
+    browser_permission: str = '',
 ) -> Iterator[dict[str, Any]]:
     """
     Yields real-time execution status events (`phase`, `detail`, ...) and finally yields
@@ -384,6 +442,7 @@ def stream_web_search_pipeline(
     """
     from services.image_search.analyzer import detect_image_search_intent
     from services.image_search.service import IMAGE_RETRIEVAL_SYSTEM_RULES, execute_image_search
+    from services.location_service import resolve_user_location_context
 
     cfg = get_search_config()
     eff_mode = (search_mode or cfg['default_search_mode'] or 'auto').strip().lower()
@@ -392,20 +451,23 @@ def stream_web_search_pipeline(
     elif eff_mode == 'auto' and not cfg['enable_auto_search']:
         eff_mode = 'off'
 
-    user_tz = ''
-    user_city_hint = ''
-    try:
-        user_tz = getattr(getattr(user, 'profile', None), 'timezone', '') or ''
-        if (not user_tz or user_tz == 'UTC') and user and getattr(user, 'is_authenticated', False):
-            from apps.accounts.models import LoginLocation, UserSession
-            sess = UserSession.objects.filter(user=user, status='active').exclude(timezone__in=('', 'UTC', 'Unknown')).order_by('-last_active_at').first()
-            if sess:
-                user_tz = sess.timezone
-            ll = LoginLocation.objects.filter(user=user, consent_status='granted').order_by('-created_at').first()
-            if ll:
-                user_city_hint = ll.city or ll.district or ll.state or ''
-    except Exception:
-        pass
+    loc_ctx = resolve_user_location_context(
+        user,
+        session_key=session_key,
+        browser_permission=browser_permission,
+    )
+    user_tz = loc_ctx.get('timezone') or ''
+    user_city_hint = loc_ctx.get('city') or '' if loc_ctx.get('authorized') else ''
+    if not user_tz or user_tz == 'UTC':
+        try:
+            user_tz = getattr(getattr(user, 'profile', None), 'timezone', '') or ''
+            if (not user_tz or user_tz == 'UTC') and user and getattr(user, 'is_authenticated', False):
+                from apps.accounts.models import UserSession
+                sess = UserSession.objects.filter(user=user, status='active').exclude(timezone__in=('', 'UTC', 'Unknown')).order_by('-last_active_at').first()
+                if sess:
+                    user_tz = sess.timezone
+        except Exception:
+            pass
     user_tz = user_tz or 'UTC'
 
     img_decision = (
@@ -566,6 +628,75 @@ def stream_web_search_pipeline(
         queries = [f'{user_city_hint} news {datetime.datetime.now(datetime.timezone.utc).strftime("%d %b %Y")}'] + queries[:1]
     urls = decision['urls'] if cfg['enable_url_analysis'] else []
 
+    explicit_city_in_q = _extract_city_for_weather(corrected_query or query) if intent in ('weather', 'local_places', 'news_politics') else ''
+    is_local_news_req = bool(
+        intent == 'news_politics'
+        and re.search(r'\b(local\s+news|news\s+near\s+me|around\s+me|my\s+city\s+news|near\s+me)\b', query, re.I)
+        and not explicit_city_in_q
+    )
+    needs_current_device_loc = (
+        (intent == 'weather' and not explicit_city_in_q)
+        or (intent == 'local_places' and not re.search(r'\bin\s+[A-Za-z]{2,}\b', query, re.I))
+        or is_local_news_req
+    )
+
+    if needs_current_device_loc and not loc_ctx.get('authorized'):
+        reason_code = loc_ctx.get('reason') or 'missing'
+        if reason_code == 'stale':
+            perm_msg = 'Your previous login location is outdated. Click Enable Location below to refresh your current area or type any city name.'
+        elif reason_code == 'denied':
+            perm_msg = 'Location sharing is currently turned off. Click Enable Location below to share your area or enter any city name manually.'
+        elif reason_code == 'browser_denied':
+            perm_msg = 'Browser location permission is blocked. Enable location in browser site settings (or click Enable Location after allowing) or enter any city name manually.'
+        else:
+            perm_msg = 'Allow location access so NexusAI can fetch live weather, local news, and nearby places automatically without asking for your city.'
+        perm_card = validate_rich_card({
+            'type': 'location_permission_required',
+            'title': 'Enable Location for Live Local Results',
+            'reason': reason_code,
+            'message': perm_msg,
+            'can_prompt_browser': reason_code != 'browser_denied',
+            'requested_query': query[:160],
+        })
+        ctx_prompt = _build_grounding_context(
+            intent=intent,
+            queries=[],
+            citations=[],
+            grounding_summary='',
+            weather_data=None,
+            finance_data=None,
+            user_timezone=user_tz,
+            corrected_query=corrected_query if corrected_query != query else '',
+            location_ctx=loc_ctx,
+            nearby_data=None,
+        )
+        yield {
+            'type': 'bundle',
+            'bundle': {
+                'used_search': True,
+                'search_mode': eff_mode,
+                'intent': intent,
+                'reason': f'Location permission required ({reason_code}).',
+                'corrected_query': corrected_query,
+                'queries': [],
+                'providers_used': [],
+                'citations': [],
+                'rich_cards': [perm_card] if perm_card else [],
+                'context_prompt': ctx_prompt,
+                'cache_hit': False,
+                'duration_ms': int((time.monotonic() - t0) * 1000),
+                'location_permission_required': True,
+                'diagnostics': {
+                    'original_query': query,
+                    'corrected_query': corrected_query,
+                    'detected_intent': intent,
+                    'providers_used': [],
+                    'validation_outcome': f'location_{reason_code}',
+                },
+            },
+        }
+        return
+
     yield {
         'type': 'status',
         'phase': 'Fetching Live News' if intent == 'news_politics' else 'Searching the Web',
@@ -577,6 +708,9 @@ def stream_web_search_pipeline(
         'urls': urls,
     }
 
+    loc_cache_tag = ''
+    if intent in ('weather', 'local_places', 'news_politics') and loc_ctx.get('authorized'):
+        loc_cache_tag = f"{user_city_hint}:{round(float(loc_ctx['internal_lat']), 2) if loc_ctx.get('internal_lat') is not None else ''}:{round(float(loc_ctx['internal_lon']), 2) if loc_ctx.get('internal_lon') is not None else ''}"
     raw_cache_seed = json.dumps({
         'intent': intent,
         'q': queries,
@@ -584,10 +718,10 @@ def stream_web_search_pipeline(
         'cat': news_category,
         'fw': freshness_window,
         'tz': user_tz if intent in ('date_time', 'weather') else '',
-        'uc': user_city_hint if intent in ('weather', 'news_politics') else '',
+        'uc': loc_cache_tag,
         'g': bool(cfg['enable_google_grounding'] and not skip_google_grounding),
     }, sort_keys=True)
-    cache_key = 'nexus:websearch:res:v10:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
+    cache_key = 'nexus:websearch:res:v11:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
     effective_ttl = min(45, cfg['cache_ttl_seconds']) if intent in ('sports', 'weather', 'finance_crypto', 'date_time', 'news_politics') else cfg['cache_ttl_seconds']
 
     def _within_provider_daily_quota(provider_tag: str, limit: int) -> bool:
@@ -606,12 +740,15 @@ def stream_web_search_pipeline(
         gg_diag_local: dict[str, Any] = {'status': 'skipped' if skip_google_grounding else 'not_run', 'http_status': None}
         weather_local = None
         finance_local = None
+        nearby_local = None
 
         futs: dict[str, Any] = {}
         if include_specialists and urls:
             futs['url_direct'] = _ORCH_EXEC.submit(fetch_and_extract_pages, urls, min(6.0, float(cfg['timeout_seconds'])))
-        if include_specialists and intent == 'weather' and batch_queries:
-            futs['open_meteo'] = _ORCH_EXEC.submit(fetch_open_meteo_weather, corrected_query or query, 4.2, user)
+        if include_specialists and intent == 'weather':
+            futs['open_meteo'] = _ORCH_EXEC.submit(fetch_open_meteo_weather, corrected_query or query, 4.5, user, loc_ctx)
+        if include_specialists and intent == 'local_places':
+            futs['nearby_osm'] = _ORCH_EXEC.submit(fetch_nearby_places_osm, corrected_query or query, loc_ctx, 4.5)
         if include_specialists and intent == 'finance_crypto':
             futs['finance_api'] = _ORCH_EXEC.submit(fetch_fx_or_crypto_snapshot, corrected_query or query, 4.2)
         if include_specialists and intent == 'sports':
@@ -624,9 +761,9 @@ def stream_web_search_pipeline(
                 freshness_window,
                 4.2,
             )
-        if batch_queries and intent != 'date_time':
+        if batch_queries and intent not in ('date_time', 'weather', 'local_places'):
             futs['bing_news_rss'] = _ORCH_EXEC.submit(search_bing_news_rss, batch_queries[:2], cfg['max_results'], 4.2)
-        if cfg['enable_ddgs'] and batch_queries:
+        if cfg['enable_ddgs'] and batch_queries and intent not in ('weather', 'local_places'):
             if intent == 'news_politics':
                 ddgs_tl = {'1h': 'd', '24h': 'd', '7d': 'w', '30d': 'm'}.get(freshness_window, 'd')
                 futs['ddgs'] = _ORCH_EXEC.submit(
@@ -644,11 +781,11 @@ def stream_web_search_pipeline(
                     cfg['max_results'],
                     intent in ('sports', 'finance_crypto', 'tech_software'),
                 )
-        if cfg['tavily_configured'] and batch_queries and _within_provider_daily_quota('tavily', cfg['daily_tavily_free_limit']):
+        if cfg['tavily_configured'] and batch_queries and intent not in ('weather', 'local_places') and _within_provider_daily_quota('tavily', cfg['daily_tavily_free_limit']):
             futs['tavily'] = _ORCH_EXEC.submit(search_tavily, batch_queries, cfg['max_results'], 4.5)
-        if include_specialists and cfg['enable_google_grounding'] and not skip_google_grounding and batch_queries and intent != 'date_time' and _within_provider_daily_quota('google_grounding', cfg['daily_google_grounding_free_limit']):
+        if include_specialists and cfg['enable_google_grounding'] and not skip_google_grounding and batch_queries and intent not in ('date_time', 'weather', 'local_places') and _within_provider_daily_quota('google_grounding', cfg['daily_google_grounding_free_limit']):
             futs['google_grounding'] = _ORCH_EXEC.submit(search_gemini_google_grounding, batch_queries[0], 5.2, gg_diag_local)
-        elif include_specialists and intent != 'date_time':
+        elif include_specialists and intent not in ('date_time', 'weather', 'local_places'):
             gg_diag_local['status'] = 'disabled_or_quota_cap'
 
         if futs:
@@ -700,8 +837,8 @@ def stream_web_search_pipeline(
                     'url': weather_local['source_url'],
                     'canonical_url': _canonical_url(weather_local['source_url']),
                     'domain': 'open-meteo.com',
-                    'snippet': f"{weather_local['temperature_c']}°C, humidity {weather_local['humidity_pct']}%, wind {weather_local['wind_kmh']} km/h",
-                    'extracted_text': f"Live Open-Meteo telemetry for {weather_local['place']}: Temperature {weather_local['temperature_c']}°C, Feels like {weather_local['feels_like_c']}°C.",
+                    'snippet': f"{weather_local.get('condition') or ''} · {weather_local['temperature_c']}°C, humidity {weather_local['humidity_pct']}%, wind {weather_local['wind_kmh']} km/h",
+                    'extracted_text': f"Live Open-Meteo telemetry for {weather_local['place']}: Condition {weather_local.get('condition')}, Temperature {weather_local['temperature_c']}°C, Feels like {weather_local['feels_like_c']}°C.",
                     'published_at': weather_local.get('observed_at', ''),
                     'retrieved_at': weather_local['retrieved_at'],
                     'provider': 'open_meteo',
@@ -709,6 +846,25 @@ def stream_web_search_pipeline(
                     'credibility_score': 1.0,
                     'query': corrected_query,
                 })
+
+        if 'nearby_osm' in futs:
+            nearby_local = _fut_val('nearby_osm')
+            if nearby_local and nearby_local.get('places'):
+                providers_used_local.append('openstreetmap_nominatim')
+                for pl in nearby_local['places'][:4]:
+                    raw_sources_local.append({
+                        'title': f"{pl['name']} ({pl['category']})",
+                        'url': 'https://www.openstreetmap.org/',
+                        'canonical_url': 'https://www.openstreetmap.org/',
+                        'domain': 'openstreetmap.org',
+                        'snippet': f"{pl['address']}" + (f" · ~{pl['distance_km']} km" if pl.get('distance_km') is not None else ''),
+                        'published_at': t_now,
+                        'retrieved_at': t_now,
+                        'provider': 'openstreetmap_nominatim',
+                        'credibility': 'high',
+                        'credibility_score': 0.9,
+                        'query': corrected_query,
+                    })
 
         if 'finance_api' in futs:
             finance_local = _fut_val('finance_api')
@@ -802,6 +958,7 @@ def stream_web_search_pipeline(
             'google_grounding_diag': gg_diag_local,
             'weather_data': weather_local,
             'finance_data': finance_local,
+            'nearby_data': nearby_local,
         }
 
     if cache_bypass:
@@ -981,6 +1138,8 @@ def stream_web_search_pipeline(
         user_timezone=user_tz,
         corrected_query=corrected_query if corrected_query != query else '',
         contradiction_notes=val_report.get('contradiction_notes'),
+        location_ctx=loc_ctx,
+        nearby_data=raw_bundle.get('nearby_data'),
     )
     if image_bundle and image_bundle.get('context_prompt'):
         context_prompt = f"{context_prompt}\n\n{IMAGE_RETRIEVAL_SYSTEM_RULES}\n\n{image_bundle['context_prompt']}"
@@ -988,7 +1147,7 @@ def stream_web_search_pipeline(
     dur_ms = int((time.monotonic() - t0) * 1000)
     validation_outcome = (
         'verified_live'
-        if (val_report['has_live_evidence'] or raw_bundle.get('weather_data') or raw_bundle.get('finance_data'))
+        if (val_report['has_live_evidence'] or raw_bundle.get('weather_data') or raw_bundle.get('finance_data') or (raw_bundle.get('nearby_data') or {}).get('places'))
         else ('valid_recent' if citations else 'no_valid_sources')
     )
     diagnostics = {
@@ -1067,8 +1226,8 @@ def stream_web_search_pipeline(
         model_id=selected_model or selected_provider,
         bundle=bundle,
         duration_ms=dur_ms,
-        success=bool(citations or raw_bundle.get('grounding_summary') or raw_bundle.get('weather_data') or raw_bundle.get('finance_data') or intent == 'date_time'),
-        err='' if (citations or raw_bundle.get('grounding_summary') or intent == 'date_time') else 'No external web results returned',
+        success=bool(citations or raw_bundle.get('grounding_summary') or raw_bundle.get('weather_data') or raw_bundle.get('finance_data') or (raw_bundle.get('nearby_data') or {}).get('places') or intent == 'date_time'),
+        err='' if (citations or raw_bundle.get('grounding_summary') or raw_bundle.get('weather_data') or (raw_bundle.get('nearby_data') or {}).get('places') or intent == 'date_time') else 'No external web results returned',
     )
     yield {'type': 'bundle', 'bundle': bundle}
 
@@ -1086,6 +1245,8 @@ def run_web_search_sync(
     prior_image_cards: list[dict[str, Any]] | None = None,
     has_non_image_doc: bool = False,
     cache_bypass: bool = False,
+    session_key: str = '',
+    browser_permission: str = '',
 ) -> dict[str, Any]:
     final = {}
     for evt in stream_web_search_pipeline(
@@ -1100,6 +1261,8 @@ def run_web_search_sync(
         prior_image_cards=prior_image_cards,
         has_non_image_doc=has_non_image_doc,
         cache_bypass=cache_bypass,
+        session_key=session_key,
+        browser_permission=browser_permission,
     ):
         if evt.get('type') == 'bundle':
             final = evt['bundle']

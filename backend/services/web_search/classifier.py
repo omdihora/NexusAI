@@ -32,6 +32,9 @@ INTENT_CLUSTERS = [
     ('weather', 0.95, [
         re.compile(r'\b(weather|temperature|forecast|rain(?:ing|fall)?|humidity|aqi|air\s+quality|pollution|monsoon|cyclone|heatwave|climate\s+in|mausam|ता.?मान|मौसम|હવામાન|વરસાદ)\b', re.I),
     ]),
+    ('local_places', 0.94, [
+        re.compile(r'\b(?:restaurants?|hospitals?|clinics?|cafes?|coffee\s+shops?|pharmacies|chemist|atms?|banks?|hotels?|petrol\s+pumps?|gas\s+stations?|ev\s+chargers?|parks?|malls?|gyms?|places?)\s+(?:near\s+me|nearby|around\s+me|close\s+to\s+me|in\s+my\s+area)|\bnearby\s+(?:restaurants?|hospitals?|clinics?|cafes?|pharmacies|atms?|hotels?|parks?|medical)\b', re.I),
+    ]),
     ('sports', 0.94, [
         re.compile(r'\b(score(?:card|s)?|match(?:es)?|vs\.?|fixture|schedule|points\s+table|standings|ipl|bcci|icc|world\s+cup|cricket|football|soccer|premier\s+league|champions\s+league|nba|f1|formula\s+1|tennis|wimbledon|olympics|wickets?|runs?|goal(?:s)?|won\s+yesterday|who\s+won|who\s+is\s+(?:batting|bowling)|batting|bowling|innings|overs?|run\s*rate|crr|rrr|partnership|toss|trail\s+by|lead\s+by|स्कोर|मैच|ક્રિકેટ|સ્કોર)\b', re.I),
     ]),
@@ -62,7 +65,7 @@ INTENT_CLUSTERS = [
 ]
 
 FOLLOWUP_HINT_RE = re.compile(
-    r'\b(what\s+about|how\s+about|and\s+(?:their|his|her|its|today|tomorrow)|who\s+(?:won|leads?|is\s+#?1|is\s+batting|is\s+bowling)|score\s+now|what\s+is\s+the\s+score|latest\s+update|more\s+details?|verify|check\s+(?:online|again|sources?)|in\s+india|price\s+now|their\s+next)\b',
+    r'\b(what\s+about|how\s+about|now\s+tell\s+me|tell\s+me\s+now|what\s+about\s+now|check\s+now|try\s+again|tell\s+me\s+today|and\s+(?:their|his|her|its|today|tomorrow)|who\s+(?:won|leads?|is\s+#?1|is\s+batting|is\s+bowling)|score\s+now|what\s+is\s+the\s+score|latest\s+update|more\s+details?|verify|check\s+(?:online|again|sources?)|in\s+india|price\s+now|their\s+next)\b',
     re.I,
 )
 
@@ -82,19 +85,24 @@ def extract_urls_from_text(text: str) -> list[str]:
 def _extract_prior_context_topic(history: list[dict] | None) -> str:
     if not history:
         return ''
-    vague_re = re.compile(r'^(?:current\s+match|what\s+is\s+the\s+score(?:\s+now)?|who\s+is\s+(?:batting|bowling)|what\s+happened\s+today|give\s+me\s+the\s+latest\s+update)\??$', re.I)
+    vague_re = re.compile(
+        r'^(?:current\s+match|what\s+is\s+the\s+score(?:\s+now)?|who\s+is\s+(?:batting|bowling)|'
+        r'what\s+happened\s+today|give\s+me\s+the\s+latest\s+update|now\s+tell\s+me|tell\s+me\s+now|what\s+about\s+now)\??$',
+        re.I,
+    )
     for item in reversed(history[-6:]):
-        role = item.get('role')
-        txt = ' '.join(str(item.get('content') or '').split()).strip()
-        if not txt or len(txt) <= 8:
+        if item.get('role') != 'user':
             continue
-        if role == 'user' and not vague_re.match(txt):
+        txt = ' '.join(str(item.get('content') or '').split()).strip()
+        if txt and len(txt) > 8 and not vague_re.match(txt):
             return txt[:140]
-        if role == 'assistant':
-            # Capture first meaningful line/match title from assistant reply when resolving follow-ups
-            first_line = txt.split('.')[0][:140]
-            if first_line and not first_line.lower().startswith(('i am unable', 'i cannot')):
-                return first_line
+    for item in reversed(history[-6:]):
+        if item.get('role') != 'assistant':
+            continue
+        txt = ' '.join(str(item.get('content') or '').split()).strip()
+        first_line = txt.split('.')[0][:140] if txt else ''
+        if first_line and not first_line.lower().startswith(('i am unable', 'i cannot', 'i do not have')):
+            return first_line
     return ''
 
 
@@ -259,6 +267,18 @@ def classify_search_need(
         best_conf = 0.92
         matched_signals.append('sports_news_override')
 
+    # Contextual follow-up inheritance before triggering slow external AI disambiguation
+    prior_topic = _extract_prior_context_topic(history)
+    if best_intent in ('general_web', 'freshness_signals') and prior_topic and FOLLOWUP_HINT_RE.search(raw_text):
+        for intent_name, weight, patterns in INTENT_CLUSTERS:
+            if any(pat.search(prior_topic) for pat in patterns):
+                best_intent = intent_name
+                best_conf = round(max(0.86, weight - 0.05), 2)
+                matched_signals.append(f'followup:{intent_name}')
+                corrected_text = f'{raw_text} ({prior_topic[:80]})' if best_intent in ('weather', 'local_places', 'news_politics') else corrected_text
+                probe = f'{raw_text} {corrected_text}'
+                break
+
     # Skip slow external AI rewriter whenever deterministic intent is already high-confidence & clean
     # (saves ~700-1300ms per query!). Reserve AI rewriter for short/ambiguous/vague queries.
     obvious_static = best_conf < 0.86 and any(p.search(raw_text) for p in STATIC_SKIP_RE)
@@ -413,15 +433,6 @@ def classify_search_need(
             'rewriter_provider': rewriter_used,
             'reason': 'Question targets uploaded documents.',
         }
-
-    prior_topic = _extract_prior_context_topic(history)
-    if best_conf == 0.0 and prior_topic and FOLLOWUP_HINT_RE.search(raw_text):
-        for intent_name, weight, patterns in INTENT_CLUSTERS:
-            if any(pat.search(prior_topic) for pat in patterns):
-                best_intent = intent_name
-                best_conf = round(max(0.76, weight - 0.1), 2)
-                matched_signals.append(f'followup:{intent_name}')
-                break
 
     if best_conf == 0.0 and re.search(
         r'\b(?:who\s+is\s+(?:the\s+)?(?:ceo|founder|owner|winner|coach|captain|author|director)\s+of|latest\s+\w+|top\s+\d+\s+\w+\s+in\s+202\d|does\s+\w+\s+support|is\s+\w+\s+still\s+(?:open|free|available|alive|running))\b',

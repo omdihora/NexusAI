@@ -140,7 +140,34 @@ _WEATHER_NON_CITY_WORDS = {
     'humidity', 'aqi', 'air', 'quality', 'pollution', 'today', 'now', 'tomorrow', 'tonight', 'here',
     'outside', 'my', 'local', 'area', 'city', 'location', 'near', 'me', 'in', 'at', 'of', 'for',
     'please', 'tell', 'show', 'give', 'check', 'how', 'like', 'condition', 'conditions', 'climate',
+    'will', 'it', 'be', 'do', 'does', 'need', 'umbrella', 'warm', 'cold', 'hot', 'wind', 'windy',
+    'sunny', 'cloudy', 'week', 'weekly', 'hourly', 'sunrise', 'sunset', 'this', 'right', 'and',
+    'or', 'can', 'you', 'get', 'fetch', 'about', 'around', 'there', 'going', 'to', 'expect', 'expected',
 }
+
+
+def _wmo_label_and_icon(code: Any) -> tuple[str, str]:
+    try:
+        c = int(code)
+    except Exception:
+        return 'Clear', 'sun'
+    if c == 0:
+        return 'Clear sky', 'sun'
+    if c in (1, 2):
+        return 'Partly cloudy', 'partly-cloudy'
+    if c == 3:
+        return 'Overcast', 'cloud'
+    if c in (45, 48):
+        return 'Foggy', 'fog'
+    if c in (51, 53, 55, 56, 57):
+        return 'Drizzle', 'rain'
+    if c in (61, 63, 65, 66, 67, 80, 81, 82):
+        return 'Rain', 'rain'
+    if c in (71, 73, 75, 77, 85, 86):
+        return 'Snow', 'snow'
+    if c in (95, 96, 99):
+        return 'Thunderstorm', 'storm'
+    return 'Partly cloudy', 'partly-cloudy'
 
 
 def _extract_city_for_weather(query: str) -> str:
@@ -164,30 +191,39 @@ def _get_consented_user_coords(user) -> tuple[float, float, str] | None:
     if not user or not getattr(user, 'is_authenticated', False):
         return None
     try:
-        from apps.accounts.models import LoginLocation
-        loc = (
-            LoginLocation.objects.filter(
-                user=user,
-                consent_status='granted',
-                approx_latitude__isnull=False,
-                approx_longitude__isnull=False,
-            )
-            .order_by('-created_at')
-            .first()
-        )
-        if loc:
-            lbl = loc.display_location or ', '.join(x for x in (loc.city or loc.district, loc.state, loc.country) if x)
-            return float(loc.approx_latitude), float(loc.approx_longitude), lbl
+        from services.location_service import resolve_user_location_context
+        ctx = resolve_user_location_context(user)
+        if ctx.get('authorized') and ctx.get('internal_lat') is not None and ctx.get('internal_lon') is not None:
+            return float(ctx['internal_lat']), float(ctx['internal_lon']), str(ctx.get('display_location') or '')
     except Exception:
         pass
     return None
 
 
-def fetch_open_meteo_weather(query: str, timeout_s: float = 8.0, user=None) -> dict[str, Any] | None:
+def fetch_open_meteo_weather(
+    query: str,
+    timeout_s: float = 8.0,
+    user=None,
+    location_ctx: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     if is_circuit_open('open_meteo'):
         return None
     city = _extract_city_for_weather(query)
-    consented_coords = None if city else _get_consented_user_coords(user)
+    consented_coords: tuple[float, float, str] | None = None
+    if not city:
+        if location_ctx is not None:
+            if (
+                location_ctx.get('authorized')
+                and location_ctx.get('internal_lat') is not None
+                and location_ctx.get('internal_lon') is not None
+            ):
+                consented_coords = (
+                    float(location_ctx['internal_lat']),
+                    float(location_ctx['internal_lon']),
+                    str(location_ctx.get('display_location') or location_ctx.get('city') or ''),
+                )
+        else:
+            consented_coords = _get_consented_user_coords(user)
     if not city and not consented_coords:
         return None
     try:
@@ -214,10 +250,11 @@ def fetch_open_meteo_weather(query: str, timeout_s: float = 8.0, user=None) -> d
                 params={
                     'latitude': lat,
                     'longitude': lon,
-                    'current': 'temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code',
-                    'daily': 'temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+                    'current': 'temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,wind_speed_10m,weather_code',
+                    'hourly': 'temperature_2m,precipitation_probability,weather_code',
+                    'daily': 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset',
                     'timezone': 'auto',
-                    'forecast_days': 3,
+                    'forecast_days': 7,
                 },
             )
             if wx.status_code != 200:
@@ -225,6 +262,7 @@ def fetch_open_meteo_weather(query: str, timeout_s: float = 8.0, user=None) -> d
                 return None
             wdata = wx.json() or {}
             curr = wdata.get('current') or {}
+            hourly = wdata.get('hourly') or {}
             daily = wdata.get('daily') or {}
 
             aqi_val = None
@@ -242,29 +280,194 @@ def fetch_open_meteo_weather(query: str, timeout_s: float = 8.0, user=None) -> d
             except Exception:
                 pass
 
+            obs_time = str(curr.get('time', ''))
+            obs_hour_prefix = obs_time[:13] if len(obs_time) >= 13 else ''
+            h_times = hourly.get('time') or []
+            h_temps = hourly.get('temperature_2m') or []
+            h_rain = hourly.get('precipitation_probability') or []
+            h_codes = hourly.get('weather_code') or []
+            start_idx = 0
+            if obs_hour_prefix:
+                for idx, ht in enumerate(h_times):
+                    if str(ht)[:13] >= obs_hour_prefix:
+                        start_idx = idx
+                        break
+            hourly_slots: list[dict[str, Any]] = []
+            for idx in range(start_idx, min(start_idx + 8, len(h_times))):
+                ht_str = str(h_times[idx])
+                hh_mm = ht_str.split('T')[1][:5] if 'T' in ht_str else ht_str[-5:]
+                h_cond, h_icon = _wmo_label_and_icon(h_codes[idx] if idx < len(h_codes) else None)
+                hourly_slots.append({
+                    'time': hh_mm,
+                    'temp_c': h_temps[idx] if idx < len(h_temps) else None,
+                    'rain_pct': h_rain[idx] if idx < len(h_rain) else None,
+                    'condition': h_cond,
+                    'icon_kind': h_icon,
+                })
+
+            cond_label, icon_kind = _wmo_label_and_icon(curr.get('weather_code'))
+            sunrises = daily.get('sunrise') or []
+            sunsets = daily.get('sunset') or []
+            d_codes = daily.get('weather_code') or []
+
             record_provider_outcome('open_meteo', True)
             return {
                 'place': place or f'{round(lat, 2)}, {round(lon, 2)}',
                 'latitude': lat,
                 'longitude': lon,
                 'timezone': wdata.get('timezone', ''),
-                'observed_at': curr.get('time', ''),
+                'observed_at': obs_time,
                 'temperature_c': curr.get('temperature_2m'),
                 'feels_like_c': curr.get('apparent_temperature'),
                 'humidity_pct': curr.get('relative_humidity_2m'),
+                'precipitation_mm': curr.get('precipitation'),
                 'wind_kmh': curr.get('wind_speed_10m'),
                 'weather_code': curr.get('weather_code'),
+                'condition': cond_label,
+                'icon_kind': icon_kind,
+                'sunrise': str(sunrises[0]).split('T')[-1][:5] if sunrises else '',
+                'sunset': str(sunsets[0]).split('T')[-1][:5] if sunsets else '',
+                'hourly': hourly_slots,
                 'us_aqi': aqi_val,
                 'pm2_5': pm25_val,
-                'daily_dates': daily.get('time', [])[:3],
-                'daily_max_c': daily.get('temperature_2m_max', [])[:3],
-                'daily_min_c': daily.get('temperature_2m_min', [])[:3],
-                'rain_prob_pct': daily.get('precipitation_probability_max', [])[:3],
+                'daily_dates': daily.get('time', [])[:7],
+                'daily_max_c': daily.get('temperature_2m_max', [])[:7],
+                'daily_min_c': daily.get('temperature_2m_min', [])[:7],
+                'rain_prob_pct': daily.get('precipitation_probability_max', [])[:7],
+                'daily_weather_codes': d_codes[:7],
+                'daily_sunrise': [str(s).split('T')[-1][:5] for s in sunrises[:7]],
+                'daily_sunset': [str(s).split('T')[-1][:5] for s in sunsets[:7]],
                 'source_url': f'https://open-meteo.com/en/docs#latitude={lat}&longitude={lon}',
                 'retrieved_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             }
     except Exception as exc:
         record_provider_outcome('open_meteo', False, str(exc))
+        return None
+
+
+_NEARBY_SYNONYM_MAP = (
+    ('hospital', ('hospital', 'hospitals', 'clinic', 'clinics', 'medical', 'emergency')),
+    ('restaurant', ('restaurant', 'restaurants', 'food', 'dining', 'eatery', 'eateries', 'dinner', 'lunch')),
+    ('cafe', ('cafe', 'cafes', 'coffee')),
+    ('pharmacy', ('pharmacy', 'pharmacies', 'chemist', 'medical store')),
+    ('atm', ('atm', 'atms', 'bank', 'banks')),
+    ('hotel', ('hotel', 'hotels', 'stay', 'lodging')),
+    ('petrol', ('petrol', 'fuel', 'gas station', 'ev charging')),
+)
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    from math import radians, sin, cos, sqrt, atan2
+    r = 6371.0
+    dlat = radians(lat2 - lat1)
+    dlon = radians(lon2 - lon1)
+    a = sin(dlat / 2) ** 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon / 2) ** 2
+    return round(r * 2 * atan2(sqrt(a), sqrt(1 - a)), 2)
+
+
+def fetch_nearby_places_osm(
+    query: str,
+    location_ctx: dict[str, Any] | None = None,
+    timeout_s: float = 5.0,
+) -> dict[str, Any] | None:
+    """Resolve nearby places ('restaurants near me', 'nearby hospitals') via Nominatim using authorized user coords."""
+    q = ' '.join(str(query or '').split()).strip()
+    ql = q.lower()
+
+    category = ''
+    for canon, terms in _NEARBY_SYNONYM_MAP:
+        if any(re.search(rf'\b{re.escape(t)}\b', ql) for t in terms):
+            category = canon
+            break
+    if not category:
+        cleaned = re.sub(r'\b(near me|nearby|around me|close to me|in my area|find|show|best|top|nearest)\b', ' ', ql).strip()
+        category = ' '.join(cleaned.split()[:3]) or 'places'
+
+    # Check explicit city in query
+    m = re.search(r'\bin\s+([A-Za-z][A-Za-z\s\-]{1,36})(?:\?|$)', q, re.I)
+    explicit_city = ''
+    if m:
+        cand = ' '.join(t for t in m.group(1).split() if t.lower() not in ('my', 'area', 'city', 'location')).strip()
+        if len(cand) >= 2:
+            explicit_city = cand[:40]
+
+    has_coords = (
+        not explicit_city
+        and location_ctx is not None
+        and location_ctx.get('authorized')
+        and location_ctx.get('internal_lat') is not None
+        and location_ctx.get('internal_lon') is not None
+    )
+    if not explicit_city and not has_coords:
+        return None
+
+    try:
+        params: dict[str, Any] = {'format': 'jsonv2', 'addressdetails': 1, 'limit': 6}
+        ref_lat = ref_lon = None
+        place_label = explicit_city
+        if has_coords and location_ctx:
+            ref_lat = float(location_ctx['internal_lat'])
+            ref_lon = float(location_ctx['internal_lon'])
+            place_label = str(location_ctx.get('display_location') or location_ctx.get('city') or 'your area')
+            delta = 0.08  # ~8-9 km bounding box
+            params['q'] = f'{category} near {location_ctx.get("city") or ""}'.strip() or category
+            params['viewbox'] = f'{ref_lon - delta},{ref_lat + delta},{ref_lon + delta},{ref_lat - delta}'
+            params['bounded'] = 1
+        else:
+            params['q'] = f'{category} in {explicit_city}'
+
+        with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+            r = client.get(
+                'https://nominatim.openstreetmap.org/search',
+                params=params,
+                headers={'User-Agent': 'NexusAI-LocationAssistant/1.0 (+https://nexusai.app)'},
+            )
+            if r.status_code != 200:
+                return None
+            items = r.json() or []
+            # If bounded viewbox returned too few, widen slightly without strict bounded=1
+            if not items and has_coords and location_ctx and location_ctx.get('city'):
+                params.pop('bounded', None)
+                params['q'] = f'{category} in {location_ctx["city"]}'
+                r2 = client.get(
+                    'https://nominatim.openstreetmap.org/search',
+                    params=params,
+                    headers={'User-Agent': 'NexusAI-LocationAssistant/1.0 (+https://nexusai.app)'},
+                )
+                if r2.status_code == 200:
+                    items = r2.json() or []
+
+        places_out: list[dict[str, Any]] = []
+        seen_names: set[str] = set()
+        for it in items:
+            disp = str(it.get('display_name') or '')
+            name = str(it.get('name') or disp.split(',')[0] or '').strip()
+            if not name or name.lower() in seen_names:
+                continue
+            seen_names.add(name.lower())
+            addr_parts = [p.strip() for p in disp.split(',')[1:4] if p.strip()]
+            dist_km = None
+            if ref_lat is not None and ref_lon is not None:
+                try:
+                    dist_km = _haversine_km(ref_lat, ref_lon, float(it['lat']), float(it['lon']))
+                except Exception:
+                    dist_km = None
+            places_out.append({
+                'name': name,
+                'category': str(it.get('type') or category).replace('_', ' ').title(),
+                'address': ', '.join(addr_parts),
+                'distance_km': dist_km,
+            })
+        if ref_lat is not None:
+            places_out.sort(key=lambda x: (x['distance_km'] is None, x['distance_km'] or 9999.0))
+        return {
+            'query_category': category,
+            'area_label': place_label,
+            'places': places_out[:6],
+            'attribution': 'OpenStreetMap contributors',
+            'retrieved_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+    except Exception:
         return None
 
 
