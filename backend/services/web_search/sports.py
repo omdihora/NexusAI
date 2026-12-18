@@ -157,7 +157,15 @@ def _fetch_cricinfo_rss(target_teams: list[str], timeout_s: float = 4.0) -> list
                     fallback.append(row)
 
             matched.sort(key=lambda x: x.get('_match_hits', 0), reverse=True)
-            chosen = matched[:5] if matched else fallback[:4]
+            is_generic_cricket = not target_teams or all(
+                t in ('cricket', 'india', 'live', 'score') for t in target_teams
+            ) and not re.search(r'\b(?:vs\.?|auction|news|yesterday|squad|schedule|ranking)\b', ' '.join(target_teams), re.I)
+            if matched:
+                chosen = matched[:5]
+            elif is_generic_cricket:
+                chosen = fallback[:4]
+            else:
+                chosen = []
             for r in chosen:
                 r.pop('_match_hits', None)
             return chosen

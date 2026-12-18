@@ -150,6 +150,33 @@ def _build_rich_cards(
         scorecard = extract_verified_sports_card(citations, query)
         if scorecard:
             cards.append(scorecard)
+    elif intent == 'news_politics' and citations:
+        clean_items = []
+        seen_h = set()
+        for c in citations:
+            h = ' '.join(str(c.get('title') or '').split()).strip()
+            if not h or h.lower() in seen_h:
+                continue
+            if re.search(r'\b(?:audio\s+briefing|podcast|hub\s+news|on\s+tradingview|astrological\s+prediction|horoscope|school\s+assembly|latest\s+news\s+bulletin)\b|^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+\d{1,2}\s+[A-Za-z]+\s+\d{4}$', h, re.I):
+                continue
+            seen_h.add(h.lower())
+            summary = ' '.join(str(c.get('snippet') or '').split()).strip()
+            clean_items.append({
+                'headline': h[:160],
+                'summary': summary[:180] if summary and summary.lower() != h.lower() else '',
+                'published_at': c.get('published_at') or '',
+            })
+            if len(clean_items) >= 4:
+                break
+        if clean_items:
+            cards.append({
+                'type': 'live_news_brief',
+                'title': f'Live Updates · {news_category or "Top News"}',
+                'category': news_category or 'All News',
+                'freshness': freshness or '24h',
+                'items': clean_items,
+                'verified_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            })
     return cards
 
 
@@ -463,7 +490,7 @@ def stream_web_search_pipeline(
         'fw': freshness_window,
         'g': bool(cfg['enable_google_grounding'] and not skip_google_grounding),
     }, sort_keys=True)
-    cache_key = 'nexus:websearch:res:v8:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
+    cache_key = 'nexus:websearch:res:v9:' + hashlib.sha256(raw_cache_seed.encode('utf-8')).hexdigest()[:24]
     effective_ttl = min(45, cfg['cache_ttl_seconds']) if intent in ('sports', 'weather', 'finance_crypto', 'date_time', 'news_politics') else cfg['cache_ttl_seconds']
 
     def _within_provider_daily_quota(provider_tag: str, limit: int) -> bool:

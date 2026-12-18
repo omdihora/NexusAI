@@ -333,76 +333,88 @@ def search_bing_news_rss(
 ) -> list[dict[str, Any]]:
     """
     Free, keyless Bing News RSS retriever (`https://www.bing.com/news/search?q=...&format=rss`)
-    providing reliable live coverage with publication timestamps and real publisher links even when
-    DDGS or Gemini Google Grounding are rate-limited on datacenter IPs.
+    executing queries concurrently for fast live coverage even when DDGS or Gemini Grounding throttle.
     """
     if not queries or is_circuit_open('bing_news_rss'):
         return []
     t_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     headers = {'User-Agent': 'Mozilla/5.0 (compatible; NexusAI/2.0)'}
+
+    def _fetch_one(clean_q: str) -> list[dict[str, Any]]:
+        rows_out: list[dict[str, Any]] = []
+        with httpx.Client(timeout=min(3.4, timeout_s), follow_redirects=True, headers=headers) as client:
+            resp = client.get(f'https://www.bing.com/news/search?q={quote_plus(clean_q)}&format=rss')
+            if resp.status_code != 200:
+                raise RuntimeError(f'HTTP {resp.status_code}')
+            feed = feedparser.parse(resp.text)
+            for row in (getattr(feed, 'entries', None) or [])[:max_results]:
+                raw_link = str(row.get('link') or '').strip()
+                target_u = raw_link
+                if 'bing.com/news/apiclick' in raw_link:
+                    qs = parse_qs(urlparse(raw_link).query)
+                    if qs.get('url'):
+                        target_u = qs['url'][0]
+                ok_url, clean_url, _ = validate_public_url(target_u)
+                if not ok_url:
+                    continue
+                dom = _domain_of(clean_url)
+                cred_label, cred_score = _credibility_score(dom)
+                pub_raw = str(row.get('published') or '').strip()
+                pub_iso = pub_raw
+                if pub_raw:
+                    try:
+                        dt = email.utils.parsedate_to_datetime(pub_raw)
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=datetime.timezone.utc)
+                        pub_iso = dt.astimezone(datetime.timezone.utc).isoformat()
+                    except Exception:
+                        pass
+                thumb = None
+                raw_img = str(row.get('news_image') or '').strip()
+                if raw_img:
+                    ok_im, clean_im, _ = validate_public_url(raw_img)
+                    if ok_im:
+                        thumb = clean_im
+                publisher = str(row.get('news_source') or dom)[:90]
+                snippet = sanitize_untrusted_web_text(row.get('summary') or row.get('description') or '', max_chars=480)
+                rows_out.append({
+                    'title': str(row.get('title') or dom)[:200],
+                    'publisher': publisher,
+                    'url': clean_url,
+                    'canonical_url': _canonical_url(clean_url),
+                    'domain': dom,
+                    'snippet': snippet,
+                    'published_at': pub_iso[:64],
+                    'retrieved_at': t_now,
+                    'thumbnail_url': thumb,
+                    'provider': 'bing_news_rss',
+                    'credibility': cred_label,
+                    'credibility_score': max(0.75, cred_score),
+                    'query': clean_q,
+                })
+        return rows_out
+
+    clean_list = [' '.join(str(q or '').split()).strip() for q in queries[:2] if str(q or '').strip()]
+    futs = [(_SHARED_EXECUTOR.submit(_fetch_one, cq), cq) for cq in clean_list]
+    if futs:
+        futures_wait([f for f, _ in futs], timeout=min(3.6, timeout_s))
+
     results: list[dict[str, Any]] = []
     any_ok = False
     last_err = ''
-    try:
-        with httpx.Client(timeout=timeout_s, follow_redirects=True, headers=headers) as client:
-            for q in queries[:2]:
-                clean_q = ' '.join(str(q or '').split()).strip()
-                if not clean_q:
-                    continue
-                resp = client.get(f'https://www.bing.com/news/search?q={quote_plus(clean_q)}&format=rss')
-                if resp.status_code != 200:
-                    last_err = f'HTTP {resp.status_code}'
-                    continue
-                any_ok = True
-                feed = feedparser.parse(resp.text)
-                for row in (getattr(feed, 'entries', None) or [])[:max_results]:
-                    raw_link = str(row.get('link') or '').strip()
-                    target_u = raw_link
-                    if 'bing.com/news/apiclick' in raw_link:
-                        qs = parse_qs(urlparse(raw_link).query)
-                        if qs.get('url'):
-                            target_u = qs['url'][0]
-                    ok_url, clean_url, _ = validate_public_url(target_u)
-                    if not ok_url:
-                        continue
-                    dom = _domain_of(clean_url)
-                    cred_label, cred_score = _credibility_score(dom)
-                    pub_raw = str(row.get('published') or '').strip()
-                    pub_iso = pub_raw
-                    if pub_raw:
-                        try:
-                            dt = email.utils.parsedate_to_datetime(pub_raw)
-                            if dt.tzinfo is None:
-                                dt = dt.replace(tzinfo=datetime.timezone.utc)
-                            pub_iso = dt.astimezone(datetime.timezone.utc).isoformat()
-                        except Exception:
-                            pass
-                    thumb = None
-                    raw_img = str(row.get('news_image') or '').strip()
-                    if raw_img:
-                        ok_im, clean_im, _ = validate_public_url(raw_img)
-                        if ok_im:
-                            thumb = clean_im
-                    publisher = str(row.get('news_source') or dom)[:90]
-                    snippet = sanitize_untrusted_web_text(row.get('summary') or row.get('description') or '', max_chars=480)
-                    results.append({
-                        'title': str(row.get('title') or dom)[:200],
-                        'publisher': publisher,
-                        'url': clean_url,
-                        'canonical_url': _canonical_url(clean_url),
-                        'domain': dom,
-                        'snippet': snippet,
-                        'published_at': pub_iso[:64],
-                        'retrieved_at': t_now,
-                        'thumbnail_url': thumb,
-                        'provider': 'bing_news_rss',
-                        'credibility': cred_label,
-                        'credibility_score': max(0.75, cred_score),
-                        'query': clean_q,
-                    })
-        record_provider_outcome('bing_news_rss', any_ok, last_err if not any_ok else '')
-    except Exception as exc:
-        record_provider_outcome('bing_news_rss', False, str(exc))
+    for fut, _ in futs:
+        if not fut.done():
+            fut.cancel()
+            last_err = 'Bing News RSS timed out'
+            continue
+        try:
+            items = fut.result()
+            any_ok = True
+            results.extend(items)
+        except Exception as exc:
+            last_err = str(exc)
+
+    record_provider_outcome('bing_news_rss', any_ok, last_err if not any_ok else '')
     return results
 
 
@@ -816,7 +828,7 @@ def rank_and_deduplicate_sources(
 
         overlap = matched_count / max(1, len(terms)) if terms else 0.3
         freshness_bonus = _freshness_adjustment(src.get('published_at', ''), title_snip, now_utc, intent)
-        content_bonus = 0.14 if src.get('extracted_text') else 0.0
+        content_bonus = 0.14 if src.get('extracted_text') else (0.06 if len(str(src.get('snippet') or '')) >= 45 else -0.22)
         provider_bonus = (
             0.35 if src.get('provider') in ('open_meteo', 'frankfurter', 'coingecko', 'yahoo_finance', 'cricinfo_rss', 'espn_scoreboard')
             else (0.18 if src.get('provider') in ('ddgs_news', 'feedparser_rss', 'bing_news_rss', 'bbc_sport_rss') else (0.12 if src.get('provider') == 'google_grounding' else (0.10 if src.get('provider') == 'url_direct' else 0.0)))

@@ -141,9 +141,13 @@ def _build_optimized_queries(
         elif intent == 'finance_crypto' and 'price' not in clean.lower() and 'rate' not in clean.lower():
             queries.append(f'{clean} live price market')
         elif intent == 'news_politics':
-            cleaned_topic = re.sub(r'\b(latest|breaking|top|today|headlines|news)\b', '', clean, flags=re.I).strip() or clean
-            if cleaned_topic.lower() not in clean.lower() or len(queries) < 2:
+            cleaned_topic = re.sub(r'\b(today\'?s?|latest|breaking|top|headlines|news)\b', '', clean, flags=re.I)
+            cleaned_topic = re.sub(r"^['’]s\b", '', cleaned_topic.strip()).strip()
+            cleaned_topic = ' '.join(cleaned_topic.split()).strip()
+            if cleaned_topic and (cleaned_topic.lower() not in clean.lower() or len(queries) < 2):
                 queries.append(f'{cleaned_topic} top news {day_month_year}'.strip())
+            elif not queries or len(queries) < 2:
+                queries.append(f'top breaking news {day_month_year}')
 
     # Deduplicate preserving order, max 3 queries
     unique = []
@@ -236,6 +240,16 @@ def classify_search_need(
                     best_conf = weight
                     best_intent = intent_name
                 break
+
+    # Off-field sports news/auctions/schedules/transfers/past results should route to news_politics, not live match scoreboards
+    if best_intent == 'sports' and re.search(
+        r'\b(?:news|headlines|auction|retention|trade|transfer|schedule|squad|updates?|rumours?|injury|coach|captain|selector|who\s+won\s+yesterday|yesterday\'?s?\s+match)\b',
+        probe,
+        re.I,
+    ) and not re.search(r'\b(?:live\s+score|scorecard|\bvs\.?\b)\b', probe, re.I):
+        best_intent = 'news_politics'
+        best_conf = 0.92
+        matched_signals.append('sports_news_override')
 
     # Skip slow external AI rewriter whenever deterministic intent is already high-confidence & clean
     # (saves ~700-1300ms per query!). Reserve AI rewriter for short/ambiguous/vague queries.

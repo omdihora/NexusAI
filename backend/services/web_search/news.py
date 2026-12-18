@@ -53,7 +53,10 @@ _GNEWS_TOPIC_URLS = {
 }
 
 _HUB_TITLE_RE = re.compile(
-    r'\b(?:watch\s+live(?:\s+news)?|live\s+tv|free\s+live\s+streaming|latest\s+news,\s+india\s+news,\s+breaking\s+news|school\s+assembly\s+headlines)\b',
+    r'\b(?:watch\s+live(?:\s+news)?|live\s+tv|free\s+live\s+streaming|latest\s+news,\s+india\s+news,\s+breaking\s+news|school\s+assembly\s+(?:news\s+)?headlines|'
+    r'top\s+news\s+audio\s+briefing|global\s+news\s+podcast|audio\s+briefing|news\s+podcast|daily\s+podcast|radio\s+bulletin|hub\s+news\b|'
+    r'latest\s+news\s+bulletin|astrological\s+prediction|horoscope|panchang|news\s+by\s+.+?\s+on\s+tradingview)\b|'
+    r'^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+\d{1,2}\s+[A-Za-z]+\s+\d{4}$',
     re.I,
 )
 _GENERIC_NEWS_QUERY_RE = re.compile(
@@ -185,11 +188,13 @@ def _clean_rss_title_and_publisher(raw_title: str, source_obj: Any) -> tuple[str
 
 _DIRECT_PUBLISHER_FEEDS = {
     'All News': [
+        ('https://feeds.feedburner.com/ndtvnews-top-stories', 'ndtv_top'),
+        ('https://timesofindia.indiatimes.com/rssfeedstopstories.cms', 'toi_top'),
         ('https://feeds.bbci.co.uk/news/world/rss.xml', 'bbc_world'),
-        ('https://www.thehindu.com/news/national/feeder/default.rss', 'thehindu_india'),
     ],
     'India': [
-        ('https://www.thehindu.com/news/national/feeder/default.rss', 'thehindu_india'),
+        ('https://indianexpress.com/section/india/feed/', 'ie_india'),
+        ('https://feeds.feedburner.com/ndtvnews-top-stories', 'ndtv_top'),
         ('https://timesofindia.indiatimes.com/rssfeeds/-2128936835.cms', 'toi_india'),
     ],
     'World': [
@@ -215,20 +220,31 @@ _DIRECT_PUBLISHER_FEEDS = {
     ],
 }
 
+_CITY_FEEDS = {
+    'ahmedabad': ('https://timesofindia.indiatimes.com/rssfeeds/-2128821153.cms', 'toi_ahmedabad'),
+}
+
 
 def _build_rss_feed_urls(queries: list[str], category: str, freshness: str) -> list[tuple[str, str]]:
     when_tok = {'1h': 'when:1h', '24h': 'when:1d', '7d': 'when:7d', '30d': 'when:30d'}.get(freshness, 'when:1d')
     urls: list[tuple[str, str]] = []
     q_primary = ' '.join(str(queries[0] if queries else '').split()).strip()
+    q_norm_generic = re.sub(r'\b20\d{2}\b|\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b', '', q_primary, flags=re.I)
+    q_norm_generic = ' '.join(q_norm_generic.split()).strip()
 
-    is_generic = not q_primary or bool(_GENERIC_NEWS_QUERY_RE.match(q_primary))
+    is_generic = (not q_norm_generic) or bool(_GENERIC_NEWS_QUERY_RE.match(q_norm_generic))
     if category == 'World':
         hl, gl, ceid = 'en-US', 'US', 'US:en'
     else:
         hl, gl, ceid = 'en-IN', 'IN', 'IN:en'
 
-    if is_generic or category != 'All News':
-        for direct_u, direct_tag in _DIRECT_PUBLISHER_FEEDS.get(category, [])[:2]:
+    low_all = ' '.join(str(x or '') for x in (queries or [])).lower()
+    for city_kw, city_spec in _CITY_FEEDS.items():
+        if city_kw in low_all:
+            urls.append(city_spec)
+
+    if is_generic:
+        for direct_u, direct_tag in _DIRECT_PUBLISHER_FEEDS.get(category, [])[:3]:
             urls.append((direct_u, direct_tag))
         topic_url = _GNEWS_TOPIC_URLS.get(category)
         if topic_url:
@@ -245,8 +261,8 @@ def _build_rss_feed_urls(queries: list[str], category: str, freshness: str) -> l
         urls.append((f'https://news.google.com/rss/search?q={encoded}&hl={hl}&gl={gl}&ceid={ceid}', 'rss_search'))
         urls.append((f'https://www.bing.com/news/search?q={quote_plus(target_q)}&format=rss', 'bing_news_rss'))
     if not seen_q and category == 'All News':
-        urls.append(('https://feeds.bbci.co.uk/news/world/rss.xml', 'bbc_world'))
-    return urls[:6]
+        urls.append(('https://feeds.feedburner.com/ndtvnews-top-stories', 'ndtv_top'))
+    return urls[:7]
 
 
 async def _fetch_feeds_async(feed_specs: list[tuple[str, str]], timeout_s: float) -> list[tuple[str, str, str]]:

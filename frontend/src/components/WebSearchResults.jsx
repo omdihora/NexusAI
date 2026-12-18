@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FileText,
   Globe,
+  Newspaper,
   TrendingUp,
 } from 'lucide-react';
 
@@ -306,6 +307,48 @@ function RichCards({ richCards, onFindSimilar }) {
                       Latest verified score as of {timeLabel}
                     </div>
                   )}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        if (card.type === 'live_news_brief' && Array.isArray(card.items) && card.items.length > 0) {
+          const dateLabel = fmtMatchDate(card.verified_at);
+          const timeLabel = fmtShortTime(card.verified_at);
+          return (
+            <div
+              key={`lnb-${idx}`}
+              className="rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs overflow-hidden text-sm"
+            >
+              <div className="px-5 py-3.5 border-b border-[#E5E7EB]/80 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-7 h-7 rounded-full bg-[#F5F3FF] border border-[#DDD6FE] text-[#7C3AED] flex items-center justify-center shrink-0">
+                    <Newspaper className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#111827] truncate">{card.title}</div>
+                    {dateLabel && <div className="text-[11px] text-[#6B7280]">{dateLabel}</div>}
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700 shrink-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  Live
+                </span>
+              </div>
+              <div className="px-5 py-2 divide-y divide-[#E5E7EB]/70">
+                {card.items.map((item, ii) => (
+                  <div key={ii} className="py-2.5 space-y-1">
+                    <div className="text-[13px] font-semibold text-[#111827] leading-snug">{item.headline}</div>
+                    {item.summary && (
+                      <div className="text-xs text-[#6B7280] leading-relaxed line-clamp-2">{item.summary}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {timeLabel && (
+                <div className="px-5 py-2.5 border-t border-[#E5E7EB]/80 bg-[#F8F9FC]/45 text-[11px] text-[#6B7280]">
+                  Latest verified briefing as of {timeLabel}
                 </div>
               )}
             </div>
