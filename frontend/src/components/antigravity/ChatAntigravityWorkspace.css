@@ -1,0 +1,182 @@
+.nexus-chat-workspace {
+  position: relative;
+  isolation: isolate;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #050507;
+  color: #F4F4F8;
+}
+
+.nexus-chat-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nexus-chat-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #353047 transparent;
+}
+
+.nexus-composer-container {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  padding: 16px 24px 24px;
+  background: linear-gradient(
+    to top,
+    #050507 20%,
+    rgba(5, 5, 7, 0.92) 65%,
+    transparent
+  );
+}
+
+@media (max-width: 767px) {
+  .nexus-composer-container {
+    padding: 10px 12px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+}
+
+.nexus-welcome {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 32px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.nexus-welcome-title {
+  margin: 16px 0 8px;
+  font-size: clamp(28px, 4vw, 48px);
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 1.2;
+  color: #F4F4F8;
+}
+
+.nexus-welcome-subtitle {
+  margin: 0 0 24px;
+  font-size: clamp(14px, 2vw, 17px);
+  color: #A1A1B5;
+  line-height: 1.6;
+}
+
+.nexus-suggestion-card {
+  background: rgba(20, 20, 30, 0.82);
+  border: 1px solid rgba(139, 92, 246, 0.16);
+  border-radius: 16px;
+  padding: 10px 14px;
+  color: #EDEDF5;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition:
+    background 250ms ease,
+    border-color 250ms ease,
+    transform 250ms ease,
+    box-shadow 250ms ease;
+}
+
+@media (hover: hover) {
+  .nexus-suggestion-card:hover {
+    background: rgba(35, 25, 55, 0.9);
+    border-color: rgba(139, 92, 246, 0.55);
+    transform: translateY(-3px);
+    box-shadow: 0 8px 30px rgba(124, 58, 237, 0.12);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nexus-suggestion-card {
+    transition: none;
+  }
+  .nexus-suggestion-card:hover {
+    transform: none;
+  }
+}
+
+.nexus-chat-composer {
+  position: relative;
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 14px 16px;
+  border-radius: 24px;
+  background: rgba(18, 18, 26, 0.94);
+  border: 1px solid rgba(139, 92, 246, 0.25);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+  transition:
+    border-color 300ms ease,
+    box-shadow 300ms ease;
+}
+
+.nexus-chat-composer:focus-within {
+  border-color: rgba(139, 92, 246, 0.75);
+  box-shadow:
+    0 0 24px rgba(139, 92, 246, 0.12),
+    0 8px 32px rgba(0, 0, 0, 0.3);
+}
+
+.nexus-chat-composer textarea {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  resize: none;
+  color: #F4F4F8;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.nexus-chat-composer textarea::placeholder {
+  color: #9393A8;
+}
+
+.nexus-send-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #8B5CF6, #2C64ED);
+  color: white;
+  cursor: pointer;
+  transition:
+    transform 200ms ease,
+    box-shadow 200ms ease;
+}
+
+.nexus-send-button:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 0 20px rgba(139, 92, 246, 0.4);
+}
+
+.nexus-send-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

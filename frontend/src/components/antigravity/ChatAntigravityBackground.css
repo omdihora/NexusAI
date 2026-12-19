@@ -1,0 +1,58 @@
+.chat-antigravity-background {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 700ms ease;
+  background:
+    radial-gradient(
+      ellipse at 50% 35%,
+      rgba(91, 33, 182, 0.09),
+      transparent 65%
+    );
+}
+
+.chat-antigravity-background.welcome-active {
+  opacity: 0.85;
+}
+
+.chat-antigravity-background.conversation-active {
+  opacity: 0.18;
+}
+
+.chat-antigravity-background .antigravity {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.chat-antigravity-background
+.antigravity__canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+@media (max-width: 767px) {
+  .chat-antigravity-background.welcome-active {
+    opacity: 0.65;
+  }
+
+  .chat-antigravity-background.conversation-active {
+    opacity: 0.12;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-antigravity-background {
+    transition: none;
+  }
+}

@@ -51,7 +51,9 @@ import {
 } from 'recharts';
 import LanguageSelector from '../components/LanguageSelector';
 import { NexusMark } from '../components/Brand';
-import NexusVideoCenterpiece from '../components/NexusVideoCenterpiece';
+import ChatAntigravityBackground from '../components/antigravity/ChatAntigravityBackground';
+import NexusAnimatedLogo from '../components/antigravity/NexusAnimatedLogo';
+import '../components/antigravity/ChatAntigravityWorkspace.css';
 import {
   ensureOnDemandLocation,
   getBrowserPositionOnce,
@@ -789,8 +791,7 @@ export default function ChatWorkspace({
         </div>
       )}
 
-      <div className="aurora-composer-shell">
-        <div className="aurora-composer-inner p-2.5 sm:p-3">
+      <div className="nexus-chat-composer">
           {stagedFiles.length > 0 && (
             <div className="flex flex-wrap gap-2 px-1 pb-2.5 mb-2 border-b border-white/[0.08]">
               {stagedFiles.map((item) => {
@@ -984,21 +985,20 @@ export default function ChatWorkspace({
                 type="button"
                 disabled={(!text.trim() && readyStaged.length === 0) || uploadingAny}
                 onClick={() => sendPrompt()}
-                className="w-9 h-9 rounded-full aurora-send-btn flex items-center justify-center disabled:opacity-35 disabled:shadow-none shrink-0"
+                className="nexus-send-button shrink-0"
                 aria-label={t('chat.sendAria', 'Send message')}
               >
                 <ArrowUp className="w-4 h-4" />
               </motion.button>
             )}
           </div>
-        </div>
       </div>
     </div>
   );
 
   return (
-    <div
-      className="flex-1 flex flex-col min-h-0 relative bg-transparent text-[#F4F4F8]"
+    <main
+      className="nexus-chat-workspace"
       onDragEnter={(e) => {
         e.preventDefault();
         dragDepthRef.current += 1;
@@ -1031,51 +1031,51 @@ export default function ChatWorkspace({
         </div>
       )}
 
-      <div className={`flex-1 overflow-y-auto px-3 sm:px-6 lg:px-8 ${isEmptyWelcome ? 'flex flex-col justify-center py-6 sm:py-10' : 'py-6'}`}>
-        <div className={`${isEmptyWelcome ? 'max-w-3xl w-full' : 'max-w-3xl'} mx-auto space-y-5`}>
+      <ChatAntigravityBackground hasMessages={!isEmptyWelcome} />
+
+      <div className="nexus-chat-content">
+      <div className={`nexus-chat-scroll px-3 sm:px-6 lg:px-8 ${isEmptyWelcome ? 'flex flex-col justify-center py-4 sm:py-8' : 'py-6'}`}>
+        <div className={`${isEmptyWelcome ? 'nexus-welcome' : 'max-w-3xl mx-auto space-y-5'}`}>
           {isEmptyWelcome ? (
             <motion.div
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-              className="text-center space-y-6 sm:space-y-7"
+              className="w-full text-center flex flex-col items-center"
             >
-              <NexusVideoCenterpiece
-                shouldAutoPlay={showLoginSplash}
-                onPlayed={completeLoginSplash}
+              <NexusAnimatedLogo
+                shouldPlay={showLoginSplash}
+                onComplete={completeLoginSplash}
               />
 
-              <div className="space-y-2">
-                <h1 className="text-2xl sm:text-4xl font-semibold tracking-[-0.025em] text-[#F4F4F8]">
-                  {greeting}
-                </h1>
-                <p className="text-sm sm:text-[15px] text-[#9393A8] font-normal tracking-tight">
-                  {t('chat.welcomeSub', 'Your ideas. Infinite possibilities.')}
-                </p>
-              </div>
+              <h1 className="nexus-welcome-title">
+                {greeting}
+              </h1>
+              <p className="nexus-welcome-subtitle">
+                {t('chat.welcomeSub', 'Your ideas. Infinite possibilities.')}
+              </p>
 
               {/* Floating Glass Composer directly below the welcome heading */}
-              <div className="text-left pt-1">
+              <div className="w-full text-left">
                 {composerElement}
               </div>
 
               {/* Compact Interactive Glass Suggestion Chips */}
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-1 max-w-2xl mx-auto">
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-5 max-w-2xl mx-auto">
                 {SUGGESTIONS.map((s) => {
                   const Icon = s.icon;
                   return (
                     <motion.button
                       key={s.key}
-                      whileHover={{ y: -1.5, scale: 1.02 }}
                       whileTap={{ scale: 0.97 }}
                       type="button"
                       onClick={() => {
                         setText(s.text);
                         textareaRef.current?.focus();
                       }}
-                      className="obsidian-chip inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium"
+                      className="nexus-suggestion-card inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
                     >
-                      <Icon className="w-3.5 h-3.5 text-[#9D5CFF]" />
+                      <Icon className="w-3.5 h-3.5 text-[#8B5CF6]" />
                       <span>{s.label}</span>
                     </motion.button>
                   );
@@ -1472,13 +1472,14 @@ export default function ChatWorkspace({
 
       {/* Bottom Composer (smoothly shown once a conversation starts) */}
       {!isEmptyWelcome && (
-        <div className="px-3 sm:px-6 lg:px-8 pb-3 sm:pb-4 pt-2 bg-gradient-to-t from-[#050507] via-[#050507]/95 to-transparent safe-pb">
+        <div className="nexus-composer-container">
           {composerElement}
           <p className="text-[11px] text-center text-[#6E6E85] hidden sm:block mt-2">
             {t('chat.footerNote', 'Multilingual AI (30+ languages) & Multimodal Vision/OCR · Zero-cost verified models.')}
           </p>
         </div>
       )}
+      </div>
 
       <AnimatePresence>
         {inspectAtt && (
@@ -1590,6 +1591,6 @@ export default function ChatWorkspace({
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+    </main>
   );
 }
