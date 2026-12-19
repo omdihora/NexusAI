@@ -33,16 +33,34 @@ export class SileroVadEngine {
         baseAssetPath: '/vad/',
         onnxWASMBasePath: '/vad/',
         model: 'v5',
+        startOnLoad: true,
+        processorType: 'auto',
         positiveSpeechThreshold: 0.55,
         negativeSpeechThreshold: 0.35,
         minSpeechFrames: 3,
         preSpeechPadFrames: 1,
         redemptionFrames: 6,
-        additionalAudioConstraints: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
+        ortConfig: (ort) => {
+          ort.env.wasm.numThreads = 1;
+          ort.env.wasm.simd = true;
         },
+        getStream: async () => {
+          if (stream && stream.getAudioTracks().some((t) => t.readyState === 'live')) {
+            return stream;
+          }
+          return navigator.mediaDevices.getUserMedia({
+            audio: {
+              channelCount: 1,
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+        },
+        pauseStream: async () => {
+          // Never stop the shared interview camera/microphone stream
+        },
+        resumeStream: async (existing) => existing || stream,
         onSpeechStart: () => {
           this.speechActive = true;
           this.speechProbability = 0.85;
@@ -60,10 +78,6 @@ export class SileroVadEngine {
           }
         },
       };
-
-      if (stream) {
-        opts.stream = stream;
-      }
 
       this.vad = await MicVAD.new(opts);
       if (this.disposed) {

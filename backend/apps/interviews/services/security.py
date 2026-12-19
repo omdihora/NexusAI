@@ -176,7 +176,7 @@ def register_security_incident(user, session_id, incident: dict[str, Any]) -> di
     # Basic backend evidence sanity checks
     if inc_type in ('PHONE_DETECTED', 'PROHIBITED_OBJECT'):
         conf = evidence.get('confidence')
-        if conf is not None and float(conf) < 0.6:
+        if conf is not None and float(conf) < 0.55:
             return {
                 'warningCount': session.warning_count,
                 'remainingWarnings': max(0, MAX_WARNINGS - session.warning_count),

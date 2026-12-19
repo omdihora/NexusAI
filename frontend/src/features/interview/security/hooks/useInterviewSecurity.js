@@ -232,8 +232,12 @@ export function useInterviewSecurity({
     let worker = null;
     try {
       worker = new Worker(new URL('../workers/correlation.worker.js', import.meta.url), { type: 'module' });
-      worker.onmessage = () => {
+      worker.onmessage = (ev) => {
         corrInFlightRef.current = false;
+        const { score } = ev.data || {};
+        if (Number.isFinite(score)) {
+          setModuleStatus('lipSync', score < 0.05 ? MONITOR_STATUS.UNCERTAIN : MONITOR_STATUS.NORMAL);
+        }
       };
       worker.onerror = () => {
         corrInFlightRef.current = false;

@@ -15,7 +15,7 @@ export async function initializeObjectDetector() {
       await tf.setBackend('cpu');
       await tf.ready();
     }
-    model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+    model = await cocoSsd.load({ base: 'mobilenet_v2' });
     return model;
   })();
 
@@ -31,20 +31,20 @@ export async function detectObjects(video) {
   if (!model || !video || video.readyState < 2) {
     return [];
   }
-  return model.detect(video, 20, 0.5);
+  return model.detect(video, 20, 0.4);
 }
 
 export function getSecurityObjects(
   predictions,
   prohibitedClasses = ['cell phone', 'book', 'laptop'],
-  minimumConfidence = 0.80
+  minimumConfidence = 0.58
 ) {
   return (predictions || []).filter(
     (item) => prohibitedClasses.includes(item.class) && item.score >= minimumConfidence
   );
 }
 
-export function countDetectedPeople(predictions, threshold = 0.80) {
+export function countDetectedPeople(predictions, threshold = 0.62) {
   return (predictions || []).filter(
     (item) => item.class === 'person' && item.score >= threshold
   ).length;
