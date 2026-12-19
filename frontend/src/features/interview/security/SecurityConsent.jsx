@@ -1,5 +1,6 @@
 import React from 'react';
 import { ShieldCheck, Info } from 'lucide-react';
+import SecurityCalibration from './SecurityCalibration';
 
 export default function SecurityConsent({
   mode,
@@ -76,6 +77,8 @@ export default function SecurityConsent({
           </label>
         </div>
       </div>
+
+      <SecurityCalibration />
 
       <label className="flex items-start gap-2 pt-2 border-t border-white/[0.08] cursor-pointer">
         <input

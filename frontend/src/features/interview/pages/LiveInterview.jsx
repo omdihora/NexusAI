@@ -616,6 +616,10 @@ export default function LiveInterview() {
           latestIncident={security.latestIncident}
           modelReady={security.modelReady}
           technicalPause={security.technicalPause}
+          vadEngine={security.vadEngine}
+          workerActive={security.workerActive}
+          perfProfile={security.perfProfile}
+          perfMetrics={security.perfMetrics}
         />
         <SecurityWarningModal
           warning={security.activeWarning}

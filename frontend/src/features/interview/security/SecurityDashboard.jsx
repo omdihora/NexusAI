@@ -18,6 +18,10 @@ export default function SecurityDashboard({
   latestIncident = null,
   modelReady = false,
   technicalPause = '',
+  vadEngine = '',
+  workerActive = false,
+  perfProfile = 'BALANCED',
+  perfMetrics = null,
 }) {
   if (mode === 'practice') return null;
 
@@ -83,6 +87,28 @@ export default function SecurityDashboard({
       {latestIncident && (
         <div className="text-[11px] text-[#C8C8D8] border-t border-white/[0.06] pt-2 truncate">
           Latest event: <strong className="text-amber-300">{latestIncident.type}</strong> — {latestIncident.description}
+        </div>
+      )}
+
+      {mode === 'strict' && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-[#9393A8] border-t border-white/[0.06] pt-2">
+          <span>
+            Speech Engine:{' '}
+            <strong className="text-[#E5E5F0]">
+              {vadEngine === 'silero-vad-onnx'
+                ? 'Silero VAD (ONNX)'
+                : vadEngine === 'disabled'
+                  ? 'Disabled (accommodation)'
+                  : 'Web Audio RMS (fallback)'}
+            </strong>
+          </span>
+          <span>
+            Correlation: <strong className="text-[#E5E5F0]">{workerActive ? 'Web Worker' : 'Main thread'}</strong>
+          </span>
+          <span>
+            Profile: <strong className="text-[#E5E5F0]">{perfProfile}</strong>
+            {perfMetrics?.medianObjectLatencyMs ? ` (${perfMetrics.medianObjectLatencyMs}ms obj)` : ''}
+          </span>
         </div>
       )}
     </div>

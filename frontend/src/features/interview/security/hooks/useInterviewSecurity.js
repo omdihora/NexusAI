@@ -13,6 +13,8 @@ import { CameraIntegrityEngine } from '../engines/CameraIntegrityEngine';
 import { CooldownGate, PersistentIncidentDetector } from '../engines/EvidenceValidationEngine';
 import { isHeadTurnedAway } from '../engines/HeadOrientationEngine';
 import { getMouthOpening, LipAudioSyncEngine } from '../engines/LipAudioSyncEngine';
+import { AdaptivePerformanceEngine } from '../engines/AdaptivePerformanceEngine';
+import { SileroVadEngine } from '../engines/SileroVadEngine';
 import {
   countDetectedPeople,
   detectObjects,
@@ -59,6 +61,10 @@ export function useInterviewSecurity({
   const [latestIncident, setLatestIncident] = useState(null);
   const [modelReady, setModelReady] = useState(false);
   const [technicalPause, setTechnicalPause] = useState('');
+  const [vadEngine, setVadEngine] = useState('initializing');
+  const [workerActive, setWorkerActive] = useState(false);
+  const [perfProfile, setPerfProfile] = useState('BALANCED');
+  const [perfMetrics, setPerfMetrics] = useState(null);
   const [statuses, setStatuses] = useState({
     face: MONITOR_STATUS.MONITORING,
     head: MONITOR_STATUS.MONITORING,
@@ -71,6 +77,11 @@ export function useInterviewSecurity({
 
   const engineRef = useRef(null);
   const integrityRef = useRef(new CameraIntegrityEngine());
+  const vadRef = useRef(null);
+  const perfRef = useRef(new AdaptivePerformanceEngine('BALANCED'));
+  const corrWorkerRef = useRef(null);
+  const corrInFlightRef = useRef(false);
+  const corrReqIdRef = useRef(0);
   const lipAudioRef = useRef(
     new LipAudioSyncEngine({
       windowMs: SECURITY_CONFIG.lipAudio.analysisWindowMs,
@@ -195,6 +206,52 @@ export function useInterviewSecurity({
     };
   }, [sessionId, isMonitored, isStrict, accommodations.noFullscreen, language, navigate, onPauseForWarning, setModuleStatus]);
 
+  // Silero VAD (ONNX Runtime Web) with automatic Web Audio RMS fallback
+  useEffect(() => {
+    if (!isStrict || !stream || accommodations.disableLipSyncCheck) {
+      setVadEngine(accommodations.disableLipSyncCheck ? 'disabled' : 'web-audio-rms-fallback');
+      return undefined;
+    }
+    const vad = new SileroVadEngine();
+    vadRef.current = vad;
+    vad.initialize({ preferSilero: true, stream }).then((eng) => {
+      setVadEngine(eng);
+    });
+    return () => {
+      vad.dispose();
+      vadRef.current = null;
+    };
+  }, [isStrict, stream, accommodations.disableLipSyncCheck]);
+
+  // Dedicated Web Worker for normalized cross-correlation (with main-thread fallback)
+  useEffect(() => {
+    if (!isStrict || typeof Worker === 'undefined') {
+      setWorkerActive(false);
+      return undefined;
+    }
+    let worker = null;
+    try {
+      worker = new Worker(new URL('../workers/correlation.worker.js', import.meta.url), { type: 'module' });
+      worker.onmessage = () => {
+        corrInFlightRef.current = false;
+      };
+      worker.onerror = () => {
+        corrInFlightRef.current = false;
+        setWorkerActive(false);
+      };
+      corrWorkerRef.current = worker;
+      setWorkerActive(true);
+    } catch {
+      setWorkerActive(false);
+    }
+    return () => {
+      worker?.terminate?.();
+      corrWorkerRef.current = null;
+      corrInFlightRef.current = false;
+      setWorkerActive(false);
+    };
+  }, [isStrict]);
+
   // Browser tab switch / fullscreen exit monitoring
   useEffect(() => {
     if (!isMonitored || !sessionId) return undefined;
@@ -255,7 +312,11 @@ export function useInterviewSecurity({
         timerId = window.setInterval(async () => {
           if (cancelled || pausedRef.current || activeWarningRef.current || !videoRef.current) return;
           try {
+            const t0 = performance.now();
             const preds = await detectObjects(videoRef.current);
+            const nextProfile = perfRef.current.recordObjectLatency(performance.now() - t0);
+            setPerfProfile(nextProfile.id);
+            setPerfMetrics(perfRef.current.getMetrics());
 
             const phones = getSecurityObjects(preds, ['cell phone'], SECURITY_CONFIG.vision.objectConfidence);
             if (phones.length > 0) {
@@ -376,13 +437,27 @@ export function useInterviewSecurity({
 
       if (isStrict && !accommodations.disableLipSyncCheck) {
         const mouthOpening = hasFace && landmarks ? getMouthOpening(landmarks) : null;
+        const vadState = vadRef.current
+          ? vadRef.current.getState(audioLevelNormalized)
+          : { engine: 'web-audio-rms-fallback', speechProbability: audioLevelNormalized, audioEnergy: audioLevelNormalized };
         const sync = lipAudioRef.current.push({
           timestamp,
           mouthOpening,
-          audioEnergy: audioLevelNormalized,
+          audioEnergy: Math.max(audioLevelNormalized, vadState.speechProbability * 0.12),
           aiSpeaking: aiSpeakingRef.current,
           faceVisible: hasFace,
         });
+        // Also offload cross-correlation verification to the dedicated Web Worker without overlapping
+        if (corrWorkerRef.current && !corrInFlightRef.current && lipAudioRef.current.samples.length >= 25) {
+          corrInFlightRef.current = true;
+          corrReqIdRef.current += 1;
+          corrWorkerRef.current.postMessage({
+            requestId: corrReqIdRef.current,
+            mouthVals: lipAudioRef.current.samples.map((s) => s.mouth),
+            audioVals: lipAudioRef.current.samples.map((s) => s.audio),
+            maxLagSamples: 8,
+          });
+        }
         if (sync.status === 'uncertain') setModuleStatus('lipSync', MONITOR_STATUS.UNCERTAIN);
         else if (sync.status === 'normal') setModuleStatus('lipSync', MONITOR_STATUS.NORMAL);
         if (sync.anomaly) {
@@ -421,6 +496,10 @@ export function useInterviewSecurity({
     latestIncident,
     modelReady,
     technicalPause,
+    vadEngine,
+    workerActive,
+    perfProfile,
+    perfMetrics,
     statuses,
     onFaceSample,
     acknowledgeWarning,
