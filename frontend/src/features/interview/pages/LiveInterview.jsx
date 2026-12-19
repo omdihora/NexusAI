@@ -89,52 +89,7 @@ export default function LiveInterview() {
   const [busy, setBusy] = useState(false);
   const micLevelRef = useRef(0);
   micLevelRef.current = micLevel;
-
-  const pauseForSecurity = useCallback(() => {
-    stopListening();
-    setState(INTERVIEW_STATES.PAUSED);
-  }, [stopListening]);
-
-  const resumeAfterSecurity = useCallback(() => {
-    setState(INTERVIEW_STATES.LISTENING);
-    if (session?.practice_mode !== 'text' && !micMuted) {
-      startListening(session?.language || 'en-IN');
-    }
-  }, [session?.practice_mode, session?.language, micMuted, startListening]);
-
-  const stopAllInterviewOps = useCallback(() => ({
-    abortController: abortRef.current,
-    stopRecognition: stopListening,
-    stopVision: () => {
-      visionStopRef.current?.();
-      visionStopRef.current = null;
-      disposeFaceModel();
-    },
-    stopAudio: () => {
-      stopInterviewerVoice();
-      analyzerRef.current?.dispose?.();
-    },
-    stopRecording: async () => {
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        try { recorderRef.current.stop(); } catch {}
-      }
-    },
-    stopCamera,
-  }), [stopListening, stopCamera]);
-
-  const security = useInterviewSecurity({
-    sessionId,
-    session,
-    stream,
-    videoRef,
-    aiSpeaking: state === INTERVIEW_STATES.AI_SPEAKING,
-    interviewPaused: state === INTERVIEW_STATES.PAUSED,
-    language: session?.language || 'en-IN',
-    navigate,
-    onPauseForWarning: pauseForSecurity,
-    onResumeAfterWarning: resumeAfterSecurity,
-    stopAllInterviewOps,
-  });
+  const onFaceSampleRef = useRef(null);
 
   // Auto-scroll live transcript box as user speaks
   useEffect(() => {
@@ -201,6 +156,53 @@ export default function LiveInterview() {
     recognitionRef.current = rec;
     rec.start();
   }, [stopListening]);
+
+  const pauseForSecurity = useCallback(() => {
+    stopListening();
+    setState(INTERVIEW_STATES.PAUSED);
+  }, [stopListening]);
+
+  const resumeAfterSecurity = useCallback(() => {
+    setState(INTERVIEW_STATES.LISTENING);
+    if (session?.practice_mode !== 'text' && !micMuted) {
+      startListening(session?.language || 'en-IN');
+    }
+  }, [session?.practice_mode, session?.language, micMuted, startListening]);
+
+  const stopAllInterviewOps = useCallback(() => ({
+    abortController: abortRef.current,
+    stopRecognition: stopListening,
+    stopVision: () => {
+      visionStopRef.current?.();
+      visionStopRef.current = null;
+      disposeFaceModel();
+    },
+    stopAudio: () => {
+      stopInterviewerVoice();
+      analyzerRef.current?.dispose?.();
+    },
+    stopRecording: async () => {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try { recorderRef.current.stop(); } catch {}
+      }
+    },
+    stopCamera,
+  }), [stopListening, stopCamera]);
+
+  const security = useInterviewSecurity({
+    sessionId,
+    session,
+    stream,
+    videoRef,
+    aiSpeaking: state === INTERVIEW_STATES.AI_SPEAKING,
+    interviewPaused: state === INTERVIEW_STATES.PAUSED,
+    language: session?.language || 'en-IN',
+    navigate,
+    onPauseForWarning: pauseForSecurity,
+    onResumeAfterWarning: resumeAfterSecurity,
+    stopAllInterviewOps,
+  });
+  onFaceSampleRef.current = security.onFaceSample;
 
   const askAndSpeakQuestion = useCallback(async (qObj, sessObj) => {
     if (!qObj) return;
@@ -370,7 +372,7 @@ export default function LiveInterview() {
               faceVisible: hasFace,
               facingCamera: hasFace ? st === 'facing_camera' : null,
             });
-            security.onFaceSample({
+            onFaceSampleRef.current?.({
               hasFace,
               landmarks: hasFace ? result.faceLandmarks[0] : null,
               yaw,
