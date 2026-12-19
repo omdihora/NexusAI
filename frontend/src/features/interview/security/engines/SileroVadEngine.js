@@ -30,6 +30,9 @@ export class SileroVadEngine {
       }
 
       const opts = {
+        baseAssetPath: '/vad/',
+        onnxWASMBasePath: '/vad/',
+        model: 'v5',
         positiveSpeechThreshold: 0.55,
         negativeSpeechThreshold: 0.35,
         minSpeechFrames: 3,
