@@ -19,4 +19,8 @@ urlpatterns = [
     path('<uuid:session_id>/complete/', iv.complete_interview),
     path('<uuid:session_id>/report/', iv.interview_report),
     path('<uuid:session_id>/recording/', iv.delete_interview_recording),
+    # Nexus Live Conversation
+    path('live/sessions/', iv.live_sessions_view),
+    path('live/sessions/<uuid:session_id>/', iv.live_session_detail),
+    path('live/sessions/<uuid:session_id>/stream/', iv.live_session_stream),
 ]

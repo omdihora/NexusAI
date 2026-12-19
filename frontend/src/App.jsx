@@ -21,6 +21,7 @@ const AgentsWorkspace = lazy(() => import('./pages/AgentsWorkspace'));
 const AssistantWorkspace = lazy(() => import('./pages/AssistantWorkspace'));
 const KnowledgeBase = lazy(() => import('./pages/KnowledgeBase'));
 const InterviewStudioRouter = lazy(() => import('./features/interview/InterviewStudioRouter'));
+const LiveStudioRouter = lazy(() => import('./features/live/LiveStudioRouter'));
 const ModelArena = lazy(() => import('./pages/ModelArena'));
 const PromptLibrary = lazy(() => import('./pages/PromptLibrary'));
 const ResearchWorkspace = lazy(() => import('./pages/ResearchWorkspace'));
@@ -171,6 +172,8 @@ function WorkspaceShell({ initialView = 'app' }) {
         <Suspense fallback={<NexusLoadingScreen label="Loading workspace…" />}>
           {initialView === 'interview' ? (
             <InterviewStudioRouter />
+          ) : initialView === 'live' ? (
+            <LiveStudioRouter />
           ) : (
           <Routes>
             <Route
@@ -346,6 +349,14 @@ export default function App() {
                 element={
                   <ProtectedRoute>
                     <WorkspaceShell initialView="interview" />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/live/*"
+                element={
+                  <ProtectedRoute>
+                    <WorkspaceShell initialView="live" />
                   </ProtectedRoute>
                 }
               />

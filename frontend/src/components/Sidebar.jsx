@@ -16,6 +16,7 @@ import {
   MessageSquare,
   Pin,
   Plus,
+  Radio,
   Search,
   Settings,
   Share2,
@@ -87,6 +88,7 @@ export default function Sidebar({
       items: [
         { to: '/app/chat', label: t('nav.aiChat', 'AI Chat'), icon: MessageSquare },
         { to: '/interview', label: t('nav.interviewStudio', 'Interview Studio'), icon: Video },
+        { to: '/live', label: t('nav.nexusLive', 'Nexus Live'), icon: Radio },
         { to: '/app/assistant', label: t('nav.lifeAssistant', 'Life Assistant'), icon: CalendarCheck2 },
         { to: '/app/agents', label: t('nav.aiAgents', 'AI Agents'), icon: Bot },
       ],

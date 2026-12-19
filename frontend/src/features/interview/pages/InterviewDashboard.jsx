@@ -39,13 +39,21 @@ export default function InterviewDashboard() {
               speech metrics, contextual follow-ups, and evidence-based reports — 100% free-tier powered.
             </p>
           </div>
-          <Link
-            to="/interview/setup"
-            className="inline-flex items-center gap-2 px-5 py-3 rounded-xl text-white text-sm font-semibold shadow-aurora-sm transition hover:brightness-110"
-            style={{ background: 'linear-gradient(135deg, #8B5CF6, #2C64ED)' }}
-          >
-            <Play className="w-4 h-4" /> Start Mock Interview
-          </Link>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Link
+              to="/live"
+              className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] border border-white/15 text-[#F4F4F8] text-sm font-semibold transition"
+            >
+              Open Nexus Live
+            </Link>
+            <Link
+              to="/interview/setup"
+              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl text-white text-sm font-semibold shadow-aurora-sm transition hover:brightness-110"
+              style={{ background: 'linear-gradient(135deg, #8B5CF6, #2C64ED)' }}
+            >
+              <Play className="w-4 h-4" /> Start Mock Interview
+            </Link>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

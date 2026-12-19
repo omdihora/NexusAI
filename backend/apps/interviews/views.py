@@ -1,6 +1,8 @@
 import io
+import json
 import os
 from django.db import transaction
+from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -16,6 +18,8 @@ from .models import (
     InterviewRecordingMeta,
     InterviewReport,
     InterviewSession,
+    LiveConversationMessage,
+    LiveConversationSession,
 )
 from .serializers import (
     CoachingEventSerializer,
@@ -572,3 +576,148 @@ def delete_interview_recording(request, session_id):
     session = get_object_or_404(InterviewSession, id=session_id, user=request.user)
     InterviewRecordingMeta.objects.filter(session=session).delete()
     return Response({'deleted': True})
+
+
+# ============================================================
+# Nexus Live — Natural Continuous Voice/Video Conversation
+# ============================================================
+def _serialize_live_session(s: LiveConversationSession, include_messages: bool = False) -> dict:
+    out = {
+        'id': str(s.id),
+        'title': s.title,
+        'language': s.language,
+        'is_temporary': s.is_temporary,
+        'duration_seconds': s.duration_seconds,
+        'model_used': s.model_used,
+        'created_at': s.created_at.isoformat() if s.created_at else None,
+        'updated_at': s.updated_at.isoformat() if s.updated_at else None,
+    }
+    if include_messages:
+        out['messages'] = [
+            {
+                'id': m.id,
+                'role': m.role,
+                'content': m.content,
+                'model_used': m.model_used,
+                'interrupted': m.interrupted,
+                'had_camera_frame': m.had_camera_frame,
+                'created_at': m.created_at.isoformat() if m.created_at else None,
+            }
+            for m in s.messages.order_by('id')[:120]
+        ]
+    return out
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def live_sessions_view(request):
+    if request.method == 'GET':
+        qs = LiveConversationSession.objects.filter(user=request.user, is_temporary=False)[:60]
+        return Response({'sessions': [_serialize_live_session(s) for s in qs]})
+    language = str(request.data.get('language') or 'en-IN')[:20]
+    is_temp = bool(request.data.get('is_temporary', False))
+    title = str(request.data.get('title') or ('Temporary Live Chat' if is_temp else 'Nexus Live Conversation'))[:160]
+    s = LiveConversationSession.objects.create(
+        user=request.user,
+        title=title,
+        language=language,
+        is_temporary=is_temp,
+    )
+    return Response({'session': _serialize_live_session(s)}, status=status.HTTP_201_CREATED)
+
+
+@api_view(['GET', 'DELETE'])
+@permission_classes([IsAuthenticated])
+def live_session_detail(request, session_id):
+    session = get_object_or_404(LiveConversationSession, id=session_id, user=request.user)
+    if request.method == 'DELETE':
+        session.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+    return Response({'session': _serialize_live_session(session, include_messages=True)})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def live_session_stream(request, session_id):
+    from .services.live_conversation import build_live_system_prompt, stream_live_reply
+
+    session = get_object_or_404(LiveConversationSession, id=session_id, user=request.user)
+    user_text = str(request.data.get('message') or '').strip()
+    image_data_url = str(request.data.get('image_data_url') or '').strip()
+    language = str(request.data.get('language') or session.language or 'en-IN')[:20]
+    if not user_text:
+        return Response({'error': 'Message text is required.'}, status=400)
+    if len(user_text) > 12000:
+        return Response({'error': 'Message too long.'}, status=400)
+
+    if session.language != language:
+        session.language = language
+        session.save(update_fields=['language', 'updated_at'])
+
+    history = list(session.messages.order_by('-id').values('role', 'content')[:16])[::-1]
+    sys_prompt = build_live_system_prompt(request.user, user_text, language=language, is_temporary=session.is_temporary)
+
+    if not session.is_temporary:
+        LiveConversationMessage.objects.create(
+            session=session,
+            role='user',
+            content=user_text,
+            had_camera_frame=bool(image_data_url),
+        )
+        if session.title == 'Nexus Live Conversation':
+            session.title = user_text[:80]
+            session.save(update_fields=['title', 'updated_at'])
+
+    def event_stream():
+        full_chunks = []
+        model_used = ''
+        try:
+            gen, model_used = stream_live_reply(
+                system_prompt=sys_prompt,
+                history=history,
+                user_text=user_text,
+                image_data_url=image_data_url,
+            )
+            yield f"data: {json.dumps({'type': 'meta', 'model': model_used})}\n\n"
+            for chunk in gen:
+                full_chunks.append(chunk)
+                yield f"data: {json.dumps({'type': 'delta', 'text': chunk}, ensure_ascii=False)}\n\n"
+            full_text = ''.join(full_chunks).strip()
+            if not session.is_temporary and full_text:
+                LiveConversationMessage.objects.create(
+                    session=session,
+                    role='assistant',
+                    content=full_text,
+                    model_used=model_used,
+                )
+                session.model_used = model_used
+                session.save(update_fields=['model_used', 'updated_at'])
+                try:
+                    from services.assistant_intelligence import extract_and_persist_memories_sync
+                    extract_and_persist_memories_sync(
+                        request.user,
+                        None,
+                        user_text,
+                        full_text,
+                        is_temporary=False,
+                        use_llm=False,
+                    )
+                except Exception:
+                    pass
+            yield f"data: {json.dumps({'type': 'done', 'model': model_used})}\n\n"
+        except GeneratorExit:
+            if not session.is_temporary and full_chunks:
+                LiveConversationMessage.objects.create(
+                    session=session,
+                    role='assistant',
+                    content=''.join(full_chunks).strip(),
+                    model_used=model_used,
+                    interrupted=True,
+                )
+        except Exception as exc:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)[:180] or 'Response unavailable'})}\n\n"
+
+    resp = StreamingHttpResponse(event_stream(), content_type='text/event-stream; charset=utf-8')
+    resp['Cache-Control'] = 'no-cache'
+    resp['X-Accel-Buffering'] = 'no'
+    return resp

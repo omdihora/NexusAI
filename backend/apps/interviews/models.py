@@ -127,3 +127,34 @@ class InterviewRecordingMeta(models.Model):
 
     class Meta:
         db_table = 'interview_recordings'
+
+
+class LiveConversationSession(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='live_sessions')
+    title = models.CharField(max_length=160, default='Nexus Live Conversation')
+    language = models.CharField(max_length=20, default='en-IN')
+    is_temporary = models.BooleanField(default=False, db_index=True)
+    duration_seconds = models.PositiveIntegerField(default=0)
+    model_used = models.CharField(max_length=100, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'live_conversation_sessions'
+        ordering = ['-updated_at']
+        indexes = [models.Index(fields=['user', 'is_temporary', '-updated_at'])]
+
+
+class LiveConversationMessage(models.Model):
+    session = models.ForeignKey(LiveConversationSession, on_delete=models.CASCADE, related_name='messages')
+    role = models.CharField(max_length=16)  # user | assistant
+    content = models.TextField()
+    model_used = models.CharField(max_length=100, blank=True, default='')
+    interrupted = models.BooleanField(default=False)
+    had_camera_frame = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'live_conversation_messages'
+        ordering = ['id']
