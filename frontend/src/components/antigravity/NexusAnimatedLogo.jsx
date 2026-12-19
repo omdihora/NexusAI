@@ -11,9 +11,7 @@ function NexusAnimatedLogo({
   const videoRef = useRef(null);
   const completedRef = useRef(false);
 
-  const [showVideo, setShowVideo] = useState(
-    () => Boolean(shouldPlay || hasPendingLoginSplash())
-  );
+  const [showVideo, setShowVideo] = useState(() => Boolean(shouldPlay));
 
   const finish = () => {
     if (completedRef.current) return;
@@ -24,8 +22,7 @@ function NexusAnimatedLogo({
   };
 
   useEffect(() => {
-    const playNow = Boolean(shouldPlay || hasPendingLoginSplash());
-    if (!playNow) {
+    if (!shouldPlay) {
       setShowVideo(false);
       return;
     }

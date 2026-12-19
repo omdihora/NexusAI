@@ -1043,10 +1043,7 @@ export default function ChatWorkspace({
               transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
               className="w-full text-center flex flex-col items-center"
             >
-              <NexusAnimatedLogo
-                shouldPlay={showLoginSplash}
-                onComplete={completeLoginSplash}
-              />
+              <NexusAnimatedLogo shouldPlay={false} />
 
               <h1 className="nexus-welcome-title">
                 {greeting}

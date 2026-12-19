@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
 import { NexusLoadingScreen } from './components/Brand';
+import LoginSplashScreen from './components/LoginSplashScreen';
 import LoginLocationDialog from './components/LoginLocationDialog';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
@@ -285,9 +286,9 @@ function ProtectedRoute({ children }) {
 }
 
 function AuthenticatedLocationGate() {
-  const { user, setUser } = useAuth();
+  const { user, setUser, showLoginSplash } = useAuth();
   const location = useLocation();
-  if (!user?.id) return null;
+  if (!user?.id || showLoginSplash) return null;
   if (location.pathname.startsWith('/auth')) return null;
   return (
     <LoginLocationDialog
@@ -310,11 +311,17 @@ function AuthenticatedLocationGate() {
   );
 }
 
+function SplashScreenHost() {
+  const { showLoginSplash, completeLoginSplash } = useAuth();
+  return <LoginSplashScreen show={showLoginSplash} onComplete={completeLoginSplash} />;
+}
+
 export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
         <BrowserRouter>
+          <SplashScreenHost />
           <AuthenticatedLocationGate />
           <Suspense fallback={<NexusLoadingScreen label="Loading NexusAI…" />}>
             <Routes>
