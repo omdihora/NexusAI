@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
 import { NexusLoadingScreen } from './components/Brand';
-import LoginSplashScreen from './components/LoginSplashScreen';
 import LoginLocationDialog from './components/LoginLocationDialog';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
@@ -123,7 +122,7 @@ function WorkspaceShell() {
   const activeConv = conversations.find((c) => c.id === activeConvId);
 
   return (
-    <div className="h-[100dvh] flex overflow-hidden bg-white text-[#111827]">
+    <div className="h-[100dvh] flex overflow-hidden obsidian-canvas text-[#F4F4F8]">
       <Sidebar
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
@@ -147,7 +146,7 @@ function WorkspaceShell() {
         onLogout={logout}
       />
 
-      <div className="flex-1 min-w-0 flex flex-col bg-white">
+      <div className="flex-1 min-w-0 flex flex-col bg-transparent">
         <TopBar
           title={activeConv?.title || 'NexusAI'}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -286,9 +285,9 @@ function ProtectedRoute({ children }) {
 }
 
 function AuthenticatedLocationGate() {
-  const { user, setUser, showLoginSplash } = useAuth();
+  const { user, setUser } = useAuth();
   const location = useLocation();
-  if (!user?.id || showLoginSplash) return null;
+  if (!user?.id) return null;
   if (location.pathname.startsWith('/auth')) return null;
   return (
     <LoginLocationDialog
@@ -311,17 +310,11 @@ function AuthenticatedLocationGate() {
   );
 }
 
-function SplashScreenHost() {
-  const { showLoginSplash, completeLoginSplash } = useAuth();
-  return <LoginSplashScreen show={showLoginSplash} onComplete={completeLoginSplash} />;
-}
-
 export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
         <BrowserRouter>
-          <SplashScreenHost />
           <AuthenticatedLocationGate />
           <Suspense fallback={<NexusLoadingScreen label="Loading NexusAI…" />}>
             <Routes>

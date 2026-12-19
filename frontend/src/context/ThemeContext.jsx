@@ -8,12 +8,12 @@ export function ThemeProvider({ children }) {
 
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.remove('dark');
-    root.style.colorScheme = 'light';
+    root.classList.add('dark');
+    root.style.colorScheme = 'dark';
     root.classList.remove('font-size-sm', 'font-size-md', 'font-size-lg');
     root.classList.add(`font-size-${fontSize}`);
     root.classList.toggle('reduced-motion', reducedMotion);
-    localStorage.setItem('nexus_theme', 'light');
+    localStorage.setItem('nexus_theme', 'obsidian-aurora');
     localStorage.setItem('nexus_font_size', fontSize);
     localStorage.setItem('nexus_reduced_motion', String(reducedMotion));
   }, [fontSize, reducedMotion]);
@@ -21,7 +21,7 @@ export function ThemeProvider({ children }) {
   return (
     <ThemeContext.Provider
       value={{
-        theme: 'light',
+        theme: 'obsidian-aurora',
         setTheme: () => {},
         toggleTheme: () => {},
         fontSize,

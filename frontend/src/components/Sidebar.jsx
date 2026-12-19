@@ -80,17 +80,32 @@ export default function Sidebar({
     user && (user.is_admin || user.is_staff || ['moderator', 'admin', 'superadmin'].includes(user.role))
   );
 
-  const navItems = [
-    { to: '/app/chat', label: t('nav.aiChat', 'AI Chat'), icon: MessageSquare },
-    { to: '/app/assistant', label: t('nav.lifeAssistant', 'Life Assistant'), icon: CalendarCheck2 },
-    { to: '/app/agents', label: t('nav.aiAgents', 'AI Agents'), icon: Bot },
-    { to: '/app/arena', label: t('nav.modelArena', 'Model Arena'), icon: Swords },
-    { to: '/app/research', label: t('nav.research', 'Research'), icon: Globe },
-    { to: '/app/knowledge', label: t('nav.knowledgeBase', 'Knowledge Base'), icon: Database },
-    { to: '/app/prompts', label: t('nav.promptLibrary', 'Prompt Library'), icon: BookOpen },
-    { to: '/app/saved', label: t('nav.savedResponses', 'Saved Responses'), icon: Bookmark },
-    ...(isAdmin ? [{ to: '/admin', label: t('nav.adminConsole', 'Admin Console'), icon: ShieldCheck }] : []),
-    { to: '/app/settings', label: t('nav.settings', 'Settings'), icon: Settings },
+  const navGroups = [
+    {
+      label: 'Workspace',
+      items: [
+        { to: '/app/chat', label: t('nav.aiChat', 'AI Chat'), icon: MessageSquare },
+        { to: '/app/assistant', label: t('nav.lifeAssistant', 'Life Assistant'), icon: CalendarCheck2 },
+        { to: '/app/agents', label: t('nav.aiAgents', 'AI Agents'), icon: Bot },
+      ],
+    },
+    {
+      label: 'Intelligence',
+      items: [
+        { to: '/app/arena', label: t('nav.modelArena', 'Model Arena'), icon: Swords },
+        { to: '/app/research', label: t('nav.research', 'Research'), icon: Globe },
+        { to: '/app/knowledge', label: t('nav.knowledgeBase', 'Knowledge Base'), icon: Database },
+        { to: '/app/prompts', label: t('nav.promptLibrary', 'Prompt Library'), icon: BookOpen },
+        { to: '/app/saved', label: t('nav.savedResponses', 'Saved Responses'), icon: Bookmark },
+      ],
+    },
+    {
+      label: 'System',
+      items: [
+        ...(isAdmin ? [{ to: '/admin', label: t('nav.adminConsole', 'Admin Console'), icon: ShieldCheck }] : []),
+        { to: '/app/settings', label: t('nav.settings', 'Settings'), icon: Settings },
+      ],
+    },
   ];
 
   return (
@@ -102,7 +117,7 @@ export default function Sidebar({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
-            className="fixed inset-0 bg-black/25 backdrop-blur-[1px] z-30 lg:hidden"
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-30 lg:hidden"
             onClick={onClose}
             aria-hidden="true"
           />
@@ -110,16 +125,16 @@ export default function Sidebar({
       </AnimatePresence>
 
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-40 w-[276px] shrink-0 bg-[#F8F9FC] border-r border-[#E5E7EB] flex flex-col transition-transform duration-200 ease-out ${
+        className={`fixed lg:static inset-y-0 left-0 z-40 w-[272px] shrink-0 bg-[#101014] border-r border-white/[0.07] flex flex-col transition-transform duration-200 ease-out ${
           open ? 'translate-x-0' : '-translate-x-full lg:hidden'
         }`}
       >
-        <div className="px-4 h-14 flex items-center justify-between border-b border-[#E5E7EB] bg-white/80 backdrop-blur-sm">
-          <NexusLogo size={26} />
+        <div className="px-4 h-14 flex items-center justify-between border-b border-white/[0.06]">
+          <NexusLogo size={25} />
           <button
             type="button"
             onClick={onClose}
-            className="lg:hidden p-2 rounded-lg text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6] transition"
+            className="lg:hidden p-2 rounded-lg text-[#9393A8] hover:text-[#F4F4F8] hover:bg-white/[0.06] transition"
             aria-label={t('sidebar.closeSidebar', 'Close sidebar')}
           >
             <X className="w-4 h-4" />
@@ -128,19 +143,21 @@ export default function Sidebar({
 
         <div className="p-3 space-y-2.5">
           <motion.button
+            whileHover={{ scale: 1.01 }}
             whileTap={{ scale: 0.98 }}
             type="button"
             onClick={() => {
               onNewChat();
               if (window.innerWidth < 1024) onClose();
             }}
-            className="w-full py-2.5 px-3.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-medium text-sm flex items-center justify-center gap-2 shadow-nexus-xs transition"
+            className="w-full py-2.5 px-3.5 rounded-xl text-white font-medium text-[13px] flex items-center justify-center gap-2 transition shadow-aurora-sm"
+            style={{ background: 'linear-gradient(135deg, #9D5CFF 0%, #5367FF 72%, #42D9FF 130%)' }}
           >
             <Plus className="w-4 h-4" /> {t('sidebar.newChat', 'New Chat')}
           </motion.button>
 
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-[#6B7280] absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-[#9393A8] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               id="sidebar-conv-search"
               name="search"
@@ -148,42 +165,50 @@ export default function Sidebar({
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={t('sidebar.searchConversations', 'Search conversations…')}
-              className="w-full pl-8 pr-3 py-1.5 rounded-xl text-xs bg-white border border-[#E5E7EB] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#7C3AED] transition"
+              className="w-full pl-8 pr-3 py-1.5 rounded-xl text-xs bg-[#17171F] border border-white/[0.08] text-[#F4F4F8] placeholder:text-[#6E6E85] focus:outline-none focus:border-[#9D5CFF]/60 transition"
             />
           </div>
         </div>
 
-        <nav className="px-2.5 space-y-0.5" aria-label="Workspace navigation">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                onClick={() => {
-                  if (window.innerWidth < 1024) onClose();
-                }}
-                className={({ isActive }) =>
-                  `flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] transition min-h-[38px] ${
-                    isActive
-                      ? 'bg-[#F5F3FF] text-[#6D28D9] font-semibold border border-[#DDD6FE]/70'
-                      : 'text-[#4B5563] hover:text-[#111827] hover:bg-white'
-                  }`
-                }
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </NavLink>
-            );
-          })}
+        <nav className="px-2.5 space-y-3 overflow-y-auto max-h-[46vh]" aria-label="Workspace navigation">
+          {navGroups.map((group) => (
+            <div key={group.label} className="space-y-0.5">
+              <div className="px-2.5 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6E6E85]">
+                {group.label}
+              </div>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    title={item.label}
+                    onClick={() => {
+                      if (window.innerWidth < 1024) onClose();
+                    }}
+                    className={({ isActive }) =>
+                      `group flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-[13px] transition min-h-[36px] border ${
+                        isActive
+                          ? 'bg-[#9D5CFF]/[0.14] text-[#F4F4F8] font-medium border-[#9D5CFF]/30 shadow-[0_0_16px_-6px_rgba(157,92,255,0.45)]'
+                          : 'border-transparent text-[#9393A8] hover:text-[#F4F4F8] hover:bg-white/[0.05]'
+                      }`
+                    }
+                  >
+                    <Icon className="w-4 h-4 shrink-0 opacity-90 group-hover:text-[#B484FF] transition-colors" />
+                    <span className="truncate">{item.label}</span>
+                  </NavLink>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
-        <div className="px-3.5 pt-4 pb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#6B7280]">
-          <span>{showArchived ? t('sidebar.archivedChats', 'Archived Chats') : t('sidebar.chatHistory', 'Recent Chats')}</span>
+        <div className="px-3.5 pt-4 pb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6E6E85]">
+          <span>{showArchived ? t('sidebar.archivedChats', 'Archived') : t('sidebar.chatHistory', 'Recent Chats')}</span>
           <button
             type="button"
             onClick={onToggleArchived}
-            className="hover:text-[#7C3AED] inline-flex items-center gap-1 transition"
+            className="hover:text-[#42D9FF] inline-flex items-center gap-1 transition normal-case tracking-normal text-[11px]"
             title={t('sidebar.toggleArchived', 'Toggle archived conversations')}
           >
             <Archive className="w-3 h-3" />
@@ -193,18 +218,18 @@ export default function Sidebar({
 
         <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-3">
           {grouped.length === 0 ? (
-            <p className="text-xs text-[#6B7280] px-2.5 py-2">{t('sidebar.noConversations', 'No conversations yet.')}</p>
+            <p className="text-xs text-[#6E6E85] px-2.5 py-2">{t('sidebar.noConversations', 'No conversations yet.')}</p>
           ) : (
             grouped.map(([label, list]) => (
               <div key={label} className="space-y-0.5">
-                <div className="px-2 py-0.5 text-[11px] font-medium text-[#9CA3AF]">{t(`sidebar.groups.${label}`, label)}</div>
+                <div className="px-2 py-0.5 text-[10px] font-medium text-[#6E6E85]">{t(`sidebar.groups.${label}`, label)}</div>
                 {list.map((c) => (
                   <div
                     key={c.id}
-                    className={`group flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs transition ${
+                    className={`group flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs transition border ${
                       activeConvId === c.id
-                        ? 'bg-white text-[#6D28D9] font-medium border border-[#E5E7EB] shadow-nexus-xs'
-                        : 'text-[#374151] hover:bg-white/80'
+                        ? 'bg-[#1B1B24] text-[#F4F4F8] font-medium border-[#9D5CFF]/30'
+                        : 'border-transparent text-[#9393A8] hover:text-[#F4F4F8] hover:bg-white/[0.04]'
                     }`}
                   >
                     {editingId === c.id ? (
@@ -220,9 +245,9 @@ export default function Sidebar({
                           value={draftTitle}
                           onChange={(e) => setDraftTitle(e.target.value)}
                           autoFocus
-                          className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white border border-[#7C3AED] text-xs text-[#111827] focus:outline-none"
+                          className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#0B0B10] border border-[#9D5CFF]/60 text-xs text-[#F4F4F8] focus:outline-none"
                         />
-                        <button type="submit" aria-label="Save title" className="p-1 text-emerald-600">
+                        <button type="submit" aria-label="Save title" className="p-1 text-emerald-400">
                           <Check className="w-3.5 h-3.5" />
                         </button>
                       </form>
@@ -237,10 +262,10 @@ export default function Sidebar({
                           className="flex-1 min-w-0 text-left truncate flex items-center gap-1.5 py-0.5"
                           title={c.title}
                         >
-                          {c.is_pinned && <Pin className="w-3 h-3 text-[#7C3AED] shrink-0" />}
+                          {c.is_pinned && <Pin className="w-3 h-3 text-[#9D5CFF] shrink-0" />}
                           <span className="truncate">{c.title}</span>
                         </button>
-                        <div className="hidden group-hover:flex items-center gap-0.5 shrink-0 text-[#6B7280]">
+                        <div className="hidden group-hover:flex items-center gap-0.5 shrink-0 text-[#9393A8]">
                           <button
                             type="button"
                             onClick={() => {
@@ -249,7 +274,7 @@ export default function Sidebar({
                             }}
                             aria-label={t('sidebar.rename', 'Rename')}
                             title={t('sidebar.rename', 'Rename')}
-                            className="p-1 rounded hover:text-[#7C3AED] hover:bg-[#F5F3FF]"
+                            className="p-1 rounded hover:text-[#F4F4F8] hover:bg-white/10"
                           >
                             <Edit3 className="w-3 h-3" />
                           </button>
@@ -258,7 +283,7 @@ export default function Sidebar({
                             onClick={() => onPatchConv(c.id, { is_pinned: !c.is_pinned })}
                             aria-label={t('sidebar.pin', 'Pin')}
                             title={t('sidebar.pin', 'Pin')}
-                            className="p-1 rounded hover:text-[#7C3AED] hover:bg-[#F5F3FF]"
+                            className="p-1 rounded hover:text-[#9D5CFF] hover:bg-[#9D5CFF]/15"
                           >
                             <Pin className="w-3 h-3" />
                           </button>
@@ -267,7 +292,7 @@ export default function Sidebar({
                             onClick={() => onPatchConv(c.id, { is_archived: !c.is_archived })}
                             aria-label={t('sidebar.archive', 'Archive')}
                             title={t('sidebar.archive', 'Archive')}
-                            className="p-1 rounded hover:text-[#111827] hover:bg-[#F3F4F6]"
+                            className="p-1 rounded hover:text-[#F4F4F8] hover:bg-white/10"
                           >
                             <Archive className="w-3 h-3" />
                           </button>
@@ -276,7 +301,7 @@ export default function Sidebar({
                             onClick={() => onPatchConv(c.id, { shared_with_admin: !c.shared_with_admin })}
                             aria-label={t('sidebar.shareSupport', 'Share with Support')}
                             title={c.shared_with_admin ? t('sidebar.stopSharing', 'Stop sharing') : t('sidebar.shareSupport', 'Share with Admin Support')}
-                            className={`p-1 rounded ${c.shared_with_admin ? 'text-emerald-600' : 'hover:text-emerald-600 hover:bg-emerald-50'}`}
+                            className={`p-1 rounded ${c.shared_with_admin ? 'text-emerald-400' : 'hover:text-emerald-400 hover:bg-emerald-500/15'}`}
                           >
                             <Share2 className="w-3 h-3" />
                           </button>
@@ -285,7 +310,7 @@ export default function Sidebar({
                             onClick={() => onDeleteConv(c.id)}
                             aria-label={t('sidebar.deleteConv', 'Delete')}
                             title={t('sidebar.deleteConv', 'Delete')}
-                            className="p-1 rounded hover:text-rose-600 hover:bg-rose-50"
+                            className="p-1 rounded hover:text-rose-400 hover:bg-rose-500/15"
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
@@ -299,20 +324,23 @@ export default function Sidebar({
           )}
         </div>
 
-        <div className="p-3 border-t border-[#E5E7EB] bg-white space-y-2 safe-pb">
+        <div className="p-3 border-t border-white/[0.06] bg-[#0B0B0F] space-y-2 safe-pb">
           <div className="flex items-center gap-2.5 px-1">
-            <div className="w-8 h-8 rounded-full bg-[#F5F3FF] border border-[#DDD6FE] flex items-center justify-center text-[#6D28D9] text-xs font-bold shrink-0">
+            <div
+              className="w-8 h-8 rounded-full border border-[#9D5CFF]/40 flex items-center justify-center text-[#F4F4F8] text-xs font-semibold shrink-0"
+              style={{ background: 'linear-gradient(135deg, rgba(157,92,255,0.32), rgba(83,103,255,0.28))' }}
+            >
               {(user?.name || user?.email || 'N')[0].toUpperCase()}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-[#111827] truncate">{user?.name || 'Nexus User'}</div>
-              <div className="text-[11px] text-[#6B7280] truncate">{user?.email}</div>
+              <div className="text-xs font-medium text-[#F4F4F8] truncate">{user?.name || 'Nexus User'}</div>
+              <div className="text-[11px] text-[#9393A8] truncate">{user?.email}</div>
             </div>
           </div>
           <button
             type="button"
             onClick={onLogout}
-            className="w-full py-2 px-3 rounded-xl border border-[#E5E7EB] bg-[#F8F9FC] hover:bg-rose-50 hover:border-rose-200 text-[#374151] hover:text-rose-700 text-xs font-medium flex items-center justify-center gap-2 transition"
+            className="w-full py-1.5 px-3 rounded-xl border border-white/[0.08] bg-[#17171F] hover:bg-rose-500/15 hover:border-rose-500/35 text-[#C8C8D8] hover:text-rose-300 text-xs font-medium flex items-center justify-center gap-2 transition"
           >
             <LogOut className="w-3.5 h-3.5" /> {t('nav.logout', 'Sign out')}
           </button>

@@ -44,16 +44,16 @@ function NexusChartBlock({ rawJson }) {
         .map((k, idx) => ({ key: k, color: DEFAULT_COLORS[idx % DEFAULT_COLORS.length] }));
 
   return (
-    <div className="my-4 p-4 rounded-2xl border border-[#E5E7EB] bg-[#F8F9FC]">
-      {spec.title && <div className="text-xs font-semibold text-[#111827] mb-3">{spec.title}</div>}
+    <div className="my-4 p-4 rounded-2xl border border-white/10 bg-[#121218]/90 backdrop-blur-md">
+      {spec.title && <div className="text-xs font-semibold text-[#F4F4F8] mb-3">{spec.title}</div>}
       <div className="w-full h-64">
         <ResponsiveContainer width="100%" height="100%">
           {type === 'line' ? (
             <LineChart data={spec.data}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
-              <XAxis dataKey={xKey} tick={{ fontSize: 11, fill: '#6B7280' }} />
-              <YAxis tick={{ fontSize: 11, fill: '#6B7280' }} />
-              <Tooltip contentStyle={{ backgroundColor: '#FFFFFF', borderColor: '#E5E7EB', borderRadius: 12, fontSize: 12 }} />
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+              <XAxis dataKey={xKey} tick={{ fontSize: 11, fill: '#9393A8' }} />
+              <YAxis tick={{ fontSize: 11, fill: '#9393A8' }} />
+              <Tooltip contentStyle={{ backgroundColor: '#14141C', borderColor: 'rgba(255,255,255,0.12)', borderRadius: 12, fontSize: 12, color: '#F4F4F8' }} />
               <Legend />
               {series.map((s, idx) => (
                 <Line
@@ -67,10 +67,10 @@ function NexusChartBlock({ rawJson }) {
             </LineChart>
           ) : type === 'area' ? (
             <AreaChart data={spec.data}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
-              <XAxis dataKey={xKey} tick={{ fontSize: 11, fill: '#6B7280' }} />
-              <YAxis tick={{ fontSize: 11, fill: '#6B7280' }} />
-              <Tooltip contentStyle={{ backgroundColor: '#FFFFFF', borderColor: '#E5E7EB', borderRadius: 12, fontSize: 12 }} />
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+              <XAxis dataKey={xKey} tick={{ fontSize: 11, fill: '#9393A8' }} />
+              <YAxis tick={{ fontSize: 11, fill: '#9393A8' }} />
+              <Tooltip contentStyle={{ backgroundColor: '#14141C', borderColor: 'rgba(255,255,255,0.12)', borderRadius: 12, fontSize: 12, color: '#F4F4F8' }} />
               <Legend />
               {series.map((s, idx) => (
                 <Area
@@ -78,16 +78,16 @@ function NexusChartBlock({ rawJson }) {
                   type="monotone"
                   dataKey={s.key}
                   stroke={s.color || DEFAULT_COLORS[idx % DEFAULT_COLORS.length]}
-                  fill={(s.color || DEFAULT_COLORS[idx % DEFAULT_COLORS.length]) + '24'}
+                  fill={(s.color || DEFAULT_COLORS[idx % DEFAULT_COLORS.length]) + '2E'}
                 />
               ))}
             </AreaChart>
           ) : (
             <BarChart data={spec.data}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" />
-              <XAxis dataKey={xKey} tick={{ fontSize: 11, fill: '#6B7280' }} />
-              <YAxis tick={{ fontSize: 11, fill: '#6B7280' }} />
-              <Tooltip contentStyle={{ backgroundColor: '#FFFFFF', borderColor: '#E5E7EB', borderRadius: 12, fontSize: 12 }} />
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+              <XAxis dataKey={xKey} tick={{ fontSize: 11, fill: '#9393A8' }} />
+              <YAxis tick={{ fontSize: 11, fill: '#9393A8' }} />
+              <Tooltip contentStyle={{ backgroundColor: '#14141C', borderColor: 'rgba(255,255,255,0.12)', borderRadius: 12, fontSize: 12, color: '#F4F4F8' }} />
               <Legend />
               {series.map((s, idx) => (
                 <Bar

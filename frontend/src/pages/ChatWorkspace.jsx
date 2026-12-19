@@ -51,6 +51,7 @@ import {
 } from 'recharts';
 import LanguageSelector from '../components/LanguageSelector';
 import { NexusMark } from '../components/Brand';
+import NexusVideoCenterpiece from '../components/NexusVideoCenterpiece';
 import {
   ensureOnDemandLocation,
   getBrowserPositionOnce,
@@ -87,14 +88,14 @@ function attachmentIcon(kind) {
 }
 
 const SUGGESTIONS = [
-  { icon: PenLine, key: 'creative', text: 'Write something creative' },
-  { icon: Brain, key: 'explain', text: 'Explain a complex topic' },
-  { icon: Code2, key: 'python', text: 'Generate Python code' },
-  { icon: FileText, key: 'document', text: 'Analyze a document' },
-  { icon: Globe, key: 'research', text: 'Research a topic' },
-  { icon: FolderKanban, key: 'project', text: 'Build a project' },
-  { icon: Bot, key: 'agent', text: 'Create an AI agent' },
-  { icon: BookOpen, key: 'study', text: 'Help me study' },
+  { icon: PenLine, key: 'creative', label: 'Creative writing', text: 'Write something creative' },
+  { icon: Code2, key: 'coding', label: 'Coding', text: 'Generate clean Python code' },
+  { icon: Globe, key: 'research', label: 'Research', text: 'Research a topic in depth' },
+  { icon: FileText, key: 'document', label: 'Document analysis', text: 'Analyze a document or PDF' },
+  { icon: FolderKanban, key: 'project', label: 'Project building', text: 'Help me architect and build a project' },
+  { icon: BookOpen, key: 'study', label: 'Studying', text: 'Help me study a complex concept' },
+  { icon: Bot, key: 'agent', label: 'AI agents', text: 'Create a custom AI agent workflow' },
+  { icon: Brain, key: 'planning', label: 'Daily planning', text: 'Plan my day and prioritize my tasks' },
 ];
 
 export default function ChatWorkspace({
@@ -109,13 +110,13 @@ export default function ChatWorkspace({
   onClearPrefill,
 }) {
   const { t } = useTranslation();
-  const { user, setUser } = useAuth();
+  const { user, setUser, showLoginSplash, completeLoginSplash } = useAuth();
   const [enablingLocationMsgId, setEnablingLocationMsgId] = useState(null);
   const hour = new Date().getHours();
-  const greetingKey = hour < 12 ? 'chat.greetingMorning' : hour < 18 ? 'chat.greetingAfternoon' : 'chat.greetingEvening';
-  const greeting = t(greetingKey, {
-    name: user?.name || user?.email?.split('@')[0] || t('chat.defaultName', 'there'),
-  });
+  const timeWord = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const rawName = (user?.first_name || user?.name || user?.email?.split('@')[0] || 'there').trim();
+  const shortName = rawName.split(/\s+/)[0] || 'there';
+  const greeting = `${timeWord}, ${shortName}.`;
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -747,9 +748,257 @@ export default function ChatWorkspace({
     URL.revokeObjectURL(url);
   };
 
+  const isEmptyWelcome = messages.length === 0 && !streamingText;
+
+  const composerElement = (
+    <div className="w-full max-w-3xl mx-auto space-y-2">
+      {error && (
+        <div className="p-3 rounded-xl bg-rose-500/12 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={handleRetry}
+            className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-medium shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div className="p-2.5 rounded-xl bg-emerald-500/12 border border-emerald-500/25 text-emerald-300 text-xs">
+          {notice}
+        </div>
+      )}
+
+      {convAttachments.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 px-1 text-[11px] text-[#9393A8]">
+          <span className="text-[#B484FF] font-semibold">Context Files:</span>
+          {convAttachments.slice(0, 5).map((att) => (
+            <button
+              key={att.id}
+              type="button"
+              onClick={() => openInspector(att)}
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#1B1B24]/80 border border-white/10 hover:border-[#9D5CFF]/50 text-[#F4F4F8] transition max-w-[180px]"
+              title="Inspect file preview, OCR text, or spreadsheet stats"
+            >
+              <Eye className="w-3 h-3 text-[#9D5CFF] shrink-0" />
+              <span className="truncate">{att.filename}</span>
+            </button>
+          ))}
+          {convAttachments.length > 5 && <span>+{convAttachments.length - 5} more</span>}
+        </div>
+      )}
+
+      <div className="aurora-composer-shell">
+        <div className="aurora-composer-inner p-2.5 sm:p-3">
+          {stagedFiles.length > 0 && (
+            <div className="flex flex-wrap gap-2 px-1 pb-2.5 mb-2 border-b border-white/[0.08]">
+              {stagedFiles.map((item) => {
+                const Icon = attachmentIcon(item.kind);
+                const previewSrc = item.localPreview || resolveApiUrl(item.preview_url);
+                return (
+                  <div
+                    key={item.tempId}
+                    className="relative flex items-center gap-2.5 p-2 pr-7 rounded-xl bg-[#101014] border border-white/10 max-w-[260px]"
+                  >
+                    {previewSrc ? (
+                      <img
+                        src={previewSrc}
+                        alt={item.filename}
+                        className="w-10 h-10 rounded-lg object-cover border border-white/10 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-lg bg-[#9D5CFF]/15 text-[#B484FF] flex items-center justify-center shrink-0">
+                        <Icon className="w-4 h-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-[#F4F4F8] truncate">{item.filename}</div>
+                      <div className="text-[10px] text-[#9393A8] flex items-center gap-1.5">
+                        {item.status === 'uploading' && <span>Uploading {item.progress}%…</span>}
+                        {item.status === 'processing' && (
+                          <span className="inline-flex items-center gap-1 text-[#B484FF]">
+                            <Loader2 className="w-2.5 h-2.5 animate-spin" /> OCR &amp; Indexing…
+                          </span>
+                        )}
+                        {item.status === 'ready' && (
+                          <span className="text-emerald-300">
+                            Ready · {item.page_count > 1 ? `${item.page_count}p` : formatBytes(item.file_size)}
+                            {item.is_scanned ? ' · OCR' : ''}
+                          </span>
+                        )}
+                      </div>
+                      {(item.status === 'uploading' || item.status === 'processing') && (
+                        <div className="mt-1 h-1 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-[#9D5CFF] to-[#42D9FF] transition-all"
+                            style={{ width: `${item.progress || 15}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveStaged(item)}
+                      className="absolute top-1.5 right-1.5 p-0.5 rounded-md hover:bg-rose-500/20 text-[#9393A8] hover:text-rose-300"
+                      aria-label={`Remove ${item.filename}`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <textarea
+            id="chat-prompt-input"
+            name="prompt"
+            ref={textareaRef}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              autoResize();
+            }}
+            onPaste={handlePaste}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendPrompt();
+              }
+            }}
+            placeholder={
+              readyStaged.length > 0
+                ? t('chat.promptAttachedPlaceholder', 'Ask about your attached file(s) or press Enter for automatic full analysis…')
+                : t('chat.promptPlaceholder', 'Ask NexusAI anything, paste screenshots, or drop files…')
+            }
+            rows={isEmptyWelcome ? 2 : 1}
+            className="w-full bg-transparent resize-none focus:outline-none text-sm text-[#F4F4F8] placeholder:text-[#6E6E85] px-2.5 py-1.5 max-h-44"
+          />
+
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+            <div className="flex items-center gap-1 flex-wrap">
+              <input
+                id="chat-file-upload"
+                name="files"
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept={ACCEPT_ATTR}
+                className="hidden"
+                onChange={handleFileAttach}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="p-2 rounded-xl hover:bg-white/[0.07] text-[#9393A8] hover:text-[#F4F4F8] transition"
+                title={t('chat.attachTooltip', 'Attach images, PDFs, Word, PowerPoint, Excel, CSV, or code files')}
+                aria-label={t('chat.attachTooltip', 'Attach files')}
+              >
+                <Paperclip className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={toggleVoiceInput}
+                className={`p-2 rounded-xl transition ${recording ? 'bg-rose-500/20 text-rose-300' : 'hover:bg-white/[0.07] text-[#9393A8] hover:text-[#F4F4F8]'}`}
+                title={t('chat.voiceTooltip', 'Voice input')}
+                aria-label={t('chat.voiceTooltip', 'Voice input')}
+              >
+                {recording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
+              {recording && (
+                <div className="flex items-center gap-0.5 px-2" aria-label="Recording waveform">
+                  {[0, 1, 2, 3].map((b) => (
+                    <span
+                      key={b}
+                      className="w-1 h-4 rounded-full bg-rose-400"
+                      style={{ animation: `nexus-pulse-bar 0.7s ease-in-out ${b * 0.12}s infinite` }}
+                    />
+                  ))}
+                </div>
+              )}
+              <select
+                id="chat-search-mode"
+                name="search_mode"
+                value={searchMode}
+                onChange={(e) => {
+                  setSearchMode(e.target.value);
+                  localStorage.setItem('nexus_search_mode', e.target.value);
+                }}
+                className="text-[11px] h-7 px-2 rounded-lg bg-[#101014] border border-white/[0.08] text-[#C8C8D8] font-medium focus:outline-none focus:border-[#9D5CFF]/60"
+                aria-label="Live internet search mode"
+              >
+                <option value="auto">Auto Search</option>
+                <option value="always">Always Search</option>
+                <option value="off">Search Off</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setTemporaryChat((v) => !v)}
+                title="Temporary Chat: does not save persistent memories or appear in regular history"
+                className={`text-[11px] h-7 px-2.5 rounded-lg border font-medium transition ${
+                  temporaryChat
+                    ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                    : 'bg-[#101014] border-white/[0.08] text-[#C8C8D8] hover:border-[#9D5CFF]/40'
+                }`}
+              >
+                {temporaryChat ? 'Temp: ON' : 'Temp Chat'}
+              </button>
+              <select
+                id="chat-response-mode"
+                name="mode"
+                value={mode}
+                onChange={(e) => setMode(e.target.value)}
+                className="text-[11px] h-7 px-2 rounded-lg bg-[#101014] border border-white/[0.08] text-[#C8C8D8] font-medium focus:outline-none focus:border-[#9D5CFF]/60 hidden sm:block"
+                aria-label="AI response mode"
+              >
+                <option value="chat">{t('chat.modes.chat', 'Standard')}</option>
+                <option value="concise">{t('chat.modes.concise', 'Concise')}</option>
+                <option value="deep">{t('chat.modes.deep', 'Deep Reasoning')}</option>
+              </select>
+              {onChangeResponseLanguage && (
+                <div className="hidden md:block">
+                  <LanguageSelector
+                    compact
+                    variant="ai"
+                    value={responseLanguage}
+                    onChange={onChangeResponseLanguage}
+                    label={t('language.aiLanguageLabel', 'AI response language')}
+                  />
+                </div>
+              )}
+            </div>
+
+            {busy ? (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="px-3.5 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
+              >
+                <Square className="w-3.5 h-3.5" /> {t('common.stop', 'Stop')}
+              </button>
+            ) : (
+              <motion.button
+                whileHover={{ scale: 1.05 }}
+                whileTap={{ scale: 0.93 }}
+                type="button"
+                disabled={(!text.trim() && readyStaged.length === 0) || uploadingAny}
+                onClick={() => sendPrompt()}
+                className="w-9 h-9 rounded-full aurora-send-btn flex items-center justify-center disabled:opacity-35 disabled:shadow-none shrink-0"
+                aria-label={t('chat.sendAria', 'Send message')}
+              >
+                <ArrowUp className="w-4 h-4" />
+              </motion.button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div
-      className="flex-1 flex flex-col min-h-0 relative bg-white text-[#111827]"
+      className="flex-1 flex flex-col min-h-0 relative bg-transparent text-[#F4F4F8]"
       onDragEnter={(e) => {
         e.preventDefault();
         dragDepthRef.current += 1;
@@ -782,42 +1031,52 @@ export default function ChatWorkspace({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-3 sm:px-6 lg:px-8 py-6">
-        <div className="max-w-3xl mx-auto space-y-5">
-          {messages.length === 0 && !streamingText ? (
+      <div className={`flex-1 overflow-y-auto px-3 sm:px-6 lg:px-8 ${isEmptyWelcome ? 'flex flex-col justify-center py-6 sm:py-10' : 'py-6'}`}>
+        <div className={`${isEmptyWelcome ? 'max-w-3xl w-full' : 'max-w-3xl'} mx-auto space-y-5`}>
+          {isEmptyWelcome ? (
             <motion.div
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-              className="py-8 sm:py-12 text-center space-y-8"
+              transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+              className="text-center space-y-6 sm:space-y-7"
             >
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-sm flex items-center justify-center p-3 animate-nexus-float">
-                <NexusMark size={40} />
-              </div>
+              <NexusVideoCenterpiece
+                shouldAutoPlay={showLoginSplash}
+                onPlayed={completeLoginSplash}
+              />
+
               <div className="space-y-2">
-                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#111827]">{greeting}</h1>
-                <p className="text-sm text-[#6B7280]">
-                  {t('chat.welcomeSub', 'Choose a verified model or let Auto Select route your request automatically.')}
+                <h1 className="text-2xl sm:text-4xl font-semibold tracking-[-0.025em] text-[#F4F4F8]">
+                  {greeting}
+                </h1>
+                <p className="text-sm sm:text-[15px] text-[#9393A8] font-normal tracking-tight">
+                  {t('chat.welcomeSub', 'Your ideas. Infinite possibilities.')}
                 </p>
               </div>
-              <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 text-left">
+
+              {/* Floating Glass Composer directly below the welcome heading */}
+              <div className="text-left pt-1">
+                {composerElement}
+              </div>
+
+              {/* Compact Interactive Glass Suggestion Chips */}
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1 max-w-2xl mx-auto">
                 {SUGGESTIONS.map((s) => {
                   const Icon = s.icon;
-                  const labelText = t(`chat.suggestions.${s.key}`, s.text);
                   return (
                     <motion.button
                       key={s.key}
-                      whileHover={{ y: -2 }}
-                      whileTap={{ scale: 0.98 }}
+                      whileHover={{ y: -1.5, scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
                       type="button"
                       onClick={() => {
-                        setText(labelText);
+                        setText(s.text);
                         textareaRef.current?.focus();
                       }}
-                      className="p-3.5 rounded-2xl bg-[#F8F9FC] hover:bg-white border border-[#E5E7EB] hover:border-[#7C3AED]/45 hover:shadow-nexus-sm transition space-y-2 text-[#111827]"
+                      className="obsidian-chip inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium"
                     >
-                      <Icon className="w-4 h-4 text-[#7C3AED]" />
-                      <div className="text-xs font-medium leading-snug">{labelText}</div>
+                      <Icon className="w-3.5 h-3.5 text-[#9D5CFF]" />
+                      <span>{s.label}</span>
                     </motion.button>
                   );
                 })}
@@ -843,8 +1102,8 @@ export default function ChatWorkspace({
                   key={m.id}
                   className={`rounded-2xl p-4 sm:p-5 border transition ${
                     m.role === 'user'
-                      ? 'ml-4 sm:ml-14 bg-[#F5F3FF]/75 border-[#DDD6FE] text-[#111827]'
-                      : 'mr-1 sm:mr-6 bg-white border-[#E5E7EB] shadow-nexus-xs text-[#111827]'
+                      ? 'ml-4 sm:ml-14 bg-[#9D5CFF]/[0.11] border-[#9D5CFF]/25 text-[#F4F4F8] backdrop-blur-md'
+                      : 'mr-1 sm:mr-6 bg-[#14141C]/80 border-white/[0.08] shadow-nexus-sm text-[#F4F4F8] backdrop-blur-md'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 mb-2.5 text-[11px] text-[#6B7280]">
@@ -1211,254 +1470,15 @@ export default function ChatWorkspace({
         </div>
       </div>
 
-      {/* Floating Minimal Composer */}
-      <div className="px-3 sm:px-6 lg:px-8 pb-3 sm:pb-4 pt-2 bg-gradient-to-t from-white via-white to-white/80 safe-pb">
-        <div className="max-w-3xl mx-auto space-y-2">
-          {error && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
-              <span>{error}</span>
-              <button
-                type="button"
-                onClick={handleRetry}
-                className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 font-medium shrink-0"
-              >
-                Retry
-              </button>
-            </div>
-          )}
-          {notice && (
-            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
-              {notice}
-            </div>
-          )}
-
-          {convAttachments.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 px-1 text-[11px] text-[#6B7280]">
-              <span className="text-[#7C3AED] font-semibold">Context Files:</span>
-              {convAttachments.slice(0, 5).map((att) => (
-                <button
-                  key={att.id}
-                  type="button"
-                  onClick={() => openInspector(att)}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#F8F9FC] border border-[#E5E7EB] hover:border-[#7C3AED] text-[#111827] transition max-w-[180px]"
-                  title="Inspect file preview, OCR text, or spreadsheet stats"
-                >
-                  <Eye className="w-3 h-3 text-[#7C3AED] shrink-0" />
-                  <span className="truncate">{att.filename}</span>
-                </button>
-              ))}
-              {convAttachments.length > 5 && <span>+{convAttachments.length - 5} more</span>}
-            </div>
-          )}
-
-          <div className="rounded-3xl bg-white border border-[#E5E7EB] focus-within:border-[#7C3AED] focus-within:ring-2 focus-within:ring-[#7C3AED]/10 p-2.5 sm:p-3 shadow-nexus-md transition">
-            {stagedFiles.length > 0 && (
-              <div className="flex flex-wrap gap-2 px-1 pb-2.5 mb-2 border-b border-[#E5E7EB]">
-                {stagedFiles.map((item) => {
-                  const Icon = attachmentIcon(item.kind);
-                  const previewSrc = item.localPreview || resolveApiUrl(item.preview_url);
-                  return (
-                    <div
-                      key={item.tempId}
-                      className="relative flex items-center gap-2.5 p-2 pr-7 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] max-w-[260px]"
-                    >
-                      {previewSrc ? (
-                        <img
-                          src={previewSrc}
-                          alt={item.filename}
-                          className="w-10 h-10 rounded-lg object-cover border border-[#E5E7EB] shrink-0"
-                        />
-                      ) : (
-                        <div className="w-9 h-9 rounded-lg bg-[#F5F3FF] text-[#7C3AED] flex items-center justify-center shrink-0">
-                          <Icon className="w-4 h-4" />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium text-[#111827] truncate">{item.filename}</div>
-                        <div className="text-[10px] text-[#6B7280] flex items-center gap-1.5">
-                          {item.status === 'uploading' && <span>Uploading {item.progress}%…</span>}
-                          {item.status === 'processing' && (
-                            <span className="inline-flex items-center gap-1 text-[#7C3AED]">
-                              <Loader2 className="w-2.5 h-2.5 animate-spin" /> OCR &amp; Indexing…
-                            </span>
-                          )}
-                          {item.status === 'ready' && (
-                            <span className="text-emerald-700">
-                              Ready · {item.page_count > 1 ? `${item.page_count}p` : formatBytes(item.file_size)}
-                              {item.is_scanned ? ' · OCR' : ''}
-                            </span>
-                          )}
-                        </div>
-                        {(item.status === 'uploading' || item.status === 'processing') && (
-                          <div className="mt-1 h-1 rounded-full bg-[#E5E7EB] overflow-hidden">
-                            <div
-                              className="h-full bg-[#7C3AED] transition-all"
-                              style={{ width: `${item.progress || 15}%` }}
-                            />
-                          </div>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveStaged(item)}
-                        className="absolute top-1.5 right-1.5 p-0.5 rounded-md hover:bg-rose-50 text-[#6B7280] hover:text-rose-600"
-                        aria-label={`Remove ${item.filename}`}
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            <textarea
-              id="chat-prompt-input"
-              name="prompt"
-              ref={textareaRef}
-              value={text}
-              onChange={(e) => {
-                setText(e.target.value);
-                autoResize();
-              }}
-              onPaste={handlePaste}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  sendPrompt();
-                }
-              }}
-              placeholder={
-                readyStaged.length > 0
-                  ? t('chat.promptAttachedPlaceholder', 'Ask about your attached file(s) or press Enter for automatic full analysis…')
-                  : t('chat.promptPlaceholder', 'Ask NexusAI anything, paste screenshots, or drop files…')
-              }
-              rows={2}
-              className="w-full bg-transparent resize-none focus:outline-none text-sm text-[#111827] placeholder:text-[#9CA3AF] px-2 py-1 max-h-44"
-            />
-
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E5E7EB]/80">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <input
-                  id="chat-file-upload"
-                  name="files"
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept={ACCEPT_ATTR}
-                  className="hidden"
-                  onChange={handleFileAttach}
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="p-2 rounded-xl hover:bg-[#F3F4F6] text-[#6B7280] hover:text-[#7C3AED] transition"
-                  title={t('chat.attachTooltip', 'Attach images, PDFs, Word, PowerPoint, Excel, CSV, or code files')}
-                  aria-label={t('chat.attachTooltip', 'Attach files')}
-                >
-                  <Paperclip className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleVoiceInput}
-                  className={`p-2 rounded-xl transition ${recording ? 'bg-rose-50 text-rose-600' : 'hover:bg-[#F3F4F6] text-[#6B7280] hover:text-[#7C3AED]'}`}
-                  title={t('chat.voiceTooltip', 'Voice input')}
-                  aria-label={t('chat.voiceTooltip', 'Voice input')}
-                >
-                  {recording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                </button>
-                {recording && (
-                  <div className="flex items-center gap-0.5 px-2" aria-label="Recording waveform">
-                    {[0, 1, 2, 3].map((b) => (
-                      <span
-                        key={b}
-                        className="w-1 h-4 rounded-full bg-rose-500"
-                        style={{ animation: `nexus-pulse-bar 0.7s ease-in-out ${b * 0.12}s infinite` }}
-                      />
-                    ))}
-                  </div>
-                )}
-                <select
-                  id="chat-search-mode"
-                  name="search_mode"
-                  value={searchMode}
-                  onChange={(e) => {
-                    setSearchMode(e.target.value);
-                    localStorage.setItem('nexus_search_mode', e.target.value);
-                  }}
-                  className="text-xs h-8 px-2 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB] text-[#374151] font-medium focus:outline-none focus:border-[#7C3AED]"
-                  aria-label="Live internet search mode"
-                  title="Web Search Mode: Auto Search checks live sources automatically whenever current info or URLs are detected"
-                >
-                  <option value="auto">Auto Search</option>
-                  <option value="always">Always Search</option>
-                  <option value="off">Search Off</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={() => setTemporaryChat((v) => !v)}
-                  title="Temporary Chat: does not save persistent memories or appear in regular history"
-                  className={`text-xs h-8 px-2.5 rounded-lg border font-medium transition ${
-                    temporaryChat
-                      ? 'bg-amber-50 border-amber-300 text-amber-800'
-                      : 'bg-[#F8F9FC] border-[#E5E7EB] text-[#374151] hover:border-[#7C3AED]'
-                  }`}
-                >
-                  {temporaryChat ? 'Temp: ON' : 'Temp Chat'}
-                </button>
-                <select
-                  id="chat-response-mode"
-                  name="mode"
-                  value={mode}
-                  onChange={(e) => setMode(e.target.value)}
-                  className="text-xs h-8 px-2 rounded-lg bg-[#F8F9FC] border border-[#E5E7EB] text-[#374151] font-medium focus:outline-none focus:border-[#7C3AED]"
-                  aria-label="AI response mode"
-                >
-                  <option value="chat">{t('chat.modes.chat', 'Standard')}</option>
-                  <option value="concise">{t('chat.modes.concise', 'Concise')}</option>
-                  <option value="deep">{t('chat.modes.deep', 'Deep Reasoning')}</option>
-                </select>
-                {onChangeResponseLanguage && (
-                  <div className="hidden sm:block">
-                    <LanguageSelector
-                      compact
-                      variant="ai"
-                      value={responseLanguage}
-                      onChange={onChangeResponseLanguage}
-                      label={t('language.aiLanguageLabel', 'AI response language')}
-                    />
-                  </div>
-                )}
-              </div>
-
-              {busy ? (
-                <button
-                  type="button"
-                  onClick={handleStop}
-                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
-                >
-                  <Square className="w-3.5 h-3.5" /> {t('common.stop', 'Stop')}
-                </button>
-              ) : (
-                <motion.button
-                  whileTap={{ scale: 0.94 }}
-                  type="button"
-                  disabled={(!text.trim() && readyStaged.length === 0) || uploadingAny}
-                  onClick={() => sendPrompt()}
-                  className="p-2.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white disabled:opacity-40 transition shadow-nexus-xs"
-                  aria-label={t('chat.sendAria', 'Send message')}
-                >
-                  <ArrowUp className="w-4 h-4" />
-                </motion.button>
-              )}
-            </div>
-          </div>
-
-          <p className="text-[11px] text-center text-[#6B7280] hidden sm:block">
-            {t('chat.footerNote', 'Multilingual AI (30+ languages) & Multimodal Vision/OCR · Zero-cost strict policy active.')}
+      {/* Bottom Composer (smoothly shown once a conversation starts) */}
+      {!isEmptyWelcome && (
+        <div className="px-3 sm:px-6 lg:px-8 pb-3 sm:pb-4 pt-2 bg-gradient-to-t from-[#050507] via-[#050507]/95 to-transparent safe-pb">
+          {composerElement}
+          <p className="text-[11px] text-center text-[#6E6E85] hidden sm:block mt-2">
+            {t('chat.footerNote', 'Multilingual AI (30+ languages) & Multimodal Vision/OCR · Zero-cost verified models.')}
           </p>
         </div>
-      </div>
+      )}
 
       <AnimatePresence>
         {inspectAtt && (

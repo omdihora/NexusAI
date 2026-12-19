@@ -4,8 +4,8 @@
   "description": "Multi-Model AI Agent & Knowledge Platform",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#FFFFFF",
-  "theme_color": "#7C3AED",
+  "background_color": "#050507",
+  "theme_color": "#9D5CFF",
   "icons": [
     {
       "src": "/pwa-192x192.png",
