@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 
-export const LOGIN_SPLASH_VIDEO_URL = '/assets/gemini_generated_video_e87ffefd.mp4';
+export const LOGIN_SPLASH_VIDEO_URL = '/assets/nexus-login-intro.webm';
 const SPLASH_SESSION_KEY = 'nexus_login_splash_pending';
 
 export function markLoginSplashPending() {
