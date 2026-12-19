@@ -7,6 +7,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  ShieldAlert,
   Video,
   X,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ function fmtDuration(sec) {
 function statusBadge(status) {
   const map = {
     completed: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    terminated: 'bg-rose-50 text-rose-700 border-rose-200',
     in_progress: 'bg-violet-50 text-violet-700 border-violet-200',
     paused: 'bg-amber-50 text-amber-700 border-amber-200',
     created: 'bg-slate-50 text-slate-600 border-slate-200',
@@ -35,10 +37,18 @@ function statusBadge(status) {
   return map[status] || map.created;
 }
 
+function warningBadge(count) {
+  if (count >= 3) return 'bg-rose-50 text-rose-700 border-rose-300';
+  if (count >= 2) return 'bg-rose-50 text-rose-600 border-rose-200';
+  if (count === 1) return 'bg-amber-50 text-amber-700 border-amber-200';
+  return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+}
+
 export default function AdminInterviewsSection({ onSelectUser }) {
   const [subTab, setSubTab] = useState('interviews'); // interviews | live
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('');
+  const [securityMode, setSecurityMode] = useState('');
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -65,6 +75,7 @@ export default function AdminInterviewsSection({ onSelectUser }) {
       if (q.trim()) qs.set('q', q.trim());
       if (subTab === 'interviews') {
         if (status) qs.set('status', status);
+        if (securityMode) qs.set('security_mode', securityMode);
         const res = await api(`admin/interviews/?${qs.toString()}`);
         setInterviewsData(res);
       } else {
@@ -76,7 +87,7 @@ export default function AdminInterviewsSection({ onSelectUser }) {
     } finally {
       setLoading(false);
     }
-  }, [subTab, q, status, page]);
+  }, [subTab, q, status, securityMode, page]);
 
   useEffect(() => {
     loadData();
@@ -116,7 +127,7 @@ export default function AdminInterviewsSection({ onSelectUser }) {
   return (
     <div className="space-y-4 max-w-7xl mx-auto">
       {/* KPI cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
         <div className="p-4 rounded-2xl bg-white border border-[#E5E7EB]">
           <div className="text-[11px] text-[#6B7280]">Total Interviews</div>
           <div className="text-xl font-bold text-[#111827] mt-1">{kpis.total_interviews ?? 0}</div>
@@ -126,14 +137,16 @@ export default function AdminInterviewsSection({ onSelectUser }) {
           <div className="text-xl font-bold text-emerald-700 mt-1">{kpis.completed_interviews ?? 0}</div>
         </div>
         <div className="p-4 rounded-2xl bg-white border border-[#E5E7EB]">
-          <div className="text-[11px] text-[#6B7280]">In Progress / Paused</div>
-          <div className="text-xl font-bold text-violet-700 mt-1">{kpis.in_progress_interviews ?? 0}</div>
+          <div className="text-[11px] text-[#6B7280]">Strict Mode</div>
+          <div className="text-xl font-bold text-amber-700 mt-1">{kpis.strict_interviews ?? 0}</div>
         </div>
         <div className="p-4 rounded-2xl bg-white border border-[#E5E7EB]">
-          <div className="text-[11px] text-[#6B7280]">Average Score</div>
-          <div className="text-xl font-bold text-[#111827] mt-1">
-            {kpis.avg_score != null ? `${kpis.avg_score}%` : '—'}
-          </div>
+          <div className="text-[11px] text-[#6B7280]">Terminated (3/3)</div>
+          <div className="text-xl font-bold text-rose-700 mt-1">{kpis.terminated_interviews ?? 0}</div>
+        </div>
+        <div className="p-4 rounded-2xl bg-white border border-[#E5E7EB]">
+          <div className="text-[11px] text-[#6B7280]">Security Incidents</div>
+          <div className="text-xl font-bold text-rose-600 mt-1">{kpis.total_security_incidents ?? 0}</div>
         </div>
         <div className="p-4 rounded-2xl bg-white border border-[#E5E7EB]">
           <div className="text-[11px] text-[#6B7280]">Saved Nexus Live</div>
@@ -177,17 +190,30 @@ export default function AdminInterviewsSection({ onSelectUser }) {
               />
             </div>
             {subTab === 'interviews' && (
-              <select
-                value={status}
-                onChange={(e) => { setStatus(e.target.value); setPage(1); }}
-                className="px-3 py-1.5 rounded-xl border border-[#E5E7EB] text-xs bg-white focus:outline-none focus:border-[#7C3AED]"
-              >
-                <option value="">All Statuses</option>
-                <option value="completed">Completed</option>
-                <option value="in_progress">In Progress</option>
-                <option value="paused">Paused</option>
-                <option value="created">Created</option>
-              </select>
+              <>
+                <select
+                  value={securityMode}
+                  onChange={(e) => { setSecurityMode(e.target.value); setPage(1); }}
+                  className="px-3 py-1.5 rounded-xl border border-[#E5E7EB] text-xs bg-white focus:outline-none focus:border-[#7C3AED]"
+                >
+                  <option value="">All Modes</option>
+                  <option value="strict">Strict Proctored</option>
+                  <option value="standard">Standard</option>
+                  <option value="practice">Guided Practice</option>
+                </select>
+                <select
+                  value={status}
+                  onChange={(e) => { setStatus(e.target.value); setPage(1); }}
+                  className="px-3 py-1.5 rounded-xl border border-[#E5E7EB] text-xs bg-white focus:outline-none focus:border-[#7C3AED]"
+                >
+                  <option value="">All Statuses</option>
+                  <option value="terminated">Terminated (Security)</option>
+                  <option value="completed">Completed</option>
+                  <option value="in_progress">In Progress</option>
+                  <option value="paused">Paused</option>
+                  <option value="created">Created</option>
+                </select>
+              </>
             )}
             <button
               type="button"
@@ -211,7 +237,7 @@ export default function AdminInterviewsSection({ onSelectUser }) {
                 <tr className="text-left text-[#6B7280] border-b border-[#E5E7EB]">
                   <th className="py-2 pr-3">User</th>
                   <th className="py-2 pr-3">Type / Role</th>
-                  <th className="py-2 pr-3">Difficulty</th>
+                  <th className="py-2 pr-3">Mode / Warnings</th>
                   <th className="py-2 pr-3">Status</th>
                   <th className="py-2 pr-3">Score</th>
                   <th className="py-2 pr-3">Progress</th>
@@ -241,9 +267,24 @@ export default function AdminInterviewsSection({ onSelectUser }) {
                       </td>
                       <td className="py-2.5 pr-3">
                         <div className="font-medium text-[#111827]">{row.target_role || row.interview_type}</div>
-                        <div className="text-[11px] text-[#6B7280]">{row.interview_type}</div>
+                        <div className="text-[11px] text-[#6B7280]">{row.interview_type} · {row.difficulty}</div>
                       </td>
-                      <td className="py-2.5 pr-3 capitalize">{row.difficulty}</td>
+                      <td className="py-2.5 pr-3">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold capitalize ${
+                            row.security_mode === 'strict'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}>
+                            {row.security_mode || 'practice'}
+                          </span>
+                          {(row.security_mode === 'strict' || row.warning_count > 0) && (
+                            <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${warningBadge(row.warning_count || 0)}`}>
+                              {row.warning_count || 0}/3
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="py-2.5 pr-3">
                         <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium capitalize ${statusBadge(row.status)}`}>
                           {row.status.replace('_', ' ')}
@@ -388,6 +429,53 @@ export default function AdminInterviewsSection({ onSelectUser }) {
 
               {interviewDetail && (
                 <>
+                  {(interviewDetail.session.security_mode === 'strict' || (interviewDetail.security_incidents?.length || 0) > 0) && (
+                    <div className={`p-4 rounded-xl border space-y-2.5 ${
+                      interviewDetail.session.status === 'terminated'
+                        ? 'bg-rose-50/70 border-rose-300'
+                        : 'bg-amber-50/60 border-amber-200'
+                    }`}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-bold text-[#111827] inline-flex items-center gap-1.5">
+                          <ShieldAlert className={`w-4 h-4 ${interviewDetail.session.status === 'terminated' ? 'text-rose-600' : 'text-amber-600'}`} />
+                          Strict Proctoring Activity · Warnings: {interviewDetail.session.warning_count || 0}/3
+                        </div>
+                        {interviewDetail.session.status === 'terminated' && (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">
+                            TERMINATED
+                          </span>
+                        )}
+                      </div>
+                      {interviewDetail.session.termination_reason && (
+                        <div className="text-rose-700 font-medium">
+                          Termination reason: {interviewDetail.session.termination_reason}
+                        </div>
+                      )}
+                      {(!interviewDetail.security_incidents || interviewDetail.security_incidents.length === 0) ? (
+                        <div className="text-[#4B5563]">No confirmed security violations recorded for this strict interview.</div>
+                      ) : (
+                        <div className="space-y-2">
+                          {interviewDetail.security_incidents.map((inc) => (
+                            <div key={inc.incident_id} className="p-3 rounded-lg bg-white border border-[#E5E7EB] space-y-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-semibold text-rose-700">
+                                  Warning {inc.warning_number}/3 · {inc.incident_type}
+                                </span>
+                                <span className="text-[11px] text-[#6B7280]">{fmtDate(inc.created_at)}</span>
+                              </div>
+                              <div className="text-[#111827]">{inc.description}</div>
+                              {inc.evidence && Object.keys(inc.evidence).length > 0 && (
+                                <div className="text-[10px] font-mono text-[#6B7280] break-all">
+                                  Evidence: {JSON.stringify(inc.evidence)}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {interviewDetail.questions.length === 0 ? (
                     <div className="text-[#6B7280]">No questions recorded yet for this session.</div>
                   ) : (

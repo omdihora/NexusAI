@@ -205,6 +205,30 @@ def register_security_incident(user, session_id, incident: dict[str, Any]) -> di
     else:
         session.save(update_fields=['warning_count', 'updated_at'])
 
+    # Mirror strict interview warning / termination into Admin Live Activity & Auth/Security feed
+    try:
+        from apps.analytics.telemetry import record_activity_event
+        record_activity_event(
+            user=user,
+            category='security',
+            action='interview.terminated_security' if session.status == 'terminated' else 'interview.security_warning',
+            feature='interview_proctoring',
+            path=f'/interview/practice/{session.id}',
+            status='error' if session.status == 'terminated' else 'warning',
+            metadata={
+                'session_id': str(session.id),
+                'interview_type': session.interview_type,
+                'incident_type': inc_type,
+                'warning_number': wnum,
+                'max_warnings': MAX_WARNINGS,
+                'terminated': session.status == 'terminated',
+                'description': description[:200],
+                'evidence': evidence,
+            },
+        )
+    except Exception:
+        pass
+
     title_tpl, msg_tpl = WARNING_COPY[wnum]
     return {
         'warningCount': session.warning_count,

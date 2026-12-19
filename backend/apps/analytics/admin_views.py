@@ -2568,10 +2568,11 @@ def admin_export_report(r):
 @api_view(['GET'])
 @permission_classes([IsVerifiedAdmin])
 def admin_interviews_list(r):
-    from apps.interviews.models import InterviewSession, LiveConversationSession
+    from apps.interviews.models import InterviewSecurityIncident, InterviewSession, LiveConversationSession
 
     q = (r.query_params.get('q') or '').strip()
     status_filter = (r.query_params.get('status') or '').strip()
+    mode_filter = (r.query_params.get('security_mode') or '').strip()
     type_filter = (r.query_params.get('type') or '').strip()
     user_id = (r.query_params.get('user_id') or '').strip()
     page = max(1, int(r.query_params.get('page') or 1))
@@ -2580,6 +2581,7 @@ def admin_interviews_list(r):
     qs = InterviewSession.objects.select_related('user').annotate(
         question_total=Count('questions', distinct=True),
         answer_total=Count('questions__answer', distinct=True),
+        incident_total=Count('security_incidents', distinct=True),
     ).order_by('-created_at')
 
     if q:
@@ -2592,6 +2594,8 @@ def admin_interviews_list(r):
         )
     if status_filter:
         qs = qs.filter(status=status_filter)
+    if mode_filter in ('practice', 'standard', 'strict'):
+        qs = qs.filter(security_mode=mode_filter)
     if type_filter:
         qs = qs.filter(interview_type__icontains=type_filter)
     if user_id.isdigit():
@@ -2602,6 +2606,9 @@ def admin_interviews_list(r):
         'total_interviews': all_qs.count(),
         'completed_interviews': all_qs.filter(status='completed').count(),
         'in_progress_interviews': all_qs.filter(status__in=['in_progress', 'paused']).count(),
+        'strict_interviews': all_qs.filter(security_mode='strict').count(),
+        'terminated_interviews': all_qs.filter(status='terminated').count(),
+        'total_security_incidents': InterviewSecurityIncident.objects.count(),
         'avg_score': round(float(all_qs.exclude(overall_score__isnull=True).aggregate(avg=Avg('overall_score'))['avg'] or 0), 1)
         if all_qs.exclude(overall_score__isnull=True).exists()
         else None,
@@ -2625,6 +2632,11 @@ def admin_interviews_list(r):
             'practice_mode': s.practice_mode,
             'language': s.language,
             'status': s.status,
+            'security_mode': s.security_mode,
+            'warning_count': s.warning_count,
+            'incident_total': s.incident_total,
+            'termination_reason': s.termination_reason,
+            'terminated_at': s.terminated_at.isoformat() if s.terminated_at else None,
             'question_count': s.question_count,
             'questions_asked': s.question_total,
             'answers_count': s.answer_total,
@@ -2695,6 +2707,20 @@ def admin_interview_detail(r, session_id):
     ]
     report_obj = getattr(s, 'report', None)
     rec_obj = getattr(s, 'recording_meta', None)
+    sec_incidents = [
+        {
+            'id': inc.id,
+            'incident_id': str(inc.incident_id),
+            'incident_type': inc.incident_type,
+            'description': inc.description,
+            'warning_number': inc.warning_number,
+            'evidence': inc.evidence or {},
+            'acknowledged': inc.acknowledged,
+            'acknowledged_at': inc.acknowledged_at.isoformat() if inc.acknowledged_at else None,
+            'created_at': inc.created_at.isoformat() if inc.created_at else None,
+        }
+        for inc in s.security_incidents.order_by('warning_number', 'created_at')
+    ]
 
     return Response({
         'session': {
@@ -2708,6 +2734,11 @@ def admin_interview_detail(r, session_id):
             'experience_level': s.experience_level,
             'difficulty': s.difficulty,
             'practice_mode': s.practice_mode,
+            'security_mode': s.security_mode,
+            'warning_count': s.warning_count,
+            'termination_reason': s.termination_reason,
+            'terminated_at': s.terminated_at.isoformat() if s.terminated_at else None,
+            'accommodations': s.accommodations or {},
             'language': s.language,
             'status': s.status,
             'question_count': s.question_count,
@@ -2719,6 +2750,7 @@ def admin_interview_detail(r, session_id):
             'completed_at': s.completed_at.isoformat() if s.completed_at else None,
         },
         'questions': items,
+        'security_incidents': sec_incidents,
         'coaching_events': coaching,
         'report': report_obj.report_data if report_obj else None,
         'recording_meta': {
