@@ -1,0 +1,74 @@
+.security-warning-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.82);
+  backdrop-filter: blur(12px);
+}
+
+.security-warning-card {
+  width: min(100%, 480px);
+  padding: 32px;
+  text-align: center;
+  color: #f4f4f8;
+  background: #17171f;
+  border: 1px solid #f59e0b;
+  border-radius: 24px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+
+.security-warning-card svg.sec-icon {
+  color: #f59e0b;
+  margin: 0 auto 12px;
+}
+
+.security-warning-card.final {
+  border-color: #ef4444;
+}
+
+.security-warning-card.final svg.sec-icon {
+  color: #ef4444;
+}
+
+.security-warning-card h2 {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  margin: 0 0 10px;
+}
+
+.security-warning-card p {
+  font-size: 14px;
+  line-height: 1.55;
+  color: #c8c8d8;
+  margin: 0 0 8px;
+}
+
+.warning-counter {
+  font-size: 48px;
+  font-weight: 800;
+  margin: 18px 0 8px;
+  color: #f4f4f8;
+}
+
+.security-warning-card button {
+  width: 100%;
+  margin-top: 20px;
+  padding: 14px;
+  color: #ffffff;
+  background: #7c3aed;
+  border: none;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.security-warning-card button:hover {
+  background: #6d28d9;
+}

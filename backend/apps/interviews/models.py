@@ -10,6 +10,12 @@ class InterviewSession(models.Model):
         ('in_progress', 'In Progress'),
         ('paused', 'Paused'),
         ('completed', 'Completed'),
+        ('terminated', 'Terminated'),
+    ]
+    SECURITY_MODE_CHOICES = [
+        ('practice', 'Guided Practice'),
+        ('standard', 'Standard Interview'),
+        ('strict', 'Strict Proctored Interview'),
     ]
     DIFFICULTY_CHOICES = [
         ('beginner', 'Beginner'),
@@ -38,6 +44,11 @@ class InterviewSession(models.Model):
     job_description = models.TextField(blank=True, default='')
     preferences = models.JSONField(default=dict, blank=True)
     consents = models.JSONField(default=dict, blank=True)
+    security_mode = models.CharField(max_length=30, choices=SECURITY_MODE_CHOICES, default='practice', db_index=True)
+    warning_count = models.PositiveSmallIntegerField(default=0)
+    termination_reason = models.TextField(blank=True, default='')
+    terminated_at = models.DateTimeField(null=True, blank=True)
+    accommodations = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
@@ -158,3 +169,28 @@ class LiveConversationMessage(models.Model):
     class Meta:
         db_table = 'live_conversation_messages'
         ordering = ['id']
+
+
+class InterviewSecurityIncident(models.Model):
+    session = models.ForeignKey(InterviewSession, on_delete=models.CASCADE, related_name='security_incidents')
+    incident_id = models.UUIDField(default=uuid.uuid4)
+    incident_type = models.CharField(max_length=100, db_index=True)
+    description = models.TextField()
+    warning_number = models.PositiveSmallIntegerField()
+    evidence = models.JSONField(default=dict, blank=True)
+    acknowledged = models.BooleanField(default=False)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+    review_requested = models.BooleanField(default=False)
+    review_note = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = 'interview_security_incidents'
+        ordering = ['warning_number', 'created_at']
+        constraints = [
+            models.UniqueConstraint(fields=['session', 'incident_id'], name='unique_security_incident'),
+        ]
+        indexes = [
+            models.Index(fields=['session', 'created_at']),
+            models.Index(fields=['session', 'incident_type']),
+        ]

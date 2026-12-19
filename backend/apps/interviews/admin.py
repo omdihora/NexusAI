@@ -6,6 +6,7 @@ from .models import (
     InterviewQuestion,
     InterviewRecordingMeta,
     InterviewReport,
+    InterviewSecurityIncident,
     InterviewSession,
     LiveConversationMessage,
     LiveConversationSession,
@@ -66,3 +67,11 @@ class LiveConversationMessageAdmin(admin.ModelAdmin):
     list_display = ('id', 'session', 'role', 'model_used', 'interrupted', 'had_camera_frame', 'created_at')
     list_filter = ('role', 'interrupted', 'had_camera_frame')
     search_fields = ('content', 'session__user__email')
+
+
+@admin.register(InterviewSecurityIncident)
+class InterviewSecurityIncidentAdmin(admin.ModelAdmin):
+    list_display = ('id', 'session', 'warning_number', 'incident_type', 'acknowledged', 'review_requested', 'created_at')
+    list_filter = ('incident_type', 'warning_number', 'acknowledged', 'review_requested')
+    search_fields = ('description', 'session__user__email')
+    readonly_fields = ('incident_id', 'created_at')

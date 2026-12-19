@@ -11,6 +11,8 @@
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.4.0",
     "@simplewebauthn/browser": "^13.3.0",
+    "@tensorflow-models/coco-ssd": "^2.2.3",
+    "@tensorflow/tfjs": "^4.22.0",
     "axios": "^1.7.9",
     "framer-motion": "^12.43.0",
     "highlight.js": "^11.11.0",

@@ -19,6 +19,12 @@ urlpatterns = [
     path('<uuid:session_id>/complete/', iv.complete_interview),
     path('<uuid:session_id>/report/', iv.interview_report),
     path('<uuid:session_id>/recording/', iv.delete_interview_recording),
+    # Strict Interview Security & Three-Strike Proctoring
+    path('<uuid:session_id>/security/initialize/', iv.security_initialize),
+    path('<uuid:session_id>/security/incident/', iv.security_incident),
+    path('<uuid:session_id>/security/acknowledge/', iv.security_acknowledge),
+    path('<uuid:session_id>/security/status/', iv.security_status),
+    path('<uuid:session_id>/security/report/', iv.security_report),
     # Nexus Live Conversation
     path('live/sessions/', iv.live_sessions_view),
     path('live/sessions/<uuid:session_id>/', iv.live_session_detail),

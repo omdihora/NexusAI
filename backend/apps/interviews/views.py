@@ -17,6 +17,7 @@ from .models import (
     InterviewQuestion,
     InterviewRecordingMeta,
     InterviewReport,
+    InterviewSecurityIncident,
     InterviewSession,
     LiveConversationMessage,
     LiveConversationSession,
@@ -54,6 +55,11 @@ def _serialize_session(s: InterviewSession, include_questions: bool = False) -> 
         'rubric_version': s.rubric_version,
         'preferences': s.preferences or {},
         'consents': s.consents or {},
+        'security_mode': s.security_mode,
+        'warning_count': s.warning_count,
+        'termination_reason': s.termination_reason,
+        'terminated_at': s.terminated_at.isoformat() if s.terminated_at else None,
+        'accommodations': s.accommodations or {},
         'has_report': hasattr(s, 'report'),
         'has_recording': hasattr(s, 'recording_meta'),
         'created_at': s.created_at.isoformat() if s.created_at else None,
@@ -140,6 +146,12 @@ def create_interview(request):
     d = ser.validated_data
     prefs = dict(d.get('preferences') or {})
     prefs['recording_enabled'] = bool(d.get('recording_enabled', False))
+    sec_mode = str(request.data.get('security_mode') or d.get('practice_mode') or 'practice').strip().lower()
+    if sec_mode not in ('practice', 'standard', 'strict'):
+        sec_mode = 'practice'
+    accommodations = request.data.get('accommodations')
+    if not isinstance(accommodations, dict):
+        accommodations = {}
     session = InterviewSession.objects.create(
         user=request.user,
         interview_type=d['interview_type'],
@@ -155,6 +167,8 @@ def create_interview(request):
         job_description=d.get('job_description', ''),
         preferences=prefs,
         consents=dict(d.get('consents') or {}),
+        security_mode=sec_mode,
+        accommodations=accommodations,
     )
     return Response({'session_id': str(session.id), 'session': _serialize_session(session)}, status=status.HTTP_201_CREATED)
 
@@ -197,6 +211,8 @@ def parse_resume_upload(request):
 @permission_classes([IsAuthenticated])
 def start_interview(request, session_id):
     session = get_object_or_404(InterviewSession, id=session_id, user=request.user)
+    if session.status == 'terminated':
+        return Response({'error': 'Interview was terminated due to security warnings.'}, status=403)
     if session.status == 'completed':
         return Response({'error': 'Interview already completed.'}, status=400)
     existing_first = session.questions.order_by('sequence').first()
@@ -240,6 +256,8 @@ def start_interview(request, session_id):
 @permission_classes([IsAuthenticated])
 def next_question(request, session_id):
     session = get_object_or_404(InterviewSession, id=session_id, user=request.user)
+    if session.status == 'terminated':
+        return Response({'error': 'Interview was terminated due to security warnings.', 'terminated': True}, status=403)
     if session.status == 'completed':
         return Response({'completed': True, 'current_question': None})
     last_q = session.questions.order_by('-sequence').first()
@@ -276,6 +294,8 @@ def next_question(request, session_id):
 @permission_classes([IsAuthenticated])
 def submit_answer(request, session_id):
     session = get_object_or_404(InterviewSession, id=session_id, user=request.user)
+    if session.status == 'terminated':
+        return Response({'error': 'Cannot submit answers to a terminated interview.', 'terminated': True}, status=403)
     if session.status == 'completed':
         return Response({'error': 'Cannot submit answers to a completed interview.'}, status=400)
     ser = SubmitAnswerSerializer(data=request.data)
@@ -398,6 +418,8 @@ def submit_answer(request, session_id):
 @permission_classes([IsAuthenticated])
 def skip_question(request, session_id):
     session = get_object_or_404(InterviewSession, id=session_id, user=request.user)
+    if session.status == 'terminated':
+        return Response({'error': 'Interview was terminated due to security warnings.', 'terminated': True}, status=403)
     ser = SkipQuestionSerializer(data=request.data or {})
     ser.is_valid(raise_exception=True)
     qid = ser.validated_data.get('question_id')
@@ -721,3 +743,81 @@ def live_session_stream(request, session_id):
     resp['Cache-Control'] = 'no-cache'
     resp['X-Accel-Buffering'] = 'no'
     return resp
+
+
+# ============================================================
+# Interview Security & Three-Strike Proctoring Endpoints
+# ============================================================
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def security_initialize(request, session_id):
+    from .services.security import ALLOWED_MODES, serialize_security_status
+
+    session = get_object_or_404(InterviewSession, id=session_id, user=request.user)
+    if session.status == 'terminated':
+        return Response({'error': 'Session is already terminated.', **serialize_security_status(session)}, status=403)
+
+    d = request.data or {}
+    mode = str(d.get('security_mode') or session.security_mode or 'practice').strip().lower()
+    if mode not in ALLOWED_MODES:
+        return Response({'error': 'Invalid security_mode.'}, status=400)
+    if mode == 'strict' and not d.get('consent_accepted'):
+        return Response({'error': 'Informed consent is required to start Strict Proctored Interview.'}, status=400)
+
+    session.security_mode = mode
+    consents = dict(session.consents or {})
+    consents['security_consent'] = bool(d.get('consent_accepted', mode != 'strict'))
+    consents['security_consent_at'] = timezone.now().isoformat()
+    session.consents = consents
+    if isinstance(d.get('accommodations'), dict):
+        session.accommodations = d['accommodations']
+    session.save(update_fields=['security_mode', 'consents', 'accommodations', 'updated_at'])
+    return Response(serialize_security_status(session))
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def security_incident(request, session_id):
+    from .services.security import register_security_incident
+
+    try:
+        res = register_security_incident(request.user, session_id, request.data or {})
+        return Response(res)
+    except ValueError as exc:
+        return Response({'error': str(exc)}, status=400)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def security_acknowledge(request, session_id):
+    from .services.security import serialize_security_status
+
+    session = get_object_or_404(InterviewSession, id=session_id, user=request.user)
+    inc_id = str((request.data or {}).get('incident_id') or '').strip()
+    qs = InterviewSecurityIncident.objects.filter(session=session)
+    if inc_id:
+        try:
+            import uuid as _uuid
+            qs = qs.filter(incident_id=_uuid.UUID(inc_id))
+        except ValueError:
+            return Response({'error': 'Invalid incident_id.'}, status=400)
+    qs.update(acknowledged=True, acknowledged_at=timezone.now())
+    return Response(serialize_security_status(session))
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def security_status(request, session_id):
+    from .services.security import serialize_security_status
+
+    session = get_object_or_404(InterviewSession, id=session_id, user=request.user)
+    return Response(serialize_security_status(session))
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def security_report(request, session_id):
+    from .services.security import build_security_incident_report
+
+    session = get_object_or_404(InterviewSession, id=session_id, user=request.user)
+    return Response(build_security_incident_report(session))

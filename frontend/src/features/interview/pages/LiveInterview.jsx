@@ -41,6 +41,9 @@ import { analyzeTranscript } from '../services/speechAnalysis';
 import { createSpeechRecognition, isSpeechRecognitionSupported } from '../services/speechRecognition';
 import { speakQuestion, stopInterviewerVoice } from '../services/speechSynthesis';
 import { INTERVIEW_CONFIG, INTERVIEW_STATES } from '../utils/interviewConfig';
+import SecurityDashboard from '../security/SecurityDashboard';
+import SecurityWarningModal from '../security/SecurityWarningModal';
+import { useInterviewSecurity } from '../security/hooks/useInterviewSecurity';
 import '../styles/interview.css';
 
 export default function LiveInterview() {
@@ -84,6 +87,54 @@ export default function LiveInterview() {
   const [isRecording, setIsRecording] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const micLevelRef = useRef(0);
+  micLevelRef.current = micLevel;
+
+  const pauseForSecurity = useCallback(() => {
+    stopListening();
+    setState(INTERVIEW_STATES.PAUSED);
+  }, [stopListening]);
+
+  const resumeAfterSecurity = useCallback(() => {
+    setState(INTERVIEW_STATES.LISTENING);
+    if (session?.practice_mode !== 'text' && !micMuted) {
+      startListening(session?.language || 'en-IN');
+    }
+  }, [session?.practice_mode, session?.language, micMuted, startListening]);
+
+  const stopAllInterviewOps = useCallback(() => ({
+    abortController: abortRef.current,
+    stopRecognition: stopListening,
+    stopVision: () => {
+      visionStopRef.current?.();
+      visionStopRef.current = null;
+      disposeFaceModel();
+    },
+    stopAudio: () => {
+      stopInterviewerVoice();
+      analyzerRef.current?.dispose?.();
+    },
+    stopRecording: async () => {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try { recorderRef.current.stop(); } catch {}
+      }
+    },
+    stopCamera,
+  }), [stopListening, stopCamera]);
+
+  const security = useInterviewSecurity({
+    sessionId,
+    session,
+    stream,
+    videoRef,
+    aiSpeaking: state === INTERVIEW_STATES.AI_SPEAKING,
+    interviewPaused: state === INTERVIEW_STATES.PAUSED,
+    language: session?.language || 'en-IN',
+    navigate,
+    onPauseForWarning: pauseForSecurity,
+    onResumeAfterWarning: resumeAfterSecurity,
+    stopAllInterviewOps,
+  });
 
   // Auto-scroll live transcript box as user speaks
   useEffect(() => {
@@ -184,6 +235,10 @@ export default function LiveInterview() {
         const started = await interviewApi.start(sessionId);
         if (!active) return;
         const sess = started.session;
+        if (sess?.status === 'terminated') {
+          navigate(`/interview/terminated/${sessionId}`, { replace: true });
+          return;
+        }
         setSession(sess);
         sessionStartTsRef.current = Date.now();
 
@@ -191,7 +246,10 @@ export default function LiveInterview() {
         const wantVideo = !isText && sess.practice_mode !== 'audio_only' && sess.consents?.camera !== false;
         const wantAudio = !isText && sess.consents?.microphone !== false;
         setCameraEnabled(wantVideo);
-        setCoachingEnabled(sess.practice_mode === 'guided' && sess.consents?.video_analysis !== false);
+        setCoachingEnabled(
+          (sess.practice_mode === 'guided' || sess.security_mode === 'strict' || sess.security_mode === 'standard') &&
+          sess.consents?.video_analysis !== false
+        );
 
         let mediaStream = null;
         if (wantVideo || wantAudio) {
@@ -311,6 +369,14 @@ export default function LiveInterview() {
               timestamp: ts,
               faceVisible: hasFace,
               facingCamera: hasFace ? st === 'facing_camera' : null,
+            });
+            security.onFaceSample({
+              hasFace,
+              landmarks: hasFace ? result.faceLandmarks[0] : null,
+              yaw,
+              pitch,
+              audioLevelNormalized: micLevelRef.current / 100,
+              timestamp: ts,
             });
             if (alert && session?.practice_mode === 'guided') {
               showCoaching(alert);
@@ -541,6 +607,18 @@ export default function LiveInterview() {
         </div>
 
         {/* Coaching notifications */}
+        <SecurityDashboard
+          mode={security.mode}
+          warningCount={security.warningCount}
+          statuses={security.statuses}
+          latestIncident={security.latestIncident}
+          modelReady={security.modelReady}
+          technicalPause={security.technicalPause}
+        />
+        <SecurityWarningModal
+          warning={security.activeWarning}
+          onAcknowledge={security.acknowledgeWarning}
+        />
         {coachingAlert && (
           <div className="interview-coaching-warning" role="status">
             <AlertTriangle className="w-4 h-4 shrink-0" />

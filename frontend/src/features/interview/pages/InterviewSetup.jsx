@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { FileUp, Loader2, Play, ShieldCheck } from 'lucide-react';
 import { interviewApi } from '../services/interviewApi';
 import { DIFFICULTIES, DURATIONS, INTERVIEW_LANGUAGES, PRACTICE_MODES, QUESTION_COUNTS } from '../utils/interviewConfig';
+import { SECURITY_MODES } from '../security/config/securityConfig';
+import SecurityConsent from '../security/SecurityConsent';
 import '../styles/interview.css';
 
 export default function InterviewSetup() {
@@ -14,6 +16,13 @@ export default function InterviewSetup() {
   const [experienceLevel, setExperienceLevel] = useState('fresher');
   const [difficulty, setDifficulty] = useState('intermediate');
   const [practiceMode, setPracticeMode] = useState('guided');
+  const [securityMode, setSecurityMode] = useState('practice');
+  const [securityConsent, setSecurityConsent] = useState(false);
+  const [accommodations, setAccommodations] = useState({
+    allowHeadMovement: false,
+    disableLipSyncCheck: false,
+    noFullscreen: false,
+  });
   const [language, setLanguage] = useState('en-IN');
   const [durationMinutes, setDurationMinutes] = useState(15);
   const [questionCount, setQuestionCount] = useState(5);
@@ -56,6 +65,10 @@ export default function InterviewSetup() {
 
   const handleStart = async (e) => {
     e.preventDefault();
+    if (securityMode === 'strict' && !securityConsent) {
+      setError('Please read and accept the Strict Proctored Interview consent before starting.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -68,6 +81,8 @@ export default function InterviewSetup() {
         experience_level: experienceLevel,
         difficulty,
         practice_mode: practiceMode,
+        security_mode: securityMode,
+        accommodations,
         language,
         duration_minutes: durationMinutes,
         question_count: questionCount,
@@ -76,6 +91,7 @@ export default function InterviewSetup() {
         recording_enabled: !isText && consents.recording,
         consents: {
           ...consents,
+          security_consent: securityMode === 'strict' ? securityConsent : true,
           camera: !isText && !isAudio && consents.camera,
           microphone: !isText && consents.microphone,
         },
@@ -257,6 +273,38 @@ export default function InterviewSetup() {
               <span>{lbl}</span>
             </label>
           ))}
+        </div>
+
+        <div className="p-5 rounded-2xl bg-[#101016] border border-white/10 space-y-3">
+          <div className="flex items-center gap-2 font-semibold text-sm text-[#F4F4F8]">
+            <ShieldCheck className="w-4 h-4 text-[#9D5CFF]" /> Security &amp; Proctoring Mode
+          </div>
+          <div className="grid sm:grid-cols-3 gap-2.5">
+            {Object.values(SECURITY_MODES).map((sm) => (
+              <button
+                key={sm.id}
+                type="button"
+                onClick={() => setSecurityMode(sm.id)}
+                className={`p-3 rounded-xl border text-left transition ${
+                  securityMode === sm.id
+                    ? sm.id === 'strict'
+                      ? 'bg-amber-500/12 border-amber-500/60 text-[#F4F4F8]'
+                      : 'bg-[#8B5CF6]/18 border-[#8B5CF6]/60 text-[#F4F4F8]'
+                    : 'bg-[#17171F] border-white/[0.08] text-[#C8C8D8] hover:border-white/20'
+                }`}
+              >
+                <div className="text-xs font-semibold">{sm.label}</div>
+                <div className="text-[11px] text-[#9393A8] mt-1">{sm.description}</div>
+              </button>
+            ))}
+          </div>
+          <SecurityConsent
+            mode={securityMode}
+            consentAccepted={securityConsent}
+            onChangeConsent={setSecurityConsent}
+            accommodations={accommodations}
+            onChangeAccommodations={setAccommodations}
+          />
         </div>
 
         <div className="flex justify-end">
