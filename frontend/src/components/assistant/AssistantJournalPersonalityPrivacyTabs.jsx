@@ -314,7 +314,9 @@ export function AssistantPrivacyTab({ onChanged }) {
   if (!consent) return <div className="p-6 text-xs text-[#6B7280]">Loading privacy settings…</div>;
 
   const items = [
-    ['memory_enabled', 'Persistent AI Memory', 'Remember preferences, assistant name, skills, and goals across chats.'],
+    ['memory_enabled', 'Persistent AI Memory', 'Remember profile facts, preferences, assistant name, skills, and goals across chats and models.'],
+    ['auto_memory_extraction', 'Automatic Memory Extraction', 'Automatically extract genuine personal facts from your messages without needing "remember this".'],
+    ['chat_history_enabled', 'Conversation History Persistence', 'Store chat history and rolling summaries against your account for cross-device sync.'],
     ['sensitive_memory_consent', 'Sensitive Information Consent', 'Separate explicit consent required before storing sensitive health or financial details.'],
     ['activity_analysis_consent', 'Personal Activity Analysis', 'Analyze voluntarily recorded activities and completed tasks for productivity insights.'],
     ['auto_daily_summary', 'Automatic Daily Summaries', 'Generate end-of-day productivity summaries when cron scheduler runs.'],

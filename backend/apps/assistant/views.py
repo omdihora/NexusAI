@@ -18,6 +18,7 @@ from apps.assistant.models import (
     GoalMilestone,
     HabitLog,
     JournalEntry,
+    MemoryVersion,
     ProductivitySummary,
     Reminder,
     ReminderDelivery,
@@ -39,6 +40,7 @@ from services.assistant_intelligence.memory import (
     delete_user_memory,
     get_or_create_assistant_profile,
     get_or_create_consent,
+    get_structured_profile_facts,
     serialize_memory,
     upsert_user_memory,
     wipe_all_user_memories,
@@ -83,12 +85,15 @@ def _serialize_personality(p):
 def _serialize_consent(c: ConsentPreference):
     return {
         'memory_enabled': c.memory_enabled,
+        'auto_memory_extraction': getattr(c, 'auto_memory_extraction', True),
+        'chat_history_enabled': getattr(c, 'chat_history_enabled', True),
         'sensitive_memory_consent': c.sensitive_memory_consent,
         'activity_analysis_consent': c.activity_analysis_consent,
         'auto_daily_summary': c.auto_daily_summary,
         'auto_weekly_summary': c.auto_weekly_summary,
         'email_reminders_enabled': c.email_reminders_enabled,
         'browser_notifications_enabled': c.browser_notifications_enabled,
+        'retention_policy': getattr(c, 'retention_policy', 'until_user_deletion') or 'until_user_deletion',
         'memory_retention_days': c.memory_retention_days,
         'updated_at': c.updated_at.isoformat() if c.updated_at else None,
     }
@@ -272,8 +277,10 @@ def assistant_memories_view(r):
         items = list(qs.order_by('-updated_at')[:120])
         if q:
             items = [m for m in items if q in m.content.lower() or q in m.category.lower() or q in m.memory_key.lower()]
+        today_local, _ = user_local_today(r.user)
         return Response({
             'memories': [serialize_memory(m) for m in items],
+            'profile_facts': get_structured_profile_facts(r.user, today_local=today_local),
             'consent': _serialize_consent(get_or_create_consent(r.user)),
             'total_count': UserMemory.objects.filter(user=r.user, is_active=True).count(),
         })
@@ -324,6 +331,32 @@ def assistant_memory_detail(r, pk):
     if not res.get('saved'):
         return _err(res.get('message') or 'Failed to update memory.', 400)
     return Response(res)
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+def assistant_memory_versions(r, pk):
+    mem = UserMemory.objects.filter(user=r.user, pk=pk).first()
+    if not mem:
+        return _err('Memory not found.', 404)
+    versions = list(MemoryVersion.objects.filter(user=r.user, memory=mem).order_by('-version_number', '-id')[:40])
+    return Response({
+        'memory': serialize_memory(mem),
+        'versions': [
+            {
+                'id': ver.id,
+                'version_number': ver.version_number,
+                'previous_content': ver.previous_content,
+                'new_content': ver.new_content,
+                'previous_structured_value': ver.previous_structured_value or {},
+                'new_structured_value': ver.new_structured_value or {},
+                'change_reason': ver.change_reason,
+                'source_message_id': ver.source_message_id,
+                'created_at': ver.created_at.isoformat() if ver.created_at else None,
+            }
+            for ver in versions
+        ],
+    })
 
 
 @extend_schema(responses=OpenApiTypes.OBJECT)
@@ -384,6 +417,8 @@ def assistant_consent_view(r):
     d = r.data or {}
     for b_fld in (
         'memory_enabled',
+        'auto_memory_extraction',
+        'chat_history_enabled',
         'sensitive_memory_consent',
         'activity_analysis_consent',
         'auto_daily_summary',

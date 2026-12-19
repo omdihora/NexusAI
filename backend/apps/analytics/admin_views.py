@@ -1592,6 +1592,13 @@ def admin_ai_analytics(r):
     except Exception:
         pass
 
+    memory_health = {}
+    try:
+        from services.assistant_intelligence import get_memory_health_metrics
+        memory_health = get_memory_health_metrics()
+    except Exception:
+        pass
+
     return Response({
         'by_provider': by_provider,
         'by_model': by_model,
@@ -1600,7 +1607,16 @@ def admin_ai_analytics(r):
         'multilingual_analytics': multilingual_summary,
         'web_search_analytics': web_search_analytics,
         'assistant_aggregates': assistant_aggregates,
+        'memory_health': memory_health,
     })
+
+
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_memory_health(r):
+    from services.assistant_intelligence import get_memory_health_metrics
+    return Response(get_memory_health_metrics())
 
 
 @extend_schema(responses=OpenApiTypes.OBJECT)

@@ -90,6 +90,38 @@ services:
         sync: false
       - key: CRON_SECRET
         generateValue: true
+      - key: ENABLE_PERSISTENT_MEMORY
+        value: "true"
+      - key: ENABLE_AUTO_MEMORY_EXTRACTION
+        value: "true"
+      - key: ENABLE_STRUCTURED_PROFILE_MEMORY
+        value: "true"
+      - key: ENABLE_SEMANTIC_MEMORY
+        value: "true"
+      - key: ENABLE_CONVERSATION_HISTORY
+        value: "true"
+      - key: ENABLE_CROSS_DEVICE_SYNC
+        value: "true"
+      - key: ENABLE_CROSS_MODEL_MEMORY
+        value: "true"
+      - key: ENABLE_MEMORY_DEDUPLICATION
+        value: "true"
+      - key: ENABLE_MEMORY_CORRECTION
+        value: "true"
+      - key: ENABLE_MEMORY_RETRIEVAL
+        value: "true"
+      - key: ENABLE_ACTIVITY_MEMORY
+        value: "true"
+      - key: ENABLE_MEMORY_CONSENT
+        value: "true"
+      - key: ENABLE_TEMPORARY_CHAT
+        value: "true"
+      - key: ENABLE_MEMORY_DELETION
+        value: "true"
+      - key: ENABLE_PAID_APIS
+        value: "false"
+      - key: MEMORY_RETENTION_POLICY
+        value: "until_user_deletion"
 
   - type: web
     name: nexus-ai-frontend

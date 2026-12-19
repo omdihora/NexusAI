@@ -3514,6 +3514,158 @@ class PersonalLifeAssistantE2ETests(TestCase):
         self.assertEqual(UserMemory.objects.filter(user=self.u1, is_active=True).count(), 2)
 
 
+class PersistentMemoryFixE2ETests(TestCase):
+    def setUp(self):
+        self.u1 = User.objects.create_user(
+            username='omtest@example.com', email='omtest@example.com', password='StrongPassword123!', first_name='Om', is_active=True
+        )
+        UserProfile.objects.create(user=self.u1, role='user', account_status='active')
+        self.u2 = User.objects.create_user(
+            username='otheruser@example.com', email='otheruser@example.com', password='StrongPassword123!', first_name='Other', is_active=True
+        )
+        UserProfile.objects.create(user=self.u2, role='user', account_status='active')
+        self.adm = User.objects.create_user(
+            username='memadmin@example.com', email='memadmin@example.com', password='StrongAdminPassword123!', is_active=True, is_staff=True, is_superuser=True
+        )
+        UserProfile.objects.create(user=self.adm, role='superadmin', account_status='active')
+
+    def _login(self, email, password, admin=False):
+        c = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf = c.get('/api/v1/auth/bootstrap/').json()['csrf']
+        if admin:
+            r = c.post('/api/v1/admin/auth/login/', {'email': email, 'password': password}, format='json', HTTP_X_CSRFTOKEN=csrf)
+            self.assertEqual(r.status_code, 200)
+            return c, r.json()['csrf']
+        r = c.post('/api/v1/auth/login/', {'email': email, 'password': password}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(r.status_code, 200)
+        return c, r.json()['csrf']
+
+    def test_persistent_memory_multifact_conflict_temp_chat_isolation_and_health(self):
+        import datetime
+        from apps.assistant.models import (
+            ConversationSummary,
+            MemoryEmbedding,
+            MemorySource,
+            MemoryVersion,
+            UserMemory,
+        )
+        from services.assistant_intelligence import (
+            build_assistant_persona_prompt,
+            compute_age_from_dob,
+            extract_and_persist_memories_sync,
+            extract_structured_profile_facts_deterministic,
+            get_structured_profile_facts,
+        )
+
+        c1, csrf1 = self._login('omtest@example.com', 'StrongPassword123!')
+        conv = Conversation.objects.create(user=self.u1, title='Intro chat')
+        u_msg = Message.objects.create(
+            conversation=conv,
+            role='user',
+            content='My name is Om Dihora, my age is 22, and my date of birth is 30th September 2004',
+        )
+
+        # 1. Single-message multi-fact extraction + synchronous verified persistence
+        res = extract_and_persist_memories_sync(
+            self.u1, conv, u_msg.content, 'Nice to meet you, Om!', user_message=u_msg, use_llm=False
+        )
+        self.assertEqual(res['status'], 'saved')
+        self.assertEqual(res['saved_count'], 3)
+        self.assertTrue(MemoryEmbedding.objects.filter(user=self.u1).count() >= 3)
+        self.assertTrue(MemorySource.objects.filter(user=self.u1, message=u_msg).count() >= 3)
+        self.assertTrue(MemoryVersion.objects.filter(user=self.u1).count() >= 3)
+
+        # 2. Structured SQL recall & dynamic age calculation
+        pf = get_structured_profile_facts(self.u1, today_local=datetime.date(2026, 12, 19))
+        self.assertEqual(pf['full_name'], 'Om Dihora')
+        self.assertEqual(pf['date_of_birth'], '2004-09-30')
+        self.assertEqual(pf['reported_age'], 22)
+        self.assertEqual(pf['calculated_age'], 22)
+        self.assertEqual(compute_age_from_dob('2004-09-30', datetime.date(2027, 9, 29)), 22)
+        self.assertEqual(compute_age_from_dob('2004-09-30', datetime.date(2027, 9, 30)), 23)
+
+        # 3. Third-person, hypothetical, and quoted facts rejected
+        self.assertEqual(extract_structured_profile_facts_deterministic("My friend's name is Rahul and he is 25"), [])
+        self.assertEqual(extract_structured_profile_facts_deterministic('Suppose my name is Alice and I live in Mars'), [])
+        self.assertEqual(extract_structured_profile_facts_deterministic('"My name is FakePerson"'), [])
+
+        # 4. Multilingual extraction (Hinglish & Gujlish & Hindi & Gujarati)
+        hi_facts = extract_structured_profile_facts_deterministic('Mera naam Aarav hai aur meri umar 21 hai')
+        self.assertTrue(any(f['memory_key'] == 'full_name' and f['structured_value']['full_name'] == 'Aarav' for f in hi_facts))
+        self.assertTrue(any(f['memory_key'] == 'reported_age' and f['structured_value']['reported_age'] == 21 for f in hi_facts))
+        gu_facts = extract_structured_profile_facts_deterministic('મારું નામ ઓમ છે')
+        self.assertTrue(any(f['memory_key'] == 'full_name' for f in gu_facts))
+
+        # 5. Cross-conversation / model-switch persona injection
+        new_conv = Conversation.objects.create(user=self.u1, title='Different model chat', provider='openrouter')
+        prompt_block, mems = build_assistant_persona_prompt(self.u1, 'What is my name and birthday?', conversation=new_conv)
+        self.assertIn('Om Dihora', prompt_block)
+        self.assertIn('2004-09-30', prompt_block)
+        self.assertTrue(len(mems) >= 3)
+
+        # 6. Contradiction detection vs explicit correction + Version History API
+        c_res = extract_and_persist_memories_sync(
+            self.u1, new_conv, 'My date of birth is 1st January 2000', 'Okay', use_llm=False
+        )
+        self.assertEqual(c_res['status'], 'conflict')
+        dob_mem = UserMemory.objects.get(user=self.u1, memory_key='date_of_birth')
+        self.assertEqual(dob_mem.conflict_status, 'pending_clarification')
+        self.assertEqual(dob_mem.structured_value['date_of_birth'], '2004-09-30')
+
+        fix_res = extract_and_persist_memories_sync(
+            self.u1, new_conv, 'Actually change my date of birth to 1999-05-15', 'Updated!', use_llm=False
+        )
+        self.assertEqual(fix_res['status'], 'saved')
+        dob_mem.refresh_from_db()
+        self.assertEqual(dob_mem.conflict_status, 'none')
+        self.assertEqual(dob_mem.version, 2)
+        self.assertEqual(dob_mem.structured_value['date_of_birth'], '1999-05-15')
+
+        ver_api = c1.get(f'/api/v1/assistant/memories/{dob_mem.id}/versions/')
+        self.assertEqual(ver_api.status_code, 200)
+        self.assertEqual(len(ver_api.json()['versions']), 2)
+
+        # 7. Temporary chat mode hidden from ordinary history & stores zero persistent memories
+        temp_res = c1.post('/api/v1/conversations/', {'is_temporary': True, 'title': 'Temp secret'}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertEqual(temp_res.status_code, 201)
+        temp_conv = Conversation.objects.get(pk=temp_res.json()['id'])
+        self.assertTrue(temp_conv.is_temporary)
+        listed_ids = [x['id'] for x in c1.get('/api/v1/conversations/').json()]
+        self.assertNotIn(temp_conv.id, listed_ids)
+        t_ext = extract_and_persist_memories_sync(
+            self.u1, temp_conv, 'My name is TempGhost and I live in Atlantis', 'Ignored', use_llm=False
+        )
+        self.assertEqual(t_ext['status'], 'skipped')
+        self.assertEqual(t_ext['reason'], 'temporary_chat')
+        self.assertFalse(UserMemory.objects.filter(user=self.u1, content__icontains='TempGhost').exists())
+
+        # 8. Cross-user isolation
+        c2, _ = self._login('otheruser@example.com', 'StrongPassword123!')
+        self.assertEqual(c2.get(f'/api/v1/assistant/memories/{dob_mem.id}/versions/').status_code, 404)
+        self.assertEqual(len(c2.get('/api/v1/assistant/memories/').json()['memories']), 0)
+
+        # 9. Admin Memory Health endpoint is admin-only & privacy-safe (zero private values)
+        self.assertEqual(c1.get('/api/v1/admin/memory-health/').status_code, 403)
+        ca, _ = self._login('memadmin@example.com', 'StrongAdminPassword123!', admin=True)
+        mh = ca.get('/api/v1/admin/memory-health/')
+        self.assertEqual(mh.status_code, 200)
+        mh_body = mh.content.decode('utf-8')
+        self.assertTrue(mh.json()['db_connected'])
+        self.assertNotIn('Om Dihora', mh_body)
+        self.assertNotIn('1999-05-15', mh_body)
+
+        # 10. Bulk wipe clears memories, embeddings, sources, versions & summaries
+        ConversationSummary.objects.create(user=self.u1, conversation=conv, summary_text='Discussed Om Dihora profile')
+        wipe = c1.delete('/api/v1/assistant/memories/', {'confirm': True}, format='json', HTTP_X_CSRFTOKEN=csrf1)
+        self.assertEqual(wipe.status_code, 200)
+        self.assertEqual(UserMemory.objects.filter(user=self.u1).count(), 0)
+        self.assertEqual(MemoryEmbedding.objects.filter(user=self.u1).count(), 0)
+        self.assertEqual(MemorySource.objects.filter(user=self.u1).count(), 0)
+        self.assertEqual(MemoryVersion.objects.filter(user=self.u1).count(), 0)
+        self.assertEqual(ConversationSummary.objects.filter(user=self.u1).count(), 0)
+
+
+
 
 
 

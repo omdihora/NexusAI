@@ -28,6 +28,7 @@ from .memory import (
     delete_user_memory,
     get_or_create_assistant_profile,
     get_or_create_consent,
+    get_structured_profile_facts,
     retrieve_relevant_memories,
     upsert_user_memory,
     wipe_all_user_memories,
@@ -61,21 +62,53 @@ def build_assistant_persona_prompt(user, query_text: str, conversation=None) -> 
     if prof.custom_instructions:
         lines.append(f"- Custom personality instructions: {prof.custom_instructions[:600]}")
 
-    memories = retrieve_relevant_memories(user, query_text, top_k=8) if consent.memory_enabled else []
-    if memories:
-        mem_lines = [f"- [{m['category']}] {m['content']} (confidence {m['confidence']})" for m in memories]
-        lines.append(
-            "USER LONG-TERM MEMORIES (Authenticated Private Context — use naturally, never fabricate):\n"
-            + '\n'.join(mem_lines)
-        )
+    is_temp = bool(conversation is not None and getattr(conversation, 'is_temporary', False))
+    memories: list[dict[str, Any]] = []
+    if consent.memory_enabled and not is_temp:
+        pf = get_structured_profile_facts(user, today_local=today_local)
+        if pf:
+            pf_lines = []
+            if pf.get('full_name'):
+                pf_lines.append(f"- Full Name: {pf['full_name']}")
+            if pf.get('date_of_birth'):
+                pf_lines.append(f"- Date of Birth: {pf['date_of_birth']}")
+            if pf.get('calculated_age') is not None:
+                pf_lines.append(f"- Current Age (dynamically computed from DOB as of {today_local.isoformat()}): {pf['calculated_age']} years old")
+            elif pf.get('reported_age') is not None:
+                pf_lines.append(f"- Reported Age: {pf['reported_age']} years old")
+            if pf.get('occupation'):
+                pf_lines.append(f"- Occupation: {pf['occupation']}")
+            if pf.get('education'):
+                pf_lines.append(f"- Education: {pf['education']}")
+            if pf.get('city_location'):
+                pf_lines.append(f"- Saved Home City: {pf['city_location']}")
+            if pf.get('working_hours'):
+                pf_lines.append(f"- Working Hours: {pf['working_hours']}")
+            if pf.get('conflicts'):
+                for cf in pf['conflicts']:
+                    pf_lines.append(f"- [PENDING CLARIFICATION on {cf['memory_key']}]: {cf['note']}")
+            if pf_lines:
+                lines.append(
+                    "VERIFIED STRUCTURED USER PROFILE (Authoritative SQL facts — answer exact recall questions directly from this block):\n"
+                    + '\n'.join(pf_lines)
+                )
 
-    # Recent cross-chat summaries (max 2 short ones for lightweight token budget)
-    if consent.memory_enabled:
+        memories = retrieve_relevant_memories(user, query_text, top_k=10)
+        if memories:
+            mem_lines = [f"- [{m['category']}/{m.get('memory_type', 'semantic')}] {m['content']} (confidence {m['confidence']})" for m in memories]
+            lines.append(
+                "USER LONG-TERM MEMORIES (Authenticated Private Context — use naturally, never fabricate):\n"
+                + '\n'.join(mem_lines)
+            )
+
+        # Recent cross-chat summaries (max 3 short ones for lightweight token budget)
         recent_sums = list(
-            ConversationSummary.objects.filter(user=user).order_by('-updated_at').values_list('summary_text', flat=True)[:2]
+            ConversationSummary.objects.filter(user=user).order_by('-updated_at').values_list('summary_text', flat=True)[:3]
         )
         if recent_sums:
             lines.append("RECENT SESSION SUMMARIES:\n" + '\n'.join(f"- {s[:280]}" for s in recent_sums))
+    elif is_temp:
+        lines.append("TEMPORARY CHAT MODE: Do not save or reference personal memories for this temporary session.")
 
     return '\n'.join(lines), memories
 
@@ -167,17 +200,94 @@ def execute_natural_language_assistant_tools(
         else:
             ctx_blocks.append(f"[MEMORY NOT SAVED] Reason: {save_res.get('message') or save_res.get('reason')}")
 
-    # 5. Recall "what do you remember about me?"
-    if re.search(r'\bwhat\s+do\s+you\s+remember\b|\bshow\s+(?:all\s+)?my\s+memor(?:y|ies)\b', low):
-        all_mems = list(UserMemory.objects.filter(user=user, is_active=True).order_by('-updated_at')[:25])
-        if all_mems:
-            ctx_blocks.append(
-                "[VERIFIED STORED USER MEMORIES]:\n"
-                + '\n'.join(f"- [{m.category}] {m.content} (updated {m.updated_at.strftime('%Y-%m-%d')})" for m in all_mems)
-            )
+    # 5. Recall ("what do you remember / know about me?", "what is my name/age/birthday?", "what did I tell you yesterday?")
+    if re.search(
+        r'\b(?:what\s+do\s+you\s+(?:remember|know)\s+about\s+me|show\s+(?:all\s+)?my\s+memor(?:y|ies)|'
+        r'do\s+you\s+remember\s+my\s+(?:birthday|dob|date\s+of\s+birth|name|age)|'
+        r'what\s+is\s+my\s+(?:name|age|birthday|dob|date\s+of\s+birth|working\s+hours)|'
+        r'what\s+did\s+i\s+tell\s+you\s+(?:yesterday|before|earlier))\b',
+        low,
+    ):
+        pf = get_structured_profile_facts(user, today_local=today_local)
+        all_mems = list(UserMemory.objects.filter(user=user, is_active=True).order_by('-importance', '-updated_at')[:30])
+        if pf or all_mems:
+            pf_summary = []
+            if pf.get('full_name'):
+                pf_summary.append(f"Full Name: {pf['full_name']}")
+            if pf.get('date_of_birth'):
+                pf_summary.append(f"Date of Birth: {pf['date_of_birth']}")
+            if pf.get('current_age') is not None:
+                lbl = 'Calculated Current Age' if pf.get('calculated_age') is not None else 'Reported Age'
+                pf_summary.append(f"{lbl}: {pf['current_age']}")
+            if pf.get('working_hours'):
+                pf_summary.append(f"Working Hours: {pf['working_hours']}")
+            if pf.get('occupation'):
+                pf_summary.append(f"Occupation: {pf['occupation']}")
+            if pf.get('education'):
+                pf_summary.append(f"Education: {pf['education']}")
+            if pf.get('city_location'):
+                pf_summary.append(f"City: {pf['city_location']}")
+            block = "[VERIFIED STORED USER PROFILE & MEMORIES]:\n"
+            if pf_summary:
+                block += 'Profile: ' + ' | '.join(pf_summary) + '\n'
+            if all_mems:
+                block += '\n'.join(f"- [{m.category}/{m.memory_type}] {m.content} (updated {m.updated_at.strftime('%Y-%m-%d')})" for m in all_mems)
+            if 'yesterday' in low:
+                yday = today_local - datetime.timedelta(days=1)
+                from core.models import Message as CoreMsg
+                y_msgs = list(
+                    CoreMsg.objects.filter(
+                        conversation__user=user,
+                        conversation__is_temporary=False,
+                        role='user',
+                        created__date=yday,
+                    ).order_by('created').values_list('content', flat=True)[:10]
+                )
+                if y_msgs:
+                    block += f"\n\n[MESSAGES USER SENT YESTERDAY ({yday.isoformat()})]:\n" + '\n'.join(f"- {xm[:220]}" for xm in y_msgs)
+            ctx_blocks.append(block)
         else:
             ctx_blocks.append("[VERIFIED STORED USER MEMORIES]: No memories are currently saved for this account.")
         actions.append({'tool': 'retrieve_memory', 'label': f'{len(all_mems)} memories loaded', 'path': '/app/assistant?tab=memory'})
+
+    # 5b. Direct working hours update ("update my working hours to ...")
+    m_wh_u = re.search(r'\b(?:update|change|set)\s+my\s+working\s+hours\s+(?:to\s+)?([0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)?\s*(?:to|-|–)\s*[0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)?)', raw, re.I)
+    if m_wh_u:
+        wh_val = ' '.join(m_wh_u.group(1).split()).strip(' .,!?')
+        wr = upsert_user_memory(
+            user,
+            f"The user's working hours are {wh_val}.",
+            category='schedule',
+            memory_key='working_hours',
+            memory_type='routine',
+            structured_value={'working_hours': wh_val},
+            source_type='corrected',
+            source_conversation=conversation,
+            is_explicit_correction=True,
+        )
+        if wr.get('saved'):
+            actions.append({'tool': 'update_memory', 'label': f'Working hours: {wh_val}', 'path': '/app/assistant?tab=memory'})
+            ctx_blocks.append(f"[VERIFIED DB UPDATE] Working hours updated and saved as '{wh_val}'.")
+
+    # 5c. Natural workout completion check-in ("I finished my workout" / "completed my workout")
+    if re.search(r'\b(?:i\s+)?(?:finished|completed|done\s+with)\s+(?:my\s+)?(?:workout|gym|exercise|run)\b', low):
+        DailyActivity.objects.create(
+            user=user,
+            title='Completed workout',
+            category='exercising',
+            activity_date=today_local,
+            duration_minutes=45,
+            source_type='user_reported',
+        )
+        hb_w = UserHabit.objects.filter(user=user, status='active').filter(title__iregex=r'workout|gym|exercise|run|fitness').first()
+        if hb_w:
+            HabitLog.objects.update_or_create(habit=hb_w, log_date=today_local, defaults={'user': user, 'completed': True, 'source': 'chat_confirmed'})
+            recalculate_habit_streaks(hb_w, ref_date=today_local)
+            actions.append({'tool': 'complete_habit', 'label': f'{hb_w.title[:22]} ({hb_w.current_streak}d streak)', 'path': '/app/assistant?tab=habits'})
+            ctx_blocks.append(f"[VERIFIED ACTIVITY + HABIT LOGGED] Workout logged for {today_local.isoformat()} and habit '{hb_w.title}' checked in (streak: {hb_w.current_streak}d).")
+        else:
+            actions.append({'tool': 'log_activity', 'label': 'Workout logged', 'path': '/app/assistant?tab=productivity'})
+            ctx_blocks.append(f"[VERIFIED ACTIVITY LOGGED] Workout recorded for {today_local.isoformat()}.")
 
     # 6. Natural-language Reminder creation or cancellation
     if re.search(r'\b(?:cancel|delete|remove)\s+(?:my\s+)?reminder\b', low):

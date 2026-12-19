@@ -1483,6 +1483,47 @@ export default function AdminPortal() {
                   </div>
                 </div>
               )}
+
+              {aiData.memory_health && (
+                <div className="space-y-3 pt-2 border-t border-[#E5E7EB]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold">Memory System Health (Operational Only)</h2>
+                    <span className={`text-[11px] px-2.5 py-0.5 rounded-full border font-medium ${
+                      aiData.memory_health.db_connected
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-rose-50 text-rose-700 border-rose-200'
+                    }`}>
+                      DB {aiData.memory_health.db_connected ? `Connected (${aiData.memory_health.db_vendor}, ${aiData.memory_health.db_latency_ms}ms)` : 'Disconnected'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+                    {[
+                      ['Memories', aiData.memory_health.totals?.active_memories ?? 0],
+                      ['Embeddings', aiData.memory_health.totals?.memory_embeddings ?? 0],
+                      ['Sources', aiData.memory_health.totals?.memory_sources ?? 0],
+                      ['Versions', aiData.memory_health.totals?.memory_versions ?? 0],
+                      ['Conversations', aiData.memory_health.totals?.conversations ?? 0],
+                      ['Temp Chats', aiData.memory_health.totals?.temporary_conversations ?? 0],
+                    ].map(([lbl, val]) => (
+                      <div key={lbl} className="p-3.5 rounded-2xl bg-white border border-[#E5E7EB]">
+                        <div className="text-[11px] text-[#6B7280]">{lbl}</div>
+                        <div className="text-lg font-bold mt-1">{val}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {Array.isArray(aiData.memory_health.recent_errors) && aiData.memory_health.recent_errors.length > 0 && (
+                    <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 space-y-1.5 text-xs">
+                      <div className="font-semibold text-rose-800">Recent Sanitized Memory Pipeline Errors</div>
+                      {aiData.memory_health.recent_errors.slice(0, 5).map((e, i) => (
+                        <div key={i} className="flex flex-wrap justify-between gap-2 text-[11px] text-rose-700">
+                          <span>{e.operation} ({e.provider_used || 'unknown'}): {e.error_message}</span>
+                          <span>{e.created_at ? new Date(e.created_at).toLocaleString() : ''}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

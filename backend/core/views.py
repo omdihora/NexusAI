@@ -1859,6 +1859,7 @@ def _serialize_conv(c: Conversation) -> dict:
         'title': c.title,
         'is_pinned': c.is_pinned,
         'is_archived': c.is_archived,
+        'is_temporary': bool(getattr(c, 'is_temporary', False)),
         'shared_with_admin': c.shared_with_admin,
         'agent_slug': c.agent_slug,
         'provider': c.provider,
@@ -1878,16 +1879,21 @@ def conversations(r):
         _audit(r, 'conversations.clear_all')
         return Response(status=204)
     if r.method == 'POST':
+        is_temp = bool(r.data.get('is_temporary', False))
         c = Conversation.objects.create(
             user=r.user,
-            title=str(r.data.get('title', 'New conversation'))[:120] or 'New conversation',
+            title=str(r.data.get('title', 'Temporary chat' if is_temp else 'New conversation'))[:120] or ('Temporary chat' if is_temp else 'New conversation'),
             provider=str(r.data.get('provider', 'auto'))[:32],
             model_id=str(r.data.get('model_id', ''))[:120],
             agent_slug=str(r.data.get('agent_slug', ''))[:64],
+            is_temporary=is_temp,
         )
         return Response(_serialize_conv(c), status=201)
 
     qs = Conversation.objects.filter(user=r.user)
+    include_temp = r.query_params.get('include_temporary', 'false').lower() == 'true'
+    if not include_temp:
+        qs = qs.filter(is_temporary=False)
     q = str(r.query_params.get('q', '')).strip()
     archived = r.query_params.get('archived', 'false').lower() == 'true'
     qs = qs.filter(is_archived=archived)
@@ -1895,7 +1901,12 @@ def conversations(r):
         qs = qs.filter(Q(title__icontains=q) | Q(messages__content__icontains=q)).distinct()
         record_search_query(request=r, user=r.user, scope='conversations', query_text=q)
     qs = qs.order_by('-is_pinned', '-updated_at', '-id')
-    return Response([_serialize_conv(c) for c in qs])
+    try:
+        limit = max(1, min(200, int(r.query_params.get('limit', 120))))
+        offset = max(0, int(r.query_params.get('offset', 0)))
+    except (TypeError, ValueError):
+        limit, offset = 120, 0
+    return Response([_serialize_conv(c) for c in qs[offset:offset + limit]])
 
 
 def _serialize_attachment(att: ConversationAttachment, include_full: bool = False) -> dict:
@@ -2184,8 +2195,9 @@ def _resolve_provider_and_messages(
             sys_parts.append(persona_block)
         if mems:
             routing_info['memories_used'] = len(mems)
-    except Exception:
-        pass
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning('assistant_persona_prompt_failed: %s', type(exc).__name__)
     if get_search_config()['enable_web_search']:
         sys_parts.append(UNIVERSAL_WEB_GROUNDING_INSTRUCTIONS)
     sys_parts.append(build_multilingual_instruction(lang_ctx, has_documents=has_documents))
@@ -2326,6 +2338,8 @@ def chat(r, pk):
             c.is_pinned = bool(r.data['is_pinned'])
         if 'is_archived' in r.data:
             c.is_archived = bool(r.data['is_archived'])
+        if 'is_temporary' in r.data:
+            c.is_temporary = bool(r.data['is_temporary'])
         if 'shared_with_admin' in r.data:
             c.shared_with_admin = bool(r.data['shared_with_admin'])
             record_activity_event(
@@ -2465,11 +2479,31 @@ def chat(r, pk):
         c.provider = chosen_provider
         c.model_id = res['model']
         c.save()
+    is_temp_turn = bool(r.data.get('is_temporary', False)) or bool(getattr(c, 'is_temporary', False))
     try:
-        from services.assistant_intelligence import schedule_memory_extraction_async
-        schedule_memory_extraction_async(r.user, c, effective_text, asst_msg.content)
-    except Exception:
-        pass
+        from services.assistant_intelligence import extract_and_persist_memories_sync
+        mem_sync = extract_and_persist_memories_sync(
+            r.user,
+            c,
+            effective_text,
+            asst_msg.content,
+            user_message=user_msg,
+            is_temporary=is_temp_turn,
+            use_llm=not is_temp_turn,
+        )
+        routing_info['memory_update_status'] = mem_sync.get('status', 'no_new_facts')
+        if mem_sync.get('memories_saved'):
+            routing_info['memories_saved'] = mem_sync['memories_saved']
+        if mem_sync.get('conflicts'):
+            routing_info['memory_conflicts'] = mem_sync['conflicts']
+        asst_msg.routing_info = routing_info
+        asst_msg.save(update_fields=['routing_info'])
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning('memory_sync_failed: %s', type(exc).__name__)
+        routing_info['memory_update_status'] = 'failed'
+        asst_msg.routing_info = routing_info
+        asst_msg.save(update_fields=['routing_info'])
 
     user_msg = Message.objects.prefetch_related('attachments__visual_assets').get(pk=user_msg.pk)
     return Response({
@@ -2950,11 +2984,33 @@ def chat_stream(r, pk):
                 c.model_id = active_model
                 c.save()
             u_msg = Message.objects.prefetch_related('attachments__visual_assets').get(pk=u_msg.pk)
+            is_temp_turn = bool(r.data.get('is_temporary', False)) or bool(getattr(c, 'is_temporary', False))
             try:
-                from services.assistant_intelligence import schedule_memory_extraction_async
-                schedule_memory_extraction_async(r.user, c, effective_text, final_text)
-            except Exception:
-                pass
+                from services.assistant_intelligence import extract_and_persist_memories_sync
+                mem_sync = extract_and_persist_memories_sync(
+                    r.user,
+                    c,
+                    effective_text,
+                    final_text,
+                    user_message=u_msg,
+                    is_temporary=is_temp_turn,
+                    use_llm=not is_temp_turn,
+                )
+                active_routing = dict(active_routing or {})
+                active_routing['memory_update_status'] = mem_sync.get('status', 'no_new_facts')
+                if mem_sync.get('memories_saved'):
+                    active_routing['memories_saved'] = mem_sync['memories_saved']
+                if mem_sync.get('conflicts'):
+                    active_routing['memory_conflicts'] = mem_sync['conflicts']
+                a_msg.routing_info = active_routing
+                a_msg.save(update_fields=['routing_info'])
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning('stream_memory_sync_failed: %s', type(exc).__name__)
+                active_routing = dict(active_routing or {})
+                active_routing['memory_update_status'] = 'failed'
+                a_msg.routing_info = active_routing
+                a_msg.save(update_fields=['routing_info'])
             yield f"data: {json.dumps({'type': 'done', 'user_message': _serialize_msg(u_msg), 'assistant_message': _serialize_msg(a_msg)}, cls=DjangoJSONEncoder, ensure_ascii=False)}\n\n"
         except Exception as exc:
             yield f"data: {json.dumps({'type': 'error', 'error': str(exc)}, cls=DjangoJSONEncoder, ensure_ascii=False)}\n\n"

@@ -20,6 +20,7 @@ class Conversation(models.Model):
     title = models.CharField(max_length=120, default='New conversation')
     is_pinned = models.BooleanField(default=False, db_index=True)
     is_archived = models.BooleanField(default=False, db_index=True)
+    is_temporary = models.BooleanField(default=False, db_index=True)
     shared_with_admin = models.BooleanField(default=False, db_index=True)
     agent_slug = models.CharField(max_length=64, blank=True)
     provider = models.CharField(max_length=32, default='auto')

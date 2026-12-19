@@ -41,12 +41,15 @@ class AssistantProfile(models.Model):
 class ConsentPreference(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='assistant_consent')
     memory_enabled = models.BooleanField(default=True)
+    auto_memory_extraction = models.BooleanField(default=True)
+    chat_history_enabled = models.BooleanField(default=True)
     sensitive_memory_consent = models.BooleanField(default=False)
     activity_analysis_consent = models.BooleanField(default=True)
     auto_daily_summary = models.BooleanField(default=False)
     auto_weekly_summary = models.BooleanField(default=False)
     email_reminders_enabled = models.BooleanField(default=True)
     browser_notifications_enabled = models.BooleanField(default=False)
+    retention_policy = models.CharField(max_length=40, default='until_user_deletion')
     memory_retention_days = models.PositiveIntegerField(default=365)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -112,6 +115,12 @@ class UserMemory(models.Model):
     )
     is_sensitive = models.BooleanField(default=False, db_index=True)
     is_active = models.BooleanField(default=True, db_index=True)
+    memory_type = models.CharField(max_length=24, default='semantic', db_index=True)
+    importance = models.FloatField(default=0.7)
+    structured_value = models.JSONField(default=dict, blank=True)
+    version = models.PositiveIntegerField(default=1)
+    conflict_status = models.CharField(max_length=24, default='none', db_index=True)
+    conflict_note = models.CharField(max_length=255, blank=True)
     embedding_vector = models.JSONField(default=list, blank=True)
     sparse_vector = models.JSONField(default=dict, blank=True)
     last_accessed_at = models.DateTimeField(null=True, blank=True)
@@ -124,6 +133,76 @@ class UserMemory(models.Model):
         indexes = [
             models.Index(fields=['user', 'is_active', 'category']),
             models.Index(fields=['user', 'memory_key']),
+            models.Index(fields=['user', 'is_active', 'memory_type']),
+        ]
+
+
+class MemoryVersion(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='memory_versions')
+    memory = models.ForeignKey(UserMemory, null=True, blank=True, on_delete=models.CASCADE, related_name='versions')
+    memory_key = models.CharField(max_length=120, blank=True, db_index=True)
+    version_number = models.PositiveIntegerField(default=1)
+    previous_content = models.TextField(blank=True)
+    new_content = models.TextField(blank=True)
+    previous_structured_value = models.JSONField(default=dict, blank=True)
+    new_structured_value = models.JSONField(default=dict, blank=True)
+    change_reason = models.CharField(max_length=32, default='created')
+    source_message_id = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = 'memory_versions'
+        ordering = ['-version_number', '-id']
+        indexes = [models.Index(fields=['user', 'memory_key', '-version_number'])]
+
+
+class MemoryEmbedding(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='memory_embeddings')
+    memory = models.OneToOneField(UserMemory, on_delete=models.CASCADE, related_name='embedding_record')
+    embedding_model = models.CharField(max_length=80, default='gemini-embedding-001')
+    dimensions = models.PositiveIntegerField(default=512)
+    embedding_vector = models.JSONField(default=list, blank=True)
+    sparse_vector = models.JSONField(default=dict, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'memory_embeddings'
+        indexes = [models.Index(fields=['user', 'embedding_model'])]
+
+
+class MemorySource(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='memory_sources')
+    memory = models.ForeignKey(UserMemory, on_delete=models.CASCADE, related_name='sources')
+    conversation = models.ForeignKey('core.Conversation', null=True, blank=True, on_delete=models.SET_NULL, related_name='memory_sources')
+    message = models.ForeignKey('core.Message', null=True, blank=True, on_delete=models.SET_NULL, related_name='memory_sources')
+    excerpt = models.TextField(blank=True)
+    language = models.CharField(max_length=24, blank=True, default='en')
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = 'memory_sources'
+        ordering = ['-created_at', '-id']
+        indexes = [models.Index(fields=['user', '-created_at'])]
+
+
+class MemoryOperationLog(models.Model):
+    user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='memory_operation_logs')
+    operation = models.CharField(max_length=24, db_index=True)
+    status = models.CharField(max_length=16, default='success', db_index=True)
+    provider_used = models.CharField(max_length=64, blank=True)
+    facts_extracted = models.PositiveIntegerField(default=0)
+    facts_saved = models.PositiveIntegerField(default=0)
+    memories_retrieved = models.PositiveIntegerField(default=0)
+    duration_ms = models.PositiveIntegerField(default=0)
+    error_message = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = 'memory_operation_logs'
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(fields=['operation', 'status', '-created_at']),
+            models.Index(fields=['-created_at']),
         ]
 
 

@@ -123,6 +123,7 @@ export default function ChatWorkspace({
   const [streamingMeta, setStreamingMeta] = useState(null);
   const [searchStatus, setSearchStatus] = useState(null);
   const [searchMode, setSearchMode] = useState(() => localStorage.getItem('nexus_search_mode') || 'auto');
+  const [temporaryChat, setTemporaryChat] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [editingMsgId, setEditingMsgId] = useState(null);
@@ -201,10 +202,13 @@ export default function ChatWorkspace({
     const created = await api('conversations/', 'POST', {
       provider: selectedProvider,
       model_id: selectedModel,
+      is_temporary: temporaryChat,
     });
     skipNextLoadRef.current = created.id;
     onConversationCreated(created.id);
-    await onConversationsRefresh();
+    if (!temporaryChat) {
+      await onConversationsRefresh();
+    }
     return created.id;
   };
 
@@ -380,6 +384,7 @@ export default function ChatWorkspace({
           target_language: responseLanguage,
           search_mode: searchMode,
           location_permission: locationPerm,
+          is_temporary: temporaryChat,
         },
         {
           onStatus: (st) => setSearchStatus(st),
@@ -394,6 +399,12 @@ export default function ChatWorkspace({
               evt.user_message,
               evt.assistant_message,
             ]);
+            const ri = evt.assistant_message?.routing_info || {};
+            if (Array.isArray(ri.memories_saved) && ri.memories_saved.length > 0) {
+              setNotice(`Memory updated (${ri.memories_saved.length} saved & verified).`);
+            } else if (ri.memory_update_status === 'failed') {
+              setNotice('Warning: could not verify memory persistence for this turn.');
+            }
             setStreamingText('');
             setSearchStatus(null);
           },
@@ -952,6 +963,16 @@ export default function ChatWorkspace({
                               onEnableLocation={m.role === 'assistant' ? (card) => handleEnableLocationForCard(m, card) : null}
                               enablingLocation={enablingLocationMsgId === m.id}
                             />
+                            {m.role === 'assistant' && Array.isArray(m.routing_info?.memories_saved) && m.routing_info.memories_saved.length > 0 && (
+                              <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                                <Link
+                                  to="/app/assistant?tab=memory"
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-700 hover:border-emerald-400 transition"
+                                >
+                                  <Check className="w-3 h-3" /> Memory updated ({m.routing_info.memories_saved.length})
+                                </Link>
+                              </div>
+                            )}
                             {m.role === 'assistant' && Array.isArray(m.routing_info?.assistant_actions) && m.routing_info.assistant_actions.length > 0 && (
                               <div className="mb-2 flex flex-wrap items-center gap-1.5">
                                 {m.routing_info.assistant_actions.map((act, aIdx) => (
@@ -1373,6 +1394,18 @@ export default function ChatWorkspace({
                   <option value="always">Always Search</option>
                   <option value="off">Search Off</option>
                 </select>
+                <button
+                  type="button"
+                  onClick={() => setTemporaryChat((v) => !v)}
+                  title="Temporary Chat: does not save persistent memories or appear in regular history"
+                  className={`text-xs h-8 px-2.5 rounded-lg border font-medium transition ${
+                    temporaryChat
+                      ? 'bg-amber-50 border-amber-300 text-amber-800'
+                      : 'bg-[#F8F9FC] border-[#E5E7EB] text-[#374151] hover:border-[#7C3AED]'
+                  }`}
+                >
+                  {temporaryChat ? 'Temp: ON' : 'Temp Chat'}
+                </button>
                 <select
                   id="chat-response-mode"
                   name="mode"
