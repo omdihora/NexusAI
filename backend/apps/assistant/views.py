@@ -482,6 +482,14 @@ def assistant_tasks_view(r):
         except Exception:
             pass
 
+    if st and et and st >= et:
+        return _err('end_time must be after start_time.')
+
+    try:
+        est_mins = max(5, min(600, int(d.get('estimated_minutes') or 30)))
+    except (ValueError, TypeError):
+        return _err('estimated_minutes must be a valid number.')
+
     conflicts = task_has_conflict(r.user, t_date, st, et)
     goal = UserGoal.objects.filter(user=r.user, pk=d.get('goal_id')).first() if d.get('goal_id') else None
     habit = UserHabit.objects.filter(user=r.user, pk=d.get('habit_id')).first() if d.get('habit_id') else None
@@ -496,12 +504,14 @@ def assistant_tasks_view(r):
         task_date=t_date,
         start_time=st,
         end_time=et,
-        estimated_minutes=max(5, min(600, int(d.get('estimated_minutes') or 30))),
+        estimated_minutes=est_mins,
         recurrence=str(d.get('recurrence', 'none'))[:16],
         is_break=bool(d.get('is_break', False)),
         status='approved',
         user_approved=True,
     )
+    if goal:
+        recalculate_goal_progress(goal)
     return Response({'task': serialize_task(rt), 'conflicts': conflicts}, status=201)
 
 
@@ -512,7 +522,11 @@ def assistant_task_detail(r, pk):
     if not rt:
         return _err('Task not found.', 404)
     if r.method == 'DELETE':
+        linked_goal = rt.goal
+        DailyActivity.objects.filter(user=r.user, task=rt, source_type='task_completed').delete()
         rt.delete()
+        if linked_goal:
+            recalculate_goal_progress(linked_goal)
         return Response({'status': 'deleted'})
 
     d = r.data or {}
@@ -540,12 +554,23 @@ def assistant_task_detail(r, pk):
                     setattr(rt, tf, datetime.time(hh, mm))
                 except Exception:
                     pass
+    if rt.start_time and rt.end_time and rt.start_time >= rt.end_time:
+        return _err('end_time must be after start_time.')
     if 'estimated_minutes' in d:
-        rt.estimated_minutes = max(5, min(600, int(d['estimated_minutes'])))
+        try:
+            rt.estimated_minutes = max(5, min(600, int(d['estimated_minutes'])))
+        except (ValueError, TypeError):
+            return _err('estimated_minutes must be a valid number.')
     if 'actual_minutes' in d:
-        rt.actual_minutes = max(0, min(600, int(d['actual_minutes'])))
+        try:
+            rt.actual_minutes = max(0, min(600, int(d['actual_minutes'])))
+        except (ValueError, TypeError):
+            return _err('actual_minutes must be a valid number.')
     if 'order_index' in d:
-        rt.order_index = max(0, int(d['order_index']))
+        try:
+            rt.order_index = max(0, int(d['order_index']))
+        except (ValueError, TypeError):
+            pass
     if 'user_approved' in d:
         rt.user_approved = bool(d['user_approved'])
     if 'status' in d and d['status'] in ('pending', 'approved', 'in_progress', 'completed', 'skipped'):
@@ -565,6 +590,9 @@ def assistant_task_detail(r, pk):
                     duration_minutes=rt.actual_minutes or rt.estimated_minutes or 30,
                     source_type='task_completed',
                 )
+        elif prev_st == 'completed' and d['status'] != 'completed':
+            rt.completed_at = None
+            DailyActivity.objects.filter(user=r.user, task=rt, source_type='task_completed').delete()
     conflicts = task_has_conflict(r.user, rt.task_date, rt.start_time, rt.end_time, exclude_task_id=rt.id)
     rt.save()
     if rt.goal_id:
@@ -914,13 +942,17 @@ def assistant_habit_checkin(r, pk):
         except ValueError:
             pass
     completed = bool(d.get('completed', True))
+    try:
+        val_logged = max(0.0, float(d.get('value_logged') or hb.target_count or 1.0))
+    except (ValueError, TypeError):
+        return _err('value_logged must be a valid number.')
     HabitLog.objects.update_or_create(
         habit=hb,
         log_date=log_date,
         defaults={
             'user': r.user,
             'completed': completed,
-            'value_logged': float(d.get('value_logged') or hb.target_count or 1.0),
+            'value_logged': val_logged,
             'note': str(d.get('note', ''))[:240],
             'source': 'manual_checkin',
         },

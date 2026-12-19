@@ -40,6 +40,8 @@ def parse_natural_reminder(text: str, user) -> dict[str, Any]:
     target_date = today_local
     if re.search(r'\btomorrow\b', low):
         target_date = today_local + datetime.timedelta(days=1)
+    elif re.search(r'\bnext\s+week\b', low):
+        target_date = today_local + datetime.timedelta(days=7)
     else:
         m_iso = re.search(r'\b(20\d{2}-\d{2}-\d{2})\b', low)
         if m_iso:
@@ -47,11 +49,20 @@ def parse_natural_reminder(text: str, user) -> dict[str, Any]:
                 target_date = datetime.date.fromisoformat(m_iso.group(1))
             except ValueError:
                 pass
+        else:
+            weekdays = {'monday': 0, 'tuesday': 1, 'wednesday': 2, 'thursday': 3, 'friday': 4, 'saturday': 5, 'sunday': 6}
+            for wname, widx in weekdays.items():
+                if re.search(rf'\b{wname}\b', low):
+                    delta_d = (widx - today_local.weekday()) % 7
+                    if delta_d == 0:
+                        delta_d = 7
+                    target_date = today_local + datetime.timedelta(days=delta_d)
+                    break
 
     # Relative offset e.g. "in 30 minutes", "every 2 hours"
     m_in = re.search(r'\bin\s+(\d+)\s*(minute|min|mins|minutes|hour|hours|hr|hrs)\b', low)
     if m_in:
-        amt = int(m_in.group(1))
+        amt = max(1, min(10080, int(m_in.group(1))))
         unit = m_in.group(2)
         delta = datetime.timedelta(hours=amt) if unit.startswith(('h',)) else datetime.timedelta(minutes=amt)
         target_local = now_local + delta
@@ -66,18 +77,26 @@ def parse_natural_reminder(text: str, user) -> dict[str, Any]:
             hh = int(m_tm.group(1))
             mm = int(m_tm.group(2) or 0)
             ampm = m_tm.group(3)
-            if ampm == 'pm' and hh < 12:
-                hh += 12
-            elif ampm == 'am' and hh == 12:
-                hh = 0
-            target_local = datetime.datetime.combine(target_date, datetime.time(hh % 24, mm % 60), tzinfo=tz)
-        else:
-            m_24 = re.search(r'\bat\s+(\d{1,2}):(\d{2})\b', low)
-            if m_24:
-                hh, mm = int(m_24.group(1)) % 24, int(m_24.group(2)) % 60
+            if 1 <= hh <= 12 and 0 <= mm <= 59:
+                if ampm == 'pm' and hh < 12:
+                    hh += 12
+                elif ampm == 'am' and hh == 12:
+                    hh = 0
                 target_local = datetime.datetime.combine(target_date, datetime.time(hh, mm), tzinfo=tz)
             else:
-                # Default: next hour or 09:00 tomorrow if late evening
+                target_local = now_local + datetime.timedelta(hours=1)
+        else:
+            m_24 = re.search(r'\bat\s+(\d{1,2}):(\d{2})\b', low)
+            if m_24 and 0 <= int(m_24.group(1)) <= 23 and 0 <= int(m_24.group(2)) <= 59:
+                hh, mm = int(m_24.group(1)), int(m_24.group(2))
+                target_local = datetime.datetime.combine(target_date, datetime.time(hh, mm), tzinfo=tz)
+            elif re.search(r'\btonight\b', low):
+                target_local = datetime.datetime.combine(target_date, datetime.time(21, 0), tzinfo=tz)
+            elif re.search(r'\bthis\s+evening\b', low):
+                target_local = datetime.datetime.combine(target_date, datetime.time(18, 0), tzinfo=tz)
+            elif re.search(r'\bthis\s+morning\b', low):
+                target_local = datetime.datetime.combine(target_date, datetime.time(9, 0), tzinfo=tz)
+            else:
                 target_local = now_local + datetime.timedelta(hours=1)
 
     if target_local <= now_local and recurrence == 'none':
@@ -222,17 +241,17 @@ def dispatch_due_reminders(*, user=None, max_batch: int = 25) -> dict[str, Any]:
 
 
 def run_opt_in_periodic_summaries(*, max_users: int = 15) -> dict[str, int]:
-    """Generates daily/weekly productivity summaries ONLY for users who explicitly opted in."""
+    """Generates daily/weekly productivity summaries ONLY for users who explicitly opted in, in their local timezone."""
     daily_count = 0
     weekly_count = 0
-    today = timezone.now().date()
     for cp in ConsentPreference.objects.filter(auto_daily_summary=True).select_related('user')[:max_users]:
-        if not cp.user.productivity_summaries.filter(period_type='daily', period_end=today).exists():
+        user_today, _ = user_local_today(cp.user)
+        if not cp.user.productivity_summaries.filter(period_type='daily', period_end=user_today).exists():
             generate_productivity_insights(cp.user, period_type='daily')
             daily_count += 1
-    if today.weekday() == 6:  # Sunday weekly summary
-        for cp in ConsentPreference.objects.filter(auto_weekly_summary=True).select_related('user')[:max_users]:
-            if not cp.user.productivity_summaries.filter(period_type='weekly', period_end=today).exists():
-                generate_productivity_insights(cp.user, period_type='weekly')
-                weekly_count += 1
+    for cp in ConsentPreference.objects.filter(auto_weekly_summary=True).select_related('user')[:max_users]:
+        user_today, _ = user_local_today(cp.user)
+        if user_today.weekday() == 6 and not cp.user.productivity_summaries.filter(period_type='weekly', period_end=user_today).exists():
+            generate_productivity_insights(cp.user, period_type='weekly')
+            weekly_count += 1
     return {'daily_generated': daily_count, 'weekly_generated': weekly_count}

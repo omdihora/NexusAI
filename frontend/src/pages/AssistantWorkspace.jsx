@@ -43,14 +43,16 @@ export default function AssistantWorkspace({ onRefreshNotifications }) {
   const activeTab = searchParams.get('tab') || 'overview';
   const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [errMsg, setErrMsg] = useState('');
 
   const loadOverview = useCallback(async () => {
     try {
       const data = await api('assistant/overview/');
       setOverview(data);
+      setErrMsg('');
       onRefreshNotifications?.();
-    } catch {
-      // ignore initial error
+    } catch (e) {
+      setErrMsg(e.message || 'Unable to load Life Assistant overview.');
     } finally {
       setLoading(false);
     }
@@ -65,13 +67,21 @@ export default function AssistantWorkspace({ onRefreshNotifications }) {
   };
 
   const quickCompleteTask = async (t) => {
-    await api(`assistant/tasks/${t.id}/`, 'PATCH', { status: t.status === 'completed' ? 'approved' : 'completed' });
-    await loadOverview();
+    try {
+      await api(`assistant/tasks/${t.id}/`, 'PATCH', { status: t.status === 'completed' ? 'approved' : 'completed' });
+      await loadOverview();
+    } catch (e) {
+      setErrMsg(e.message || 'Failed to update task.');
+    }
   };
 
   const quickCheckinHabit = async (h) => {
-    await api(`assistant/habits/${h.id}/checkin/`, 'POST', { completed: !h.completed_today });
-    await loadOverview();
+    try {
+      await api(`assistant/habits/${h.id}/checkin/`, 'POST', { completed: !h.completed_today });
+      await loadOverview();
+    } catch (e) {
+      setErrMsg(e.message || 'Failed to update habit check-in.');
+    }
   };
 
   return (
@@ -99,6 +109,10 @@ export default function AssistantWorkspace({ onRefreshNotifications }) {
             );
           })}
         </div>
+
+        {errMsg && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">{errMsg}</div>
+        )}
 
         {activeTab === 'overview' && (
           <div className="space-y-4">

@@ -143,7 +143,7 @@ def execute_natural_language_assistant_tools(
         re.I,
     )
     if m_rename:
-        new_name = m_rename.group(1).strip(' .!?,')
+        new_name = re.split(r'\s+(?:and|please|from\s+now|because)\b', m_rename.group(1).strip(' .!?,'), maxsplit=1, flags=re.I)[0].strip(' .!?,')
         mem_res = upsert_user_memory(
             user,
             f"The user assigned the assistant's name as {new_name}.",
@@ -152,11 +152,11 @@ def execute_natural_language_assistant_tools(
             confidence=0.99,
             source_type='explicit',
             source_conversation=conversation,
-        )
-        if mem_res.get('saved'):
+        ) if new_name else {'saved': False}
+        if new_name and mem_res.get('saved'):
             actions.append({'tool': 'update_memory', 'label': f'Assistant named "{new_name}"', 'path': '/app/assistant?tab=personality'})
             ctx_blocks.append(f"[VERIFIED DB UPDATE] Assistant name updated and saved across all conversations as '{new_name}'.")
-        else:
+        elif new_name:
             # Update AssistantProfile directly even if long-term memory toggle is off
             prof = get_or_create_assistant_profile(user)
             prof.assistant_name = new_name[:64]
@@ -336,8 +336,10 @@ def execute_natural_language_assistant_tools(
     # 8. Task creation / completion ("add task ...", "complete task ...")
     if re.search(r'\b(?:add|create)\s+(?:a\s+)?task\b', low):
         m_t = re.search(r'\btask\s*[:,-]?\s*(.+)$', raw, re.I)
-        t_title = (m_t.group(1) if m_t else raw).strip()[:180]
-        t_date = today_local + datetime.timedelta(days=1) if 'tomorrow' in low else today_local
+        t_raw = (m_t.group(1) if m_t else raw).strip()
+        t_date = today_local + datetime.timedelta(days=1) if re.search(r'\btomorrow\b', low) else today_local
+        t_title = re.sub(r'\s*\b(?:for\s+)?(?:tomorrow|today)\b\s*', ' ', t_raw, flags=re.I)
+        t_title = ' '.join(t_title.split()).strip(' .,:;-')[:180] or t_raw[:180]
         rt = RoutineTask.objects.create(user=user, title=t_title, task_date=t_date, status='approved', user_approved=True)
         actions.append({'tool': 'create_task', 'label': f'Task: {rt.title[:26]}', 'path': '/app/assistant?tab=planner'})
         ctx_blocks.append(f"[VERIFIED TASK CREATED] '{rt.title}' scheduled on {rt.task_date.isoformat()} ({tz_name}).")
@@ -349,10 +351,21 @@ def execute_natural_language_assistant_tools(
             cand.status = 'completed'
             cand.completed_at = timezone.now()
             cand.save(update_fields=['status', 'completed_at', 'updated_at'])
+            if not DailyActivity.objects.filter(user=user, task=cand).exists():
+                DailyActivity.objects.create(
+                    user=user,
+                    goal=cand.goal,
+                    task=cand,
+                    title=cand.title,
+                    category=cand.category[:32] or 'working',
+                    activity_date=cand.task_date,
+                    duration_minutes=cand.actual_minutes or cand.estimated_minutes or 30,
+                    source_type='task_completed',
+                )
             if cand.goal_id:
                 recalculate_goal_progress(cand.goal)
             actions.append({'tool': 'complete_task', 'label': f'Completed: {cand.title[:24]}', 'path': '/app/assistant?tab=planner'})
-            ctx_blocks.append(f"[VERIFIED TASK COMPLETED] Marked '{cand.title}' completed.")
+            ctx_blocks.append(f"[VERIFIED TASK COMPLETED] Marked '{cand.title}' completed and logged activity.")
 
     # 9. Habit creation / check-in ("create habit ...", "completed my X habit" / "log habit ...")
     if re.search(r'\b(?:create|add|start)\s+(?:a\s+)?habit\b', low):
@@ -383,11 +396,11 @@ def execute_natural_language_assistant_tools(
     if re.search(r'\b(?:log|record)\s+(?:an?\s+)?activity\b', low):
         m_a = re.search(r'\bactivity\s*[:,-]?\s*(.+)$', raw, re.I)
         a_title = (m_a.group(1) if m_a else raw).strip()[:180]
-        m_dur = re.search(r'(\d+)\s*(?:min|mins|minutes|hr|hrs|hours)', low)
+        m_dur = re.search(r'(\d+(?:\.\d+)?)\s*(?:min|mins|minutes|hr|hrs|hour|hours)', low)
         mins = 30
         if m_dur:
-            val = int(m_dur.group(1))
-            mins = val * 60 if m_dur.group(0).lower().endswith(('hr', 'hrs', 'hour', 'hours')) else val
+            val = float(m_dur.group(1))
+            mins = int(round(val * 60)) if m_dur.group(0).lower().endswith(('hr', 'hrs', 'hour', 'hours')) else int(round(val))
         DailyActivity.objects.create(
             user=user,
             title=a_title,

@@ -38,6 +38,8 @@ def recalculate_goal_progress(goal: UserGoal) -> float:
     goal.progress_pct = min(100.0, max(0.0, pct))
     if goal.progress_pct >= 100.0 and goal.status == 'active':
         goal.status = 'completed'
+    elif goal.progress_pct < 100.0 and goal.status == 'completed' and scores:
+        goal.status = 'active'
     goal.save(update_fields=['progress_pct', 'status', 'updated_at'])
     return goal.progress_pct
 
@@ -85,12 +87,17 @@ def build_productivity_metrics(user, *, days: int = 7) -> dict[str, Any]:
     today_local, tz_name = user_local_today(user)
     start_date = today_local - datetime.timedelta(days=max(0, days - 1))
 
-    tasks = RoutineTask.objects.filter(user=user, task_date__range=(start_date, today_local), is_break=False)
+    tasks = RoutineTask.objects.filter(
+        user=user,
+        task_date__range=(start_date, today_local),
+        is_break=False,
+    ).exclude(status='pending', user_approved=False)
     total_tasks = tasks.count()
     completed_tasks = tasks.filter(status='completed').count()
     skipped_tasks = tasks.filter(status='skipped').count()
     pending_tasks = tasks.filter(status__in=('pending', 'approved', 'in_progress')).count()
-    completion_rate = round((completed_tasks / total_tasks) * 100.0, 1) if total_tasks else 0.0
+    effective_total = completed_tasks + pending_tasks
+    completion_rate = round((completed_tasks / effective_total) * 100.0, 1) if effective_total else 0.0
 
     acts = DailyActivity.objects.filter(user=user, activity_date__range=(start_date, today_local))
     total_minutes = int(acts.aggregate(s=Sum('duration_minutes'))['s'] or 0)
@@ -100,9 +107,33 @@ def build_productivity_metrics(user, *, days: int = 7) -> dict[str, Any]:
     ]
 
     habits_active = list(UserHabit.objects.filter(user=user, status='active'))
-    habit_done_cnt = HabitLog.objects.filter(user=user, log_date__range=(start_date, today_local), completed=True).count()
-    habit_expected = max(1, len(habits_active) * (max(1, days // 7) if False else days))
-    habit_consistency = round(min(100.0, (habit_done_cnt / habit_expected) * 100.0), 1) if habits_active else 0.0
+    habit_done_cnt = HabitLog.objects.filter(
+        user=user,
+        habit__status='active',
+        log_date__range=(start_date, today_local),
+        completed=True,
+    ).count()
+    habit_expected = 0
+    for hb in habits_active:
+        if hb.frequency == 'weekly':
+            habit_expected += max(1, round(days / 7.0))
+        elif hb.frequency == 'custom' and isinstance(hb.custom_days, list) and hb.custom_days:
+            # custom_days may contain weekday indices (0-6) or names ('mon', 'tue', ...)
+            day_map = {'mon': 0, 'monday': 0, 'tue': 1, 'tuesday': 1, 'wed': 2, 'wednesday': 2, 'thu': 3, 'thursday': 3, 'fri': 4, 'friday': 4, 'sat': 5, 'saturday': 5, 'sun': 6, 'sunday': 6}
+            allowed = set()
+            for cd in hb.custom_days:
+                if isinstance(cd, int) and 0 <= cd <= 6:
+                    allowed.add(cd)
+                elif isinstance(cd, str) and cd.strip().lower() in day_map:
+                    allowed.add(day_map[cd.strip().lower()])
+            if allowed:
+                cnt_d = sum(1 for off in range(days) if (start_date + datetime.timedelta(days=off)).weekday() in allowed)
+                habit_expected += max(1, cnt_d)
+            else:
+                habit_expected += days
+        else:
+            habit_expected += days
+    habit_consistency = round(min(100.0, (habit_done_cnt / max(1, habit_expected)) * 100.0), 1) if habits_active else 0.0
 
     goals_active = list(UserGoal.objects.filter(user=user, status='active'))
     avg_goal_pct = round(sum(g.progress_pct for g in goals_active) / len(goals_active), 1) if goals_active else 0.0
@@ -207,13 +238,20 @@ def generate_journal_draft(user, *, entry_date: datetime.date | None = None, per
     target = entry_date or today_local
     if period_type == 'weekly':
         start_d = target - datetime.timedelta(days=6)
+    elif period_type == 'monthly':
+        start_d = target - datetime.timedelta(days=29)
     else:
         start_d = target
 
     tasks_done = list(RoutineTask.objects.filter(user=user, task_date__range=(start_d, target), status='completed').values_list('title', 'category'))
     acts = list(DailyActivity.objects.filter(user=user, activity_date__range=(start_d, target)).values_list('title', 'duration_minutes', 'category'))
     habits_done = list(HabitLog.objects.filter(user=user, log_date__range=(start_d, target), completed=True).select_related('habit').values_list('habit__title', 'log_date'))
-    conv_sums = list(ConversationSummary.objects.filter(user=user).order_by('-updated_at').values_list('summary_text', flat=True)[:3])
+    conv_sums = list(
+        ConversationSummary.objects.filter(
+            user=user,
+            updated_at__date__range=(start_d, target),
+        ).order_by('-updated_at').values_list('summary_text', flat=True)[:3]
+    )
 
     facts_lines = []
     if tasks_done:

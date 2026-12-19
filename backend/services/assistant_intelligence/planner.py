@@ -150,21 +150,24 @@ def generate_routine_plan(
                 })
                 cursor_min = end_min + 15
             for g in goals[:2]:
-                st = datetime.time(min(21, cursor_min // 60), cursor_min % 60)
-                end_min = min(22 * 60, cursor_min + 60)
+                start_min = min(21 * 60, cursor_min)
+                end_min = min(22 * 60, start_min + 60)
+                st = datetime.time(start_min // 60, start_min % 60)
                 et = datetime.time(end_min // 60, end_min % 60)
                 ai_blocks.append({
                     'date': d_str, 'title': f'Deep work: {g.title}', 'category': g.category or 'work',
                     'priority': g.priority or 'high', 'start_time': st.strftime('%H:%M'), 'end_time': et.strftime('%H:%M'),
-                    'estimated_minutes': 60, 'is_break': False, 'goal_title': g.title,
+                    'estimated_minutes': max(15, end_min - start_min), 'is_break': False, 'goal_title': g.title,
                 })
-                cursor_min = end_min + 15
-                ai_blocks.append({
-                    'date': d_str, 'title': 'Short recharge break', 'category': 'break', 'priority': 'low',
-                    'start_time': datetime.time(min(22, (end_min) // 60), end_min % 60).strftime('%H:%M'),
-                    'end_time': datetime.time(min(22, cursor_min // 60), cursor_min % 60).strftime('%H:%M'),
-                    'estimated_minutes': 15, 'is_break': True,
-                })
+                break_end = min(22 * 60 + 15, end_min + 15)
+                if break_end > end_min:
+                    ai_blocks.append({
+                        'date': d_str, 'title': 'Short recharge break', 'category': 'break', 'priority': 'low',
+                        'start_time': datetime.time(end_min // 60, end_min % 60).strftime('%H:%M'),
+                        'end_time': datetime.time(break_end // 60, break_end % 60).strftime('%H:%M'),
+                        'estimated_minutes': break_end - end_min, 'is_break': True,
+                    })
+                cursor_min = break_end
             if not habits and not goals:
                 ai_blocks.append({
                     'date': d_str,
