@@ -448,8 +448,9 @@ export default function LiveInterview() {
   const isListeningNow = speechStatus === 'listening' && !micMuted && state === INTERVIEW_STATES.LISTENING;
 
   return (
-    <div className="interview-workspace flex-1 overflow-y-auto">
-      <div className="max-w-6xl mx-auto space-y-4">
+    <div className="interview-live-shell">
+      <div className="interview-live-scroll">
+        <div className="max-w-6xl mx-auto space-y-4">
         {/* Compact Studio Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-[#101016]/90 border border-white/10 backdrop-blur-md">
           <div className="flex flex-wrap items-center gap-2.5 min-w-0">
@@ -708,9 +709,12 @@ export default function LiveInterview() {
             )}
           </div>
         )}
+        </div>
+      </div>
 
-        {/* Floating Control Dock */}
-        <div className="flex justify-center pt-1">
+      {/* Pinned Always-Visible Control Dock */}
+      <div className="interview-dock-footer">
+        <div className="max-w-6xl mx-auto flex justify-center">
           <div className="interview-control-dock">
             <button
               type="button"

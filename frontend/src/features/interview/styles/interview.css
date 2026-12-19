@@ -14,12 +14,50 @@
 }
 
 .interview-workspace {
-  min-height: 100%;
-  padding: 16px 20px 28px;
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px 20px 40px;
+  -webkit-overflow-scrolling: touch;
   background:
     radial-gradient(ellipse 55% 35% at 50% 0%, rgba(139, 92, 246, 0.10), transparent 65%),
     var(--interview-background);
   color: var(--interview-text);
+}
+
+.interview-live-shell {
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 55% 35% at 50% 0%, rgba(139, 92, 246, 0.10), transparent 65%),
+    var(--interview-background);
+  color: var(--interview-text);
+}
+
+.interview-live-scroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px 20px 20px;
+}
+
+.interview-dock-footer {
+  flex-shrink: 0;
+  z-index: 20;
+  padding: 10px 16px;
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(5, 5, 7, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
 }
 
 .interview-video-grid {
@@ -237,7 +275,14 @@
 
 @media (max-width: 768px) {
   .interview-workspace {
-    padding: 12px 12px 24px;
+    padding: 12px 12px 36px;
+  }
+  .interview-live-scroll {
+    padding: 10px 12px 16px;
+  }
+  .interview-dock-footer {
+    padding: 8px 10px;
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
   }
   .interview-video-grid {
     grid-template-columns: 1fr;
@@ -245,12 +290,21 @@
   }
   .interview-camera,
   .interviewer-avatar {
-    max-height: 240px;
+    max-height: 220px;
   }
   .interview-control-dock {
-    border-radius: 22px;
+    border-radius: 18px;
     width: 100%;
-    gap: 8px;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .interview-control-button {
+    width: 38px;
+    height: 38px;
+  }
+  .interview-end-button {
+    padding: 8px 14px;
+    font-size: 12px;
   }
 }
 

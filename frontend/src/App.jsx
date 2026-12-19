@@ -148,7 +148,7 @@ function WorkspaceShell({ initialView = 'app' }) {
         onLogout={logout}
       />
 
-      <div className="flex-1 min-w-0 flex flex-col bg-transparent">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-transparent">
         <TopBar
           title={activeConv?.title || 'NexusAI'}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
