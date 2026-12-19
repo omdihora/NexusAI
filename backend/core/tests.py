@@ -786,21 +786,21 @@ class NexusPlatformTests(TestCase):
         with patch.dict(os.environ, {
             'CONFIRM_GROQ_FREE': 'false',
             'CONFIRM_GEMINI_FREE': 'false',
-            'CONFIRM_SAMBANOVA_FREE': 'false',
             'CONFIRM_NVIDIA_FREE': 'false',
         }):
             models_res = c.get('/api/v1/models/')
         self.assertEqual(models_res.status_code, 200)
         providers_map = {p['id']: p for p in models_res.json()['providers']}
-        for pid in ('openrouter', 'groq', 'gemini', 'sambanova', 'nvidia'):
+        for pid in ('openrouter', 'groq', 'gemini', 'nvidia'):
             self.assertIn(pid, providers_map)
+        self.assertNotIn('sambanova', providers_map)
         self.assertNotIn('ollama', providers_map)
         self.assertFalse(providers_map['groq']['available'])
         self.assertFalse(providers_map['gemini']['available'])
-        self.assertFalse(providers_map['sambanova']['available'])
         self.assertFalse(providers_map['nvidia']['available'])
         returned_providers = {m['provider'] for m in models_res.json()['models']}
         self.assertNotIn('groq', returned_providers)
+        self.assertNotIn('sambanova', returned_providers)
         self.assertNotIn('ollama', returned_providers)
 
         conv_res = c.post('/api/v1/conversations/', {}, format='json', HTTP_X_CSRFTOKEN=csrf)

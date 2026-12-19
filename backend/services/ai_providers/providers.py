@@ -16,9 +16,7 @@ _CACHE = {
     'openrouter': (None, 0.0),
     'groq': (None, 0.0),
     'gemini': (None, 0.0),
-    'sambanova': (None, 0.0),
     'nvidia': (None, 0.0),
-    'ollama': (None, 0.0),
 }
 _MEM_HEALTH_LOCK = threading.Lock()
 _MEM_HEALTH: dict[tuple[str, str], dict] = {}
@@ -69,23 +67,6 @@ PROVIDERS = {
         'requires_confirm': True,
         'confirm_env': 'CONFIRM_NVIDIA_FREE',
     },
-    'sambanova': {
-        'name': 'SambaNova',
-        'url': 'https://api.sambanova.ai/v1/chat/completions',
-        'models_url': 'https://api.sambanova.ai/v1/models',
-        'key_env': 'SAMBANOVA_API_KEY',
-        'default_model': 'GLM-5.3',
-        'description': 'SambaNova Cloud (requires active free balance or billing plan).',
-        'requires_confirm': True,
-        'confirm_env': 'CONFIRM_SAMBANOVA_FREE',
-    },
-    'ollama': {
-        'name': 'Ollama (Local)',
-        'url': os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/') + '/v1/chat/completions',
-        'default_model': 'llama3.2',
-        'description': '100% local private models served by Ollama on your computer.',
-        'requires_confirm': False,
-    },
 }
 
 STATIC_FREE_MODELS = {
@@ -99,30 +80,6 @@ STATIC_FREE_MODELS = {
             'context_window': 200000,
             'supports_streaming': True,
             'supports_multimodal': True,
-            'supports_tools': True,
-            'free_tier': True,
-        },
-        {
-            'id': 'z-ai/glm-5.3:free',
-            'provider': 'openrouter',
-            'name': 'OpenRouter · GLM-5.3 (free)',
-            'description': 'Zero-cost GLM-5.3 reasoning, coding, and multilingual model.',
-            'capabilities': ['general', 'coding', 'reasoning', 'multilingual'],
-            'context_window': 1048576,
-            'supports_streaming': True,
-            'supports_multimodal': False,
-            'supports_tools': True,
-            'free_tier': True,
-        },
-        {
-            'id': 'nvidia/nemotron-3.5-lightning:free',
-            'provider': 'openrouter',
-            'name': 'OpenRouter · Nemotron 3.5 Lightning (free)',
-            'description': 'Fast zero-cost NVIDIA Nemotron 3.5 chat & tool-calling model.',
-            'capabilities': ['general', 'coding', 'writing', 'multilingual'],
-            'context_window': 1000000,
-            'supports_streaming': True,
-            'supports_multimodal': False,
             'supports_tools': True,
             'free_tier': True,
         },
@@ -203,18 +160,6 @@ STATIC_FREE_MODELS = {
     ],
     'gemini': [
         {
-            'id': 'gemini-2.5-flash-lite',
-            'provider': 'gemini',
-            'name': 'Gemini · gemini-2.5-flash-lite',
-            'description': 'Fast Google Flash-Lite model with native Search Grounding where project-eligible.',
-            'capabilities': ['general', 'summarization', 'multilingual', 'research', 'multimodal'],
-            'context_window': 1048576,
-            'supports_streaming': True,
-            'supports_multimodal': True,
-            'supports_tools': True,
-            'free_tier': True,
-        },
-        {
             'id': 'gemini-3.5-flash-lite',
             'provider': 'gemini',
             'name': 'Gemini · gemini-3.5-flash-lite',
@@ -238,18 +183,6 @@ STATIC_FREE_MODELS = {
             'supports_tools': True,
             'free_tier': True,
         },
-        {
-            'id': 'gemini-3.5-flash',
-            'provider': 'gemini',
-            'name': 'Gemini · gemini-3.5-flash',
-            'description': 'Gemini 3.5 Flash high-accuracy reasoning, math & multimodal model.',
-            'capabilities': ['general', 'coding', 'reasoning', 'math', 'multilingual', 'multimodal'],
-            'context_window': 1048576,
-            'supports_streaming': True,
-            'supports_multimodal': True,
-            'supports_tools': True,
-            'free_tier': True,
-        },
     ],
     'nvidia': [
         {
@@ -258,18 +191,6 @@ STATIC_FREE_MODELS = {
             'name': 'NVIDIA · Qwen4 35B A3B',
             'description': 'Fast Qwen4 35B MoE chat, coding & multilingual model on NVIDIA NIM.',
             'capabilities': ['general', 'coding', 'reasoning', 'research', 'multilingual'],
-            'context_window': 131072,
-            'supports_streaming': True,
-            'supports_multimodal': False,
-            'supports_tools': True,
-            'free_tier': True,
-        },
-        {
-            'id': 'nvidia/nemotron-3.5-lightning-30b-a3b',
-            'provider': 'nvidia',
-            'name': 'NVIDIA · Nemotron 3.5 Lightning 30B',
-            'description': 'High-throughput NVIDIA Nemotron 3.5 instruction & coding model.',
-            'capabilities': ['general', 'coding', 'writing', 'multilingual'],
             'context_window': 131072,
             'supports_streaming': True,
             'supports_multimodal': False,
@@ -298,20 +219,6 @@ STATIC_FREE_MODELS = {
             'supports_streaming': True,
             'supports_multimodal': True,
             'supports_tools': True,
-            'free_tier': True,
-        },
-    ],
-    'sambanova': [
-        {
-            'id': 'GLM-5.3',
-            'provider': 'sambanova',
-            'name': 'SambaNova · GLM-5.3',
-            'description': 'GLM 5.3 served on SambaNova Cloud.',
-            'capabilities': ['general', 'coding', 'reasoning'],
-            'context_window': 128000,
-            'supports_streaming': True,
-            'supports_multimodal': False,
-            'supports_tools': False,
             'free_tier': True,
         },
     ],
@@ -345,11 +252,6 @@ def _is_test_placeholder_key(key: str) -> bool:
 
 
 def is_provider_enabled(provider_id: str) -> tuple[bool, str]:
-    if provider_id == 'ollama':
-        models = _fetch_ollama_models()
-        if models:
-            return True, 'Local Ollama detected'
-        return False, 'Ollama not running locally'
     cfg = PROVIDERS.get(provider_id)
     if not cfg:
         return False, 'Unknown provider'
@@ -754,12 +656,12 @@ def _discover_openrouter_models(force_refresh: bool = False) -> list[dict]:
                         'free_tier': True,
                     })
                 if live_free:
-                    # Keep curated verified models ordered first, followed by other live :free discoveries
+                    # Keep ONLY verified working curated models confirmed present in live free list
                     static_ids = [m['id'] for m in STATIC_FREE_MODELS['openrouter']]
                     by_id = {m['id']: m for m in live_free}
-                    ordered = [by_id.pop(sid) for sid in static_ids if sid in by_id]
-                    ordered.extend(list(by_id.values())[:10])
-                    models = ordered
+                    ordered = [by_id[sid] for sid in static_ids if sid in by_id]
+                    if ordered:
+                        models = ordered
         except Exception:
             pass
     with _CACHE_LOCK:
@@ -813,12 +715,7 @@ def _discover_openai_compat_models(pid: str, force_refresh: bool = False) -> lis
                 if discovered:
                     static_ids = [m['id'] for m in STATIC_FREE_MODELS[pid]]
                     by_id = {m['id']: m for m in discovered}
-                    ordered = [by_id.pop(sid) for sid in static_ids if sid in by_id]
-                    if pid in ('groq', 'sambanova'):
-                        ordered.extend(list(by_id.values())[:4])
-                    else:
-                        # Keep curated + top discovered chat models without bloating selector
-                        ordered.extend(list(by_id.values())[:6])
+                    ordered = [by_id[sid] for sid in static_ids if sid in by_id]
                     if ordered:
                         models = ordered
         except Exception:
@@ -871,11 +768,7 @@ def _discover_gemini_models(force_refresh: bool = False) -> list[dict]:
                 if discovered:
                     static_ids = [m['id'] for m in STATIC_FREE_MODELS['gemini']]
                     by_id = {m['id']: m for m in discovered}
-                    ordered = [by_id.pop(sid) for sid in static_ids if sid in by_id]
-                    # Only include additional gemma/gemini-flash candidates that are genuinely useful & not known-deprecated
-                    for extra_id in ('gemma-4-31b-it', 'gemma-4-26b-a4b-it'):
-                        if extra_id in by_id:
-                            ordered.append(by_id.pop(extra_id))
+                    ordered = [by_id[sid] for sid in static_ids if sid in by_id]
                     if ordered:
                         models = ordered
         except Exception:
@@ -885,47 +778,12 @@ def _discover_gemini_models(force_refresh: bool = False) -> list[dict]:
     return models
 
 
-def _fetch_ollama_models() -> list[dict]:
-    with _CACHE_LOCK:
-        cached, ts = _CACHE['ollama']
-        now = time.time()
-        if cached is not None and (now - ts) < 30:
-            return cached
-    base = os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')
-    found = []
-    try:
-        resp = requests.get(f'{base}/api/tags', timeout=0.6)
-        if resp.status_code == 200:
-            for item in resp.json().get('models', []):
-                name = item.get('name')
-                if name:
-                    found.append({
-                        'id': name,
-                        'provider': 'ollama',
-                        'name': f'Ollama · {name}',
-                        'description': 'Locally hosted private model via Ollama.',
-                        'capabilities': ['general', 'coding', 'writing'],
-                        'context_window': 32768,
-                        'supports_streaming': True,
-                        'supports_multimodal': False,
-                        'supports_tools': False,
-                        'free_tier': True,
-                    })
-    except Exception:
-        found = []
-    with _CACHE_LOCK:
-        _CACHE['ollama'] = (found, time.time())
-    return found
-
-
 def discover_provider_models(provider_id: str, force_refresh: bool = False) -> list[dict]:
     if provider_id == 'openrouter':
         return _discover_openrouter_models(force_refresh=force_refresh)
     if provider_id == 'gemini':
         return _discover_gemini_models(force_refresh=force_refresh)
-    if provider_id == 'ollama':
-        return _fetch_ollama_models()
-    if provider_id in ('groq', 'nvidia', 'sambanova'):
+    if provider_id in ('groq', 'nvidia'):
         return _discover_openai_compat_models(provider_id, force_refresh=force_refresh)
     return []
 
@@ -936,7 +794,7 @@ def get_model_context_window(provider: str, model_id: str | None = None) -> int:
         return int(m['context_window'])
     if provider == 'gemini':
         return 1048576
-    if provider in ('groq', 'nvidia', 'sambanova'):
+    if provider in ('groq', 'nvidia'):
         return 131072
     return 32768
 
@@ -950,16 +808,15 @@ def catalog(include_unavailable: bool = False, force_refresh: bool = False) -> d
     for pid, cfg in PROVIDERS.items():
         enabled, status_reason = is_provider_enabled(pid)
         if not enabled:
-            if pid != 'ollama':
-                providers_out.append({
-                    'id': pid,
-                    'name': cfg['name'],
-                    'description': cfg['description'],
-                    'available': False,
-                    'status_reason': status_reason,
-                    'default_model': cfg['default_model'],
-                    'free_only': True,
-                })
+            providers_out.append({
+                'id': pid,
+                'name': cfg['name'],
+                'description': cfg['description'],
+                'available': False,
+                'status_reason': status_reason,
+                'default_model': cfg['default_model'],
+                'free_only': True,
+            })
             continue
 
         plist = discover_provider_models(pid, force_refresh=force_refresh)
@@ -979,9 +836,7 @@ def catalog(include_unavailable: bool = False, force_refresh: bool = False) -> d
                 'last_latency_ms': health.get('last_latency_ms') or 0,
             })
 
-        # Keep openrouter/free fallback if all curated were temporarily blocked during local testing
         selectable = [m for m in annotated if m['available']]
-        prov_available = bool(selectable) if pid != 'sambanova' else False
         providers_out.append({
             'id': pid,
             'name': cfg['name'],
@@ -1019,12 +874,10 @@ def _verify_zero_cost(provider: str, model_id: str | None) -> str:
 def _build_request(provider: str, model_id: str, messages: list[dict], temperature: float, max_tokens: int, stream: bool):
     cfg = PROVIDERS[provider]
     url = cfg['url']
-    headers = {'Content-Type': 'application/json'}
-    if provider == 'ollama':
-        base = os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')
-        url = f'{base}/v1/chat/completions'
-    else:
-        headers['Authorization'] = f"Bearer {os.environ[cfg['key_env']].strip()}"
+    headers = {
+        'Content-Type': 'application/json',
+        'Authorization': f"Bearer {os.environ[cfg['key_env']].strip()}",
+    }
     if provider == 'openrouter':
         headers['HTTP-Referer'] = os.getenv('FRONTEND_URL', 'http://localhost:5173')
         headers['X-Title'] = 'Nexus AI'
@@ -1729,7 +1582,7 @@ def test_provider_or_model(
         meta = next((m for m in discovered if m['id'] == model_id), _STATIC_BY_KEY.get((provider, model_id), {'id': model_id, 'provider': provider, 'name': f'{provider} · {model_id}'}))
         targets.append((provider, meta))
     else:
-        pids = [provider] if (scope == 'provider' and provider and provider in PROVIDERS) else ['openrouter', 'groq', 'gemini', 'nvidia', 'sambanova']
+        pids = [provider] if (scope == 'provider' and provider and provider in PROVIDERS) else list(PROVIDERS.keys())
         for pid in pids:
             enabled, _ = is_provider_enabled(pid)
             if not enabled:
@@ -1836,8 +1689,6 @@ def get_admin_api_health_overview(days: int = 14) -> dict:
     seen_pairs = set()
 
     for pid, cfg in PROVIDERS.items():
-        if pid == 'ollama':
-            continue
         key = os.getenv(cfg['key_env'], '').strip()
         enabled, reason = is_provider_enabled(pid)
         quota_info = _fetch_openrouter_key_quota(key) if (pid == 'openrouter' and enabled) else {}

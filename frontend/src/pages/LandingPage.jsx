@@ -50,7 +50,7 @@ const DEMO_TABS = [
 const FAQS = [
   {
     q: 'Does NexusAI ever charge or switch to paid AI models automatically?',
-    a: 'No. NexusAI enforces a strict zero-cost policy. OpenRouter uses verified zero-cost routing, Groq and Gemini require explicit free-tier confirmation flags in backend/.env, Ollama runs locally at zero cost, and paid fallback is permanently disabled.',
+    a: 'No. NexusAI enforces a strict zero-cost policy across verified free-tier providers (OpenRouter, Groq, Google Gemini, and NVIDIA NIM) with explicit free-tier confirmation flags, and paid fallback is permanently disabled.',
   },
   {
     q: 'How does biometric sign-in work?',
@@ -178,7 +178,7 @@ export default function LandingPage() {
                 <Globe className="w-3.5 h-3.5 text-[#6D28D9]" /> Gemini Vision
               </div>
               <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-[#E5E7EB] text-xs font-medium text-[#111827] shadow-nexus-sm absolute -right-8 bottom-4">
-                <Lock className="w-3.5 h-3.5 text-[#374151]" /> Local Ollama
+                <Lock className="w-3.5 h-3.5 text-[#374151]" /> NVIDIA NIM
               </div>
             </div>
 
@@ -242,7 +242,7 @@ export default function LandingPage() {
               { name: 'OpenRouter', tag: 'openrouter/free', desc: 'Zero-cost model routing across verified open models.' },
               { name: 'Google Gemini', tag: 'gemini-2.5-flash', desc: 'Multimodal vision, OCR, and Google Search grounding.' },
               { name: 'Groq LPU', tag: 'openai/gpt-oss-20b', desc: 'Ultra-low latency inference gated by free confirmation.' },
-              { name: 'Ollama Local', tag: 'localhost:11434', desc: 'Auto-discovers models running locally on your machine.' },
+              { name: 'NVIDIA NIM', tag: 'qwen/qwen4-35b-a3b', desc: 'Fast Qwen4 & Nemotron reasoning models on free credits.' },
             ].map((p) => (
               <motion.div
                 key={p.name}
