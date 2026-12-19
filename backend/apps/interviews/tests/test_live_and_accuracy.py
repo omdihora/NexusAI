@@ -170,3 +170,64 @@ class NexusLiveAPITests(TestCase):
         deleted = c1.delete(f'/api/interviews/live/sessions/{sid}/', HTTP_X_CSRFTOKEN=csrf1)
         self.assertEqual(deleted.status_code, 204)
         self.assertFalse(LiveConversationSession.objects.filter(id=sid).exists())
+
+    def test_admin_interviews_and_live_rbac(self):
+        from apps.analytics.models import AdminAuditLog
+        from apps.interviews.models import InterviewQuestion, InterviewSession
+
+        admin_user = User.objects.create_user(
+            username='admin_iv@example.com',
+            email='admin_iv@example.com',
+            password='AdminPassword123!',
+            is_active=True,
+            is_staff=True,
+        )
+        UserProfile.objects.create(user=admin_user, role='admin', account_status='active')
+
+        iv = InterviewSession.objects.create(
+            user=self.u1,
+            interview_type='python',
+            target_role='Backend Engineer',
+            difficulty='intermediate',
+            status='completed',
+            overall_score=84.5,
+        )
+        InterviewQuestion.objects.create(session=iv, sequence=1, question='Explain GIL in Python.', category='python')
+        saved_live = LiveConversationSession.objects.create(user=self.u1, title='Saved Live Chat', is_temporary=False)
+        LiveConversationMessage.objects.create(session=saved_live, role='user', content='Hello Nexus')
+        LiveConversationSession.objects.create(user=self.u1, title='Secret Temp', is_temporary=True)
+
+        # Regular user denied
+        reg_client, _ = self._login('live1@example.com')
+        self.assertEqual(reg_client.get('/api/v1/admin/interviews/').status_code, 403)
+        self.assertEqual(reg_client.get('/api/v1/admin/live-sessions/').status_code, 403)
+
+        # Verified admin allowed
+        ac = APIClient(enforce_csrf_checks=True, HTTP_HOST='localhost')
+        csrf = ac.get('/api/v1/auth/bootstrap/').json()['csrf']
+        r_login = ac.post('/api/v1/auth/login/', {'email': 'admin_iv@example.com', 'password': 'AdminPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(r_login.status_code, 200)
+        csrf = r_login.json()['csrf']
+        r_adm = ac.post('/api/v1/admin/auth/login/', {'email': 'admin_iv@example.com', 'password': 'AdminPassword123!'}, format='json', HTTP_X_CSRFTOKEN=csrf)
+        self.assertEqual(r_adm.status_code, 200)
+
+        iv_list = ac.get('/api/v1/admin/interviews/')
+        self.assertEqual(iv_list.status_code, 200)
+        self.assertEqual(iv_list.json()['kpis']['total_interviews'], 1)
+        self.assertEqual(iv_list.json()['kpis']['total_live_sessions'], 1)
+
+        iv_det = ac.get(f'/api/v1/admin/interviews/{iv.id}/')
+        self.assertEqual(iv_det.status_code, 200)
+        self.assertEqual(len(iv_det.json()['questions']), 1)
+
+        live_list = ac.get('/api/v1/admin/live-sessions/')
+        self.assertEqual(live_list.status_code, 200)
+        self.assertEqual(len(live_list.json()['results']), 1)
+        self.assertEqual(live_list.json()['results'][0]['title'], 'Saved Live Chat')
+
+        live_det = ac.get(f'/api/v1/admin/live-sessions/{saved_live.id}/')
+        self.assertEqual(live_det.status_code, 200)
+        self.assertEqual(len(live_det.json()['messages']), 1)
+
+        self.assertTrue(AdminAuditLog.objects.filter(action='admin.view_interview').exists())
+        self.assertTrue(AdminAuditLog.objects.filter(action='admin.view_live_session').exists())

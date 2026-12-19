@@ -2560,3 +2560,263 @@ def admin_export_report(r):
     resp = HttpResponse(buf.getvalue(), content_type='text/csv; charset=utf-8')
     resp['Content-Disposition'] = f'attachment; filename="{filename}"'
     return resp
+
+
+# ============================================================
+# Admin Portal — Interview Studio & Nexus Live History
+# ============================================================
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_interviews_list(r):
+    from apps.interviews.models import InterviewSession, LiveConversationSession
+
+    q = (r.query_params.get('q') or '').strip()
+    status_filter = (r.query_params.get('status') or '').strip()
+    type_filter = (r.query_params.get('type') or '').strip()
+    user_id = (r.query_params.get('user_id') or '').strip()
+    page = max(1, int(r.query_params.get('page') or 1))
+    page_size = min(50, max(5, int(r.query_params.get('page_size') or 20)))
+
+    qs = InterviewSession.objects.select_related('user').annotate(
+        question_total=Count('questions', distinct=True),
+        answer_total=Count('questions__answer', distinct=True),
+    ).order_by('-created_at')
+
+    if q:
+        qs = qs.filter(
+            Q(user__email__icontains=q)
+            | Q(user__username__icontains=q)
+            | Q(user__first_name__icontains=q)
+            | Q(target_role__icontains=q)
+            | Q(interview_type__icontains=q)
+        )
+    if status_filter:
+        qs = qs.filter(status=status_filter)
+    if type_filter:
+        qs = qs.filter(interview_type__icontains=type_filter)
+    if user_id.isdigit():
+        qs = qs.filter(user_id=int(user_id))
+
+    all_qs = InterviewSession.objects.all()
+    kpis = {
+        'total_interviews': all_qs.count(),
+        'completed_interviews': all_qs.filter(status='completed').count(),
+        'in_progress_interviews': all_qs.filter(status__in=['in_progress', 'paused']).count(),
+        'avg_score': round(float(all_qs.exclude(overall_score__isnull=True).aggregate(avg=Avg('overall_score'))['avg'] or 0), 1)
+        if all_qs.exclude(overall_score__isnull=True).exists()
+        else None,
+        'total_live_sessions': LiveConversationSession.objects.filter(is_temporary=False).count(),
+    }
+
+    total = qs.count()
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    offset = (page - 1) * page_size
+    rows = []
+    for s in qs[offset:offset + page_size]:
+        rows.append({
+            'id': str(s.id),
+            'user_id': s.user_id,
+            'user_email': s.user.email or s.user.username,
+            'user_name': (s.user.first_name or s.user.username).strip(),
+            'interview_type': s.interview_type,
+            'target_role': s.target_role,
+            'target_company': s.target_company,
+            'difficulty': s.difficulty,
+            'practice_mode': s.practice_mode,
+            'language': s.language,
+            'status': s.status,
+            'question_count': s.question_count,
+            'questions_asked': s.question_total,
+            'answers_count': s.answer_total,
+            'duration_seconds': s.duration_seconds,
+            'overall_score': s.overall_score,
+            'score_coverage': s.score_coverage,
+            'created_at': s.created_at.isoformat() if s.created_at else None,
+            'completed_at': s.completed_at.isoformat() if s.completed_at else None,
+        })
+
+    return Response({
+        'kpis': kpis,
+        'results': rows,
+        'pagination': {'page': page, 'page_size': page_size, 'total': total, 'total_pages': total_pages},
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_interview_detail(r, session_id):
+    from django.shortcuts import get_object_or_404
+    from apps.interviews.models import InterviewSession
+
+    s = get_object_or_404(InterviewSession.objects.select_related('user'), id=session_id)
+    append_admin_audit(
+        request=r,
+        actor=r.user,
+        action='admin.view_interview',
+        target_user_id=s.user_id,
+        target_label=f'{s.interview_type}:{s.id}',
+    )
+
+    items = []
+    for q in s.questions.select_related('answer').order_by('sequence'):
+        ans = getattr(q, 'answer', None)
+        items.append({
+            'id': q.id,
+            'sequence': q.sequence,
+            'question': q.question,
+            'category': q.category,
+            'is_follow_up': q.is_follow_up,
+            'hint': q.hint,
+            'source': q.source,
+            'answer': {
+                'id': ans.id,
+                'transcript': ans.transcript,
+                'score': ans.score,
+                'coverage': ans.coverage,
+                'model_used': ans.model_used,
+                'skipped': ans.skipped,
+                'duration_seconds': ans.duration_seconds,
+                'speech_metrics': ans.speech_metrics,
+                'visual_metrics': ans.visual_metrics,
+                'evaluation': ans.evaluation,
+                'created_at': ans.created_at.isoformat() if ans.created_at else None,
+            } if ans else None,
+        })
+
+    coaching = [
+        {
+            'id': ev.id,
+            'event_type': ev.event_type,
+            'message': ev.message,
+            'severity': ev.severity,
+            'timestamp_ms': ev.timestamp_ms,
+        }
+        for ev in s.coaching_events.order_by('timestamp_ms', 'id')[:120]
+    ]
+    report_obj = getattr(s, 'report', None)
+    rec_obj = getattr(s, 'recording_meta', None)
+
+    return Response({
+        'session': {
+            'id': str(s.id),
+            'user_id': s.user_id,
+            'user_email': s.user.email or s.user.username,
+            'user_name': (s.user.first_name or s.user.username).strip(),
+            'interview_type': s.interview_type,
+            'target_role': s.target_role,
+            'target_company': s.target_company,
+            'experience_level': s.experience_level,
+            'difficulty': s.difficulty,
+            'practice_mode': s.practice_mode,
+            'language': s.language,
+            'status': s.status,
+            'question_count': s.question_count,
+            'duration_minutes': s.duration_minutes,
+            'duration_seconds': s.duration_seconds,
+            'overall_score': s.overall_score,
+            'score_coverage': s.score_coverage,
+            'created_at': s.created_at.isoformat() if s.created_at else None,
+            'completed_at': s.completed_at.isoformat() if s.completed_at else None,
+        },
+        'questions': items,
+        'coaching_events': coaching,
+        'report': report_obj.report_data if report_obj else None,
+        'recording_meta': {
+            'storage_mode': rec_obj.storage_mode,
+            'mime_type': rec_obj.mime_type,
+            'duration_seconds': rec_obj.duration_seconds,
+            'file_size': rec_obj.file_size,
+        } if rec_obj else None,
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_live_sessions_list(r):
+    from apps.interviews.models import LiveConversationSession
+
+    q = (r.query_params.get('q') or '').strip()
+    user_id = (r.query_params.get('user_id') or '').strip()
+    page = max(1, int(r.query_params.get('page') or 1))
+    page_size = min(50, max(5, int(r.query_params.get('page_size') or 20)))
+
+    qs = LiveConversationSession.objects.select_related('user').filter(
+        is_temporary=False
+    ).annotate(
+        message_count=Count('messages', distinct=True),
+    ).order_by('-updated_at')
+
+    if q:
+        qs = qs.filter(
+            Q(user__email__icontains=q)
+            | Q(user__username__icontains=q)
+            | Q(title__icontains=q)
+        )
+    if user_id.isdigit():
+        qs = qs.filter(user_id=int(user_id))
+
+    total = qs.count()
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    offset = (page - 1) * page_size
+    rows = [
+        {
+            'id': str(s.id),
+            'user_id': s.user_id,
+            'user_email': s.user.email or s.user.username,
+            'user_name': (s.user.first_name or s.user.username).strip(),
+            'title': s.title,
+            'language': s.language,
+            'model_used': s.model_used,
+            'message_count': s.message_count,
+            'duration_seconds': s.duration_seconds,
+            'created_at': s.created_at.isoformat() if s.created_at else None,
+            'updated_at': s.updated_at.isoformat() if s.updated_at else None,
+        }
+        for s in qs[offset:offset + page_size]
+    ]
+    return Response({
+        'results': rows,
+        'pagination': {'page': page, 'page_size': page_size, 'total': total, 'total_pages': total_pages},
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_live_session_detail(r, session_id):
+    from django.shortcuts import get_object_or_404
+    from apps.interviews.models import LiveConversationSession
+
+    s = get_object_or_404(LiveConversationSession.objects.select_related('user'), id=session_id, is_temporary=False)
+    append_admin_audit(
+        request=r,
+        actor=r.user,
+        action='admin.view_live_session',
+        target_user_id=s.user_id,
+        target_label=f'live:{s.id}',
+    )
+    msgs = [
+        {
+            'id': m.id,
+            'role': m.role,
+            'content': m.content,
+            'model_used': m.model_used,
+            'interrupted': m.interrupted,
+            'had_camera_frame': m.had_camera_frame,
+            'created_at': m.created_at.isoformat() if m.created_at else None,
+        }
+        for m in s.messages.order_by('id')[:200]
+    ]
+    return Response({
+        'session': {
+            'id': str(s.id),
+            'user_id': s.user_id,
+            'user_email': s.user.email or s.user.username,
+            'user_name': (s.user.first_name or s.user.username).strip(),
+            'title': s.title,
+            'language': s.language,
+            'model_used': s.model_used,
+            'created_at': s.created_at.isoformat() if s.created_at else None,
+            'updated_at': s.updated_at.isoformat() if s.updated_at else None,
+        },
+        'messages': msgs,
+    })

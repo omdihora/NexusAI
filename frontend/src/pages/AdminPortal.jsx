@@ -30,6 +30,7 @@ import {
   Smartphone,
   Tablet,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -54,6 +55,7 @@ import { useAuth } from '../context/AuthContext';
 import { getUiLanguageMode, setUiLanguagePreference } from '../i18n';
 import { api, rootHttp } from '../services/api';
 import AdminAuthGate from './admin/AdminAuthGate';
+import AdminInterviewsSection from './admin/AdminInterviewsSection';
 import AdminUserDrawer from './admin/AdminUserDrawer';
 
 const NAV = [
@@ -66,6 +68,7 @@ const NAV = [
   { id: 'files', labelKey: 'admin.nav.files', defaultLabel: 'File Uploads', icon: FileText },
   { id: 'devices', labelKey: 'admin.nav.devices', defaultLabel: 'Devices & Login Activity', icon: Smartphone },
   { id: 'locations', labelKey: 'admin.nav.locations', defaultLabel: 'Login Locations', icon: MapPin },
+  { id: 'interviews', labelKey: 'admin.nav.interviews', defaultLabel: 'Interviews & Live', icon: Video },
   { id: 'sessions', labelKey: 'admin.nav.sessions', defaultLabel: 'Active Sessions', icon: Laptop },
   { id: 'audit', labelKey: 'admin.nav.audit', defaultLabel: 'System & Audit Trail', icon: ShieldCheck },
   { id: 'settings', labelKey: 'admin.nav.settings', defaultLabel: 'Platform Settings & 2FA', icon: Settings },
@@ -2299,6 +2302,10 @@ export default function AdminPortal() {
                 )}
               </div>
             </div>
+          )}
+
+          {section === 'interviews' && (
+            <AdminInterviewsSection onSelectUser={(uid) => setSelectedUserId(uid)} />
           )}
 
           {section === 'sessions' && (
