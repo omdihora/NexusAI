@@ -1,0 +1,202 @@
+:root {
+  --interview-background: #050507;
+  --interview-panel: #101016;
+  --interview-surface: #17171f;
+  --interview-border: rgba(255, 255, 255, 0.09);
+  --interview-text: #f4f4f8;
+  --interview-muted: #9393a8;
+  --interview-purple: #8b5cf6;
+  --interview-blue: #2c64ed;
+  --interview-cyan: #22d3ee;
+  --interview-success: #22c55e;
+  --interview-warning: #f59e0b;
+  --interview-danger: #ef4444;
+}
+
+.interview-workspace {
+  min-height: 100%;
+  padding: 24px;
+  background: var(--interview-background);
+  color: var(--interview-text);
+}
+
+.interview-video-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.interview-camera,
+.interviewer-avatar {
+  position: relative;
+  min-width: 0;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 24px;
+  border: 1px solid var(--interview-border);
+  background: var(--interview-panel);
+}
+
+.interview-camera-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+.interviewer-avatar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  isolation: isolate;
+}
+
+.interviewer-avatar img {
+  position: relative;
+  z-index: 1;
+  width: 28%;
+  max-width: 120px;
+  object-fit: contain;
+}
+
+.interviewer-orbit {
+  position: absolute;
+  width: 58%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.28), transparent 70%);
+}
+
+.interviewer-waveform {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 36px;
+}
+
+.interviewer-waveform span {
+  width: 4px;
+  border-radius: 10px;
+  background: linear-gradient(#8b5cf6, #2c64ed);
+}
+
+.interview-question-panel {
+  margin-top: 20px;
+  padding: 20px 24px;
+  border-radius: 20px;
+  border: 1px solid var(--interview-border);
+  background: var(--interview-surface);
+}
+
+.interview-transcript {
+  min-height: 110px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--interview-panel);
+  border: 1px solid var(--interview-border);
+  line-height: 1.65;
+  color: var(--interview-text);
+}
+
+.interview-coaching-warning {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.10);
+  border: 1px solid rgba(245, 158, 11, 0.30);
+  color: #fbbf24;
+  font-size: 13px;
+}
+
+.interview-control-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+}
+
+.interview-control-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: 1px solid var(--interview-border);
+  background: var(--interview-surface);
+  color: var(--interview-text);
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, transform 140ms ease;
+}
+
+.interview-control-button:hover:not(:disabled) {
+  border-color: rgba(139, 92, 246, 0.55);
+  background: rgba(139, 92, 246, 0.14);
+}
+
+.interview-control-button.active-danger {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.interview-end-button {
+  padding: 11px 22px;
+  border: none;
+  border-radius: 999px;
+  background: #dc2626;
+  color: white;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+
+.interview-end-button:hover {
+  background: #b91c1c;
+}
+
+.interview-score-card {
+  padding: 20px;
+  border-radius: 20px;
+  background: var(--interview-panel);
+  border: 1px solid var(--interview-border);
+}
+
+@media (max-width: 768px) {
+  .interview-workspace {
+    padding: 12px;
+  }
+  .interview-video-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .interview-question-panel {
+    padding: 16px;
+  }
+  .interview-control-bar {
+    gap: 8px;
+    padding: 12px 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .interview-workspace *,
+  .interview-workspace *::before,
+  .interview-workspace *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

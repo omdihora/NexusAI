@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   Swords,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
 import { NexusLogo } from './Brand';
@@ -85,6 +86,7 @@ export default function Sidebar({
       label: 'Workspace',
       items: [
         { to: '/app/chat', label: t('nav.aiChat', 'AI Chat'), icon: MessageSquare },
+        { to: '/interview', label: t('nav.interviewStudio', 'Interview Studio'), icon: Video },
         { to: '/app/assistant', label: t('nav.lifeAssistant', 'Life Assistant'), icon: CalendarCheck2 },
         { to: '/app/agents', label: t('nav.aiAgents', 'AI Agents'), icon: Bot },
       ],

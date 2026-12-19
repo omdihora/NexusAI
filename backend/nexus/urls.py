@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.http import JsonResponse
-from django.urls import path
+from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from apps.agents import views as av
@@ -173,4 +173,6 @@ urlpatterns = [
     path('api/v1/assistant/activities/', asv.assistant_activities_view),
     path('api/v1/assistant/activities/<int:pk>/', asv.assistant_activity_detail),
     path('api/v1/assistant/productivity/', asv.assistant_productivity_view),
+    # Nexus Interview AI Studio
+    path('api/interviews/', include('apps.interviews.urls')),
 ]

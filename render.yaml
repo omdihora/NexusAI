@@ -118,6 +118,30 @@ services:
         value: "false"
       - key: MEMORY_RETENTION_POLICY
         value: "until_user_deletion"
+      - key: ENABLE_INTERVIEW_STUDIO
+        value: "true"
+      - key: ENABLE_INTERVIEW_VIDEO_ANALYSIS
+        value: "true"
+      - key: ENABLE_LOCAL_SPEECH_RECOGNITION
+        value: "true"
+      - key: ENABLE_BROWSER_SPEECH_RECOGNITION
+        value: "true"
+      - key: ENABLE_VOICE_ACTIVITY_DETECTION
+        value: "true"
+      - key: ENABLE_INTERVIEW_RECORDING
+        value: "true"
+      - key: ENABLE_CLOUD_INTERVIEW_RECORDING
+        value: "false"
+      - key: ENABLE_GEMINI_VIDEO_REVIEW
+        value: "false"
+      - key: ENABLE_PAID_INTERVIEW_APIS
+        value: "false"
+      - key: INTERVIEW_MAX_DURATION_MINUTES
+        value: "60"
+      - key: INTERVIEW_MAX_QUESTIONS
+        value: "50"
+      - key: INTERVIEW_MAX_FOLLOWUPS
+        value: "2"
 
   - type: web
     name: nexus-ai-frontend

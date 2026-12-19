@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     'apps.analytics',
     'apps.notifications',
     'apps.assistant',
+    'apps.interviews',
 ]
 
 MIDDLEWARE = [

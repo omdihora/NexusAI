@@ -20,6 +20,7 @@ const AdminPortal = lazy(() => import('./pages/AdminPortal'));
 const AgentsWorkspace = lazy(() => import('./pages/AgentsWorkspace'));
 const AssistantWorkspace = lazy(() => import('./pages/AssistantWorkspace'));
 const KnowledgeBase = lazy(() => import('./pages/KnowledgeBase'));
+const InterviewStudioRouter = lazy(() => import('./features/interview/InterviewStudioRouter'));
 const ModelArena = lazy(() => import('./pages/ModelArena'));
 const PromptLibrary = lazy(() => import('./pages/PromptLibrary'));
 const ResearchWorkspace = lazy(() => import('./pages/ResearchWorkspace'));
@@ -37,7 +38,7 @@ function RouteTracker() {
   return null;
 }
 
-function WorkspaceShell() {
+function WorkspaceShell({ initialView = 'app' }) {
   const { user, setUser, logout, prefetchedWorkspace } = useAuth();
   const navigate = useNavigate();
 
@@ -168,6 +169,9 @@ function WorkspaceShell() {
         />
 
         <Suspense fallback={<NexusLoadingScreen label="Loading workspace…" />}>
+          {initialView === 'interview' ? (
+            <InterviewStudioRouter />
+          ) : (
           <Routes>
             <Route
               path="chat"
@@ -233,6 +237,7 @@ function WorkspaceShell() {
             />
             <Route path="*" element={<Navigate to="/app/chat" replace />} />
           </Routes>
+          )}
         </Suspense>
         <RouteTracker />
       </div>
@@ -334,6 +339,14 @@ export default function App() {
                   <AdminRoute>
                     <AdminPortal />
                   </AdminRoute>
+                }
+              />
+              <Route
+                path="/interview/*"
+                element={
+                  <ProtectedRoute>
+                    <WorkspaceShell initialView="interview" />
+                  </ProtectedRoute>
                 }
               />
               <Route
