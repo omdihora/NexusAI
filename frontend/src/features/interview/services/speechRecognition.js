@@ -1,39 +1,145 @@
-export function createSpeechRecognition({ language = 'en-IN', onFinal, onInterim, onError, onEnd }) {
-  if (typeof window === 'undefined') return null;
+export function isSpeechRecognitionSupported() {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+}
+
+/**
+ * Resilient browser Web Speech API manager:
+ * - Handles Chrome/Edge automatic session ends with clean auto-restart while listening.
+ * - Prevents duplicate final chunks within a recognition session.
+ * - Stops immediately on permanent errors (not-allowed, service-not-allowed, audio-capture).
+ */
+export function createSpeechRecognition({
+  language = 'en-IN',
+  onFinal,
+  onInterim,
+  onStatus,
+  onError,
+  onEnd,
+}) {
+  if (!isSpeechRecognitionSupported()) {
+    onError?.('not-supported');
+    return null;
+  }
+
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Recognition) return null;
+  let shouldKeepListening = false;
+  let active = false;
+  let restartTimer = null;
+  let fatalError = false;
+  let recognition = null;
 
-  const recognition = new Recognition();
-  recognition.lang = language;
-  recognition.continuous = true;
-  recognition.interimResults = true;
-  recognition.maxAlternatives = 1;
+  const clearTimer = () => {
+    if (restartTimer) {
+      window.clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  };
 
-  const processed = new Set();
+  const buildAndStart = () => {
+    if (!shouldKeepListening || fatalError) return;
+    try {
+      const rec = new Recognition();
+      rec.lang = language || 'en-IN';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
 
-  recognition.onresult = (event) => {
-    let interim = '';
-    for (let i = event.resultIndex; i < event.results.length; i += 1) {
-      const result = event.results[i];
-      const txt = (result?.[0]?.transcript || '').trim();
-      if (!txt) continue;
-      if (result.isFinal) {
-        if (!processed.has(i)) {
-          processed.add(i);
-          onFinal?.(txt);
+      const processedFinal = new Set();
+
+      rec.onstart = () => {
+        active = true;
+        onStatus?.('listening');
+      };
+
+      rec.onresult = (event) => {
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const result = event.results[i];
+          const txt = (result?.[0]?.transcript || '').trim();
+          if (!txt) continue;
+          if (result.isFinal) {
+            if (!processedFinal.has(i)) {
+              processedFinal.add(i);
+              onFinal?.(txt);
+            }
+          } else {
+            interim += `${txt} `;
+          }
         }
-      } else {
-        interim += `${txt} `;
+        onInterim?.(interim.trim());
+      };
+
+      rec.onerror = (event) => {
+        const code = event?.error || 'unknown';
+        if (code === 'no-speech' || code === 'aborted') {
+          return;
+        }
+        if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+          fatalError = true;
+          shouldKeepListening = false;
+          onStatus?.('error');
+        }
+        onError?.(code);
+      };
+
+      rec.onend = () => {
+        active = false;
+        processedFinal.clear();
+        onInterim?.('');
+        if (shouldKeepListening && !fatalError) {
+          clearTimer();
+          restartTimer = window.setTimeout(() => {
+            if (shouldKeepListening && !fatalError) buildAndStart();
+          }, 180);
+        } else {
+          onStatus?.('idle');
+          onEnd?.();
+        }
+      };
+
+      recognition = rec;
+      rec.start();
+    } catch {
+      active = false;
+      if (shouldKeepListening && !fatalError) {
+        clearTimer();
+        restartTimer = window.setTimeout(() => {
+          if (shouldKeepListening && !fatalError) buildAndStart();
+        }, 450);
       }
     }
-    onInterim?.(interim.trim());
   };
 
-  recognition.onerror = (event) => onError?.(event.error);
-  recognition.onend = () => {
-    processed.clear();
-    onEnd?.();
+  return {
+    start() {
+      fatalError = false;
+      shouldKeepListening = true;
+      if (!active) buildAndStart();
+    },
+    stop() {
+      shouldKeepListening = false;
+      clearTimer();
+      try {
+        recognition?.stop();
+      } catch {
+        // ignore
+      }
+    },
+    abort() {
+      shouldKeepListening = false;
+      clearTimer();
+      try {
+        recognition?.abort();
+      } catch {
+        // ignore
+      }
+      active = false;
+      onInterim?.('');
+      onStatus?.('idle');
+    },
+    isListening() {
+      return shouldKeepListening && active;
+    },
   };
-
-  return recognition;
 }

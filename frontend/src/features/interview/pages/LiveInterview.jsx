@@ -4,17 +4,22 @@ import {
   AlertTriangle,
   Camera,
   CameraOff,
+  Check,
   CheckCircle2,
   Circle,
+  Edit3,
+  Eye,
   Loader2,
   Mic,
   MicOff,
   Pause,
+  PhoneOff,
   Play,
   RotateCcw,
   Send,
   SkipForward,
   Sparkles,
+  Trash2,
   Volume2,
 } from 'lucide-react';
 import CameraPreview from '../components/CameraPreview';
@@ -33,7 +38,7 @@ import {
 import { interviewApi } from '../services/interviewApi';
 import { createInterviewRecorder, saveLocalRecording } from '../services/recordingService';
 import { analyzeTranscript } from '../services/speechAnalysis';
-import { createSpeechRecognition } from '../services/speechRecognition';
+import { createSpeechRecognition, isSpeechRecognitionSupported } from '../services/speechRecognition';
 import { speakQuestion, stopInterviewerVoice } from '../services/speechSynthesis';
 import { INTERVIEW_CONFIG, INTERVIEW_STATES } from '../utils/interviewConfig';
 import '../styles/interview.css';
@@ -56,12 +61,16 @@ export default function LiveInterview() {
   const answerStartTsRef = useRef(null);
   const sessionStartTsRef = useRef(Date.now());
   const coachTimerRef = useRef(null);
+  const transcriptBoxRef = useRef(null);
 
   const [session, setSession] = useState(null);
   const [state, setState] = useState(INTERVIEW_STATES.LOADING_MODELS);
   const [question, setQuestion] = useState(null);
   const [transcript, setTranscript] = useState('');
   const [interimText, setInterimText] = useState('');
+  const [speechStatus, setSpeechStatus] = useState('idle'); // idle | listening | error | unsupported
+  const [speechError, setSpeechError] = useState('');
+  const [editingTranscript, setEditingTranscript] = useState(false);
   const [lastFeedback, setLastFeedback] = useState(null);
   const [coachingAlert, setCoachingAlert] = useState(null);
   const [coachingEnabled, setCoachingEnabled] = useState(true);
@@ -76,23 +85,32 @@ export default function LiveInterview() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Auto-scroll live transcript box as user speaks
+  useEffect(() => {
+    if (transcriptBoxRef.current) {
+      transcriptBoxRef.current.scrollTop = transcriptBoxRef.current.scrollHeight;
+    }
+  }, [transcript, interimText]);
+
   const showCoaching = useCallback((alert) => {
     setCoachingAlert(alert);
     if (coachTimerRef.current) window.clearTimeout(coachTimerRef.current);
     coachTimerRef.current = window.setTimeout(() => setCoachingAlert(null), 5000);
     if (sessionId && alert) {
-      interviewApi.logCoachingEvents(sessionId, [
-        {
-          event_type: alert.type,
-          message: alert.message,
-          severity: 'warning',
-          timestamp_ms: Math.max(0, Date.now() - sessionStartTsRef.current),
-        },
-      ]).catch(() => {});
+      interviewApi
+        .logCoachingEvents(sessionId, [
+          {
+            event_type: alert.type,
+            message: alert.message,
+            severity: 'warning',
+            timestamp_ms: Math.max(0, Date.now() - sessionStartTsRef.current),
+          },
+        ])
+        .catch(() => {});
     }
   }, [sessionId]);
 
-  const stopSpeechRecognition = useCallback(() => {
+  const stopListening = useCallback(() => {
     try {
       recognitionRef.current?.abort();
     } catch {
@@ -100,34 +118,46 @@ export default function LiveInterview() {
     }
     recognitionRef.current = null;
     setInterimText('');
+    setSpeechStatus((prev) => (prev === 'unsupported' ? prev : 'idle'));
   }, []);
 
-  const startSpeechRecognition = useCallback((lang) => {
-    stopSpeechRecognition();
+  const startListening = useCallback((lang) => {
+    if (!isSpeechRecognitionSupported()) {
+      setSpeechStatus('unsupported');
+      setSpeechError('Live voice transcription requires Chrome or Edge. You can type your answer below.');
+      return;
+    }
+    stopListening();
+    setSpeechError('');
     const rec = createSpeechRecognition({
       language: lang || 'en-IN',
+      onStatus: (st) => setSpeechStatus(st),
       onFinal: (chunk) => {
-        setTranscript((prev) => (prev ? `${prev} ${chunk}` : chunk));
+        setTranscript((prev) => (prev ? `${prev.trim()} ${chunk}` : chunk));
       },
       onInterim: (txt) => setInterimText(txt),
-      onError: () => {},
-      onEnd: () => {},
+      onError: (code) => {
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          setSpeechError('Microphone permission blocked for speech recognition. Allow mic access in your browser bar.');
+        } else if (code === 'network') {
+          setSpeechError('Browser speech service had a network hiccup. Keep speaking or type below.');
+        } else if (code === 'audio-capture') {
+          setSpeechError('No working microphone detected.');
+        }
+      },
     });
     if (!rec) return;
     recognitionRef.current = rec;
-    try {
-      rec.start();
-    } catch {
-      // ignore already started
-    }
-  }, [stopSpeechRecognition]);
+    rec.start();
+  }, [stopListening]);
 
   const askAndSpeakQuestion = useCallback(async (qObj, sessObj) => {
     if (!qObj) return;
-    stopSpeechRecognition();
+    stopListening();
     setQuestion(qObj);
     setTranscript('');
     setInterimText('');
+    setEditingTranscript(false);
     setLastFeedback(null);
     visualMetricsRef.current.reset();
 
@@ -142,11 +172,11 @@ export default function LiveInterview() {
     answerStartTsRef.current = Date.now();
     setState(INTERVIEW_STATES.LISTENING);
     if (!isText && !micMuted) {
-      startSpeechRecognition(sessObj?.language || 'en-IN');
+      startListening(sessObj?.language || 'en-IN');
     }
-  }, [micMuted, startSpeechRecognition, stopSpeechRecognition]);
+  }, [micMuted, startListening, stopListening]);
 
-  // Boot session + camera + start first question
+  // Boot session + camera + mic analyzer + first question
   useEffect(() => {
     let active = true;
     (async () => {
@@ -169,8 +199,7 @@ export default function LiveInterview() {
         }
 
         if (mediaStream && wantAudio) {
-          const az = createAudioAnalyzer(mediaStream);
-          analyzerRef.current = az;
+          analyzerRef.current = createAudioAnalyzer(mediaStream);
         }
 
         if (mediaStream && sess.preferences?.recording_enabled) {
@@ -214,7 +243,7 @@ export default function LiveInterview() {
     return () => {
       active = false;
       stopInterviewerVoice();
-      stopSpeechRecognition();
+      stopListening();
       visionStopRef.current?.();
       if (coachTimerRef.current) window.clearTimeout(coachTimerRef.current);
       if (recorderRef.current && recorderRef.current.state !== 'inactive') {
@@ -227,7 +256,7 @@ export default function LiveInterview() {
     };
   }, [sessionId]);
 
-  // Interview timer + live mic level meter
+  // Interview timer + live mic volume meter
   useEffect(() => {
     const id = window.setInterval(() => {
       if (state !== INTERVIEW_STATES.PAUSED && state !== INTERVIEW_STATES.COMPLETED) {
@@ -241,7 +270,7 @@ export default function LiveInterview() {
         setMicLevel(0);
         setMicClipping(false);
       }
-    }, 200);
+    }, 150);
     return () => window.clearInterval(id);
   }, [state, micMuted]);
 
@@ -289,7 +318,7 @@ export default function LiveInterview() {
           },
         });
       } catch {
-        // Vision fallback: continue interview smoothly without blocking
+        // Vision fallback
       }
     })();
     return () => {
@@ -304,7 +333,7 @@ export default function LiveInterview() {
     if (!fullText || !question || busy) return;
     setBusy(true);
     setError('');
-    stopSpeechRecognition();
+    stopListening();
     stopInterviewerVoice();
     setState(INTERVIEW_STATES.EVALUATING);
     const ansDur = answerStartTsRef.current ? (Date.now() - answerStartTsRef.current) / 1000 : 1;
@@ -347,7 +376,7 @@ export default function LiveInterview() {
   const handleSkip = async () => {
     if (!question || busy) return;
     setBusy(true);
-    stopSpeechRecognition();
+    stopListening();
     stopInterviewerVoice();
     try {
       const res = await interviewApi.skipQuestion(sessionId, question.id);
@@ -368,9 +397,10 @@ export default function LiveInterview() {
       await interviewApi.resume(sessionId).catch(() => {});
       setState(INTERVIEW_STATES.LISTENING);
       if (recorderRef.current?.state === 'paused') recorderRef.current.resume();
+      if (!micMuted && session?.practice_mode !== 'text') startListening(session?.language || 'en-IN');
     } else {
       await interviewApi.pause(sessionId).catch(() => {});
-      stopSpeechRecognition();
+      stopListening();
       stopInterviewerVoice();
       visualMetricsRef.current.pause();
       if (recorderRef.current?.state === 'recording') recorderRef.current.pause();
@@ -378,10 +408,21 @@ export default function LiveInterview() {
     }
   };
 
+  const handleToggleMic = () => {
+    const next = !micMuted;
+    setMicMuted(next);
+    stream?.getAudioTracks().forEach((t) => { t.enabled = !next; });
+    if (next) {
+      stopListening();
+    } else if (state === INTERVIEW_STATES.LISTENING && session?.practice_mode !== 'text') {
+      startListening(session?.language || 'en-IN');
+    }
+  };
+
   const handleEndInterview = async () => {
     setBusy(true);
     setState(INTERVIEW_STATES.GENERATING_REPORT);
-    stopSpeechRecognition();
+    stopListening();
     stopInterviewerVoice();
     visionStopRef.current?.();
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
@@ -399,47 +440,87 @@ export default function LiveInterview() {
 
   const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
   const secs = String(elapsedSec % 60).padStart(2, '0');
+  const qSeq = question?.sequence || 1;
+  const qTotal = session?.question_count || 5;
+  const pct = Math.min(100, Math.round((qSeq / Math.max(1, qTotal)) * 100));
   const fullLiveTranscript = `${transcript}${interimText ? ` ${interimText}` : ''}`.trim();
   const liveStats = analyzeTranscript(fullLiveTranscript, answerStartTsRef.current ? (Date.now() - answerStartTsRef.current) / 1000 : 0);
+  const isListeningNow = speechStatus === 'listening' && !micMuted && state === INTERVIEW_STATES.LISTENING;
 
   return (
     <div className="interview-workspace flex-1 overflow-y-auto">
       <div className="max-w-6xl mx-auto space-y-4">
-        {/* Top bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-[#101016] border border-white/10 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold text-[#F4F4F8]">{session?.target_role || session?.interview_type?.replace(/_/g, ' ') || 'Mock Interview'}</span>
-            <span className="px-2 py-0.5 rounded-full bg-[#8B5CF6]/20 text-[#C4A0FF] capitalize">{session?.difficulty || 'intermediate'}</span>
-            <span className="text-[#9393A8]">Q{question?.sequence || 1} / {session?.question_count || 5}</span>
+        {/* Compact Studio Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-[#101016]/90 border border-white/10 backdrop-blur-md">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <span className="text-sm font-semibold text-[#F4F4F8] truncate">
+              {session?.target_role || session?.interview_type?.replace(/_/g, ' ') || 'Nexus Interview AI'}
+            </span>
+            <span className="px-2.5 py-0.5 rounded-full bg-[#8B5CF6]/18 border border-[#8B5CF6]/30 text-[11px] font-medium text-[#C4A0FF] capitalize">
+              {session?.difficulty || 'intermediate'}
+            </span>
+            <div className="hidden sm:flex items-center gap-2 text-[11px] text-[#9393A8]">
+              <span>Q{qSeq}/{qTotal}</span>
+              <span className="w-20 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <span className="block h-full rounded-full bg-gradient-to-r from-[#8B5CF6] to-[#42D9FF] transition-all" style={{ width: `${pct}%` }} />
+              </span>
+            </div>
           </div>
-          <div className="flex items-center gap-3">
+
+          <div className="flex items-center gap-3 text-xs">
             {isRecording && (
-              <span className="inline-flex items-center gap-1 text-rose-400 font-medium">
-                <Circle className="w-2.5 h-2.5 fill-rose-500 animate-pulse" /> REC
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 font-medium text-[11px]">
+                <Circle className="w-2 h-2 fill-rose-400 animate-pulse" /> REC
               </span>
             )}
-            <span className="font-mono text-[#F4F4F8]">{mins}:{secs}</span>
+            <span className="font-mono text-[#F4F4F8] bg-white/[0.05] px-2.5 py-1 rounded-lg border border-white/[0.08]">
+              {mins}:{secs}
+            </span>
           </div>
         </div>
 
-        {error && (
-          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200">{error}</div>
+        {(error || speechError) && (
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200 flex items-center justify-between gap-2">
+            <span>{error || speechError}</span>
+            {speechError && !micMuted && (
+              <button
+                type="button"
+                onClick={() => startListening(session?.language || 'en-IN')}
+                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium shrink-0"
+              >
+                Retry Mic
+              </button>
+            )}
+          </div>
         )}
         {camErr && session?.practice_mode !== 'text' && (
           <div className="p-3 rounded-xl bg-amber-500/12 border border-amber-500/30 text-xs text-amber-200">
-            Camera/Mic notice: {camErr}. You can type your answers below seamlessly.
+            Camera/Mic notice: {camErr}. You can still speak if mic is available or type your answer below.
           </div>
         )}
 
-        {/* Dual video call stage */}
+        {/* Dual Video Stage */}
         <div className="interview-video-grid">
-          <CameraPreview
-            stream={stream}
-            videoRefExternal={videoRef}
-            cameraEnabled={cameraEnabled}
-            faceVisible={faceVisible}
-            statusLabel={faceStatus}
-          />
+          <div className="relative">
+            <CameraPreview
+              stream={stream}
+              videoRefExternal={videoRef}
+              cameraEnabled={cameraEnabled}
+              faceVisible={faceVisible}
+              statusLabel={faceStatus}
+            />
+            {/* Floating live mic level pill inside camera tile */}
+            <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/65 backdrop-blur-md border border-white/10 text-[11px] text-[#E4E4EF]">
+              {micMuted ? <MicOff className="w-3.5 h-3.5 text-rose-400" /> : <Mic className={`w-3.5 h-3.5 ${micLevel > 12 ? 'text-emerald-400' : 'text-[#9393A8]'}`} />}
+              <div className="w-16 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-100 ${micClipping ? 'bg-rose-400' : 'bg-gradient-to-r from-emerald-400 to-[#42D9FF]'}`}
+                  style={{ width: `${micLevel}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
           <InterviewerAvatar
             speaking={state === INTERVIEW_STATES.AI_SPEAKING}
             statusText={
@@ -451,12 +532,14 @@ export default function LiveInterview() {
                 ? 'AI Interviewer Speaking…'
                 : state === INTERVIEW_STATES.PAUSED
                 ? 'Interview Paused'
-                : 'Listening for your answer'
+                : isListeningNow
+                ? 'Listening to your voice…'
+                : 'Nexus AI Interviewer'
             }
           />
         </div>
 
-        {/* Coaching banner */}
+        {/* Coaching notifications */}
         {coachingAlert && (
           <div className="interview-coaching-warning" role="status">
             <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -466,24 +549,30 @@ export default function LiveInterview() {
         {micClipping && (
           <div className="interview-coaching-warning" role="status">
             <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>Your microphone signal may be clipping. Try speaking slightly further from the mic.</span>
+            <span>Your microphone signal is very loud/clipping. Move slightly back from your mic.</span>
           </div>
         )}
 
-        {/* Question Panel */}
+        {/* Question Card */}
         <div className="interview-question-panel space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9393A8]">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <span className="uppercase tracking-wider font-semibold text-[#B484FF]">
-              {question?.is_follow_up ? 'Follow-Up Question' : `Question ${question?.sequence || 1}`}
+              {question?.is_follow_up ? 'Follow-Up Question' : `Question ${qSeq}`}
               {question?.category ? ` · ${question.category}` : ''}
             </span>
             {question && (
               <button
                 type="button"
-                onClick={() => speakQuestion(question.question, { language: session?.language || 'en-IN' })}
-                className="inline-flex items-center gap-1 text-[#42D9FF] hover:underline"
+                onClick={async () => {
+                  stopListening();
+                  setState(INTERVIEW_STATES.AI_SPEAKING);
+                  await speakQuestion(question.question, { language: session?.language || 'en-IN' });
+                  setState(INTERVIEW_STATES.LISTENING);
+                  if (!micMuted && session?.practice_mode !== 'text') startListening(session?.language || 'en-IN');
+                }}
+                className="inline-flex items-center gap-1 text-[#42D9FF] hover:underline font-medium"
               >
-                <Volume2 className="w-3.5 h-3.5" /> Repeat
+                <Volume2 className="w-3.5 h-3.5" /> Repeat Question
               </button>
             )}
           </div>
@@ -491,44 +580,111 @@ export default function LiveInterview() {
             {question?.question || 'Preparing your first question…'}
           </p>
           {question?.hint && session?.practice_mode === 'guided' && (
-            <p className="text-xs text-[#9393A8] flex items-center gap-1.5 pt-1">
-              <Sparkles className="w-3.5 h-3.5 text-[#8B5CF6] shrink-0" /> Hint: {question.hint}
+            <p className="text-xs text-[#9393A8] flex items-center gap-1.5 pt-0.5">
+              <Sparkles className="w-3.5 h-3.5 text-[#8B5CF6] shrink-0" /> {question.hint}
             </p>
           )}
         </div>
 
-        {/* Live Transcript + Editable Answer */}
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#9393A8]">
-            <span className="font-medium text-[#C8C8D8]">Your Answer Transcript (editable before submitting)</span>
-            <div className="flex items-center gap-3 font-mono text-[11px]">
-              <span>Words: {liveStats.wordCount}</span>
-              <span>WPM: {liveStats.wordsPerMinute ?? '—'}</span>
-              <span>Fillers: {liveStats.detectedFillerWords}</span>
-              <span className="inline-flex items-center gap-1">
-                Mic:
-                <span className="w-16 h-1.5 rounded-full bg-white/10 overflow-hidden inline-block">
-                  <span className="block h-full bg-emerald-400 transition-all" style={{ width: `${micLevel}%` }} />
-                </span>
+        {/* Live Speech Transcript Card */}
+        <div className={`interview-transcript-card space-y-3 ${isListeningNow ? 'is-listening' : ''}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs">
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  isListeningNow
+                    ? 'bg-emerald-400 animate-pulse'
+                    : state === INTERVIEW_STATES.AI_SPEAKING
+                    ? 'bg-[#9D5CFF] animate-pulse'
+                    : micMuted
+                    ? 'bg-rose-400'
+                    : 'bg-[#6E6E85]'
+                }`}
+              />
+              <span className="font-semibold text-[#F4F4F8]">
+                {isListeningNow
+                  ? 'Live Transcript — Listening (speak now)'
+                  : state === INTERVIEW_STATES.AI_SPEAKING
+                  ? 'AI is speaking — mic paused'
+                  : micMuted
+                  ? 'Microphone muted'
+                  : 'Your Answer Transcript'}
               </span>
             </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-[#9393A8]">
+              <span>{liveStats.wordCount} words</span>
+              <span>{liveStats.wordsPerMinute ?? '—'} WPM</span>
+              <span>{liveStats.detectedFillerWords} fillers</span>
+              {session?.practice_mode !== 'text' && (
+                <button
+                  type="button"
+                  onClick={() => (isListeningNow ? stopListening() : startListening(session?.language || 'en-IN'))}
+                  className={`font-sans px-2.5 py-1 rounded-lg border text-[11px] font-medium transition ${
+                    isListeningNow
+                      ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                      : 'bg-white/[0.06] border-white/15 text-[#F4F4F8] hover:border-[#8B5CF6]'
+                  }`}
+                >
+                  {isListeningNow ? 'Pause Mic' : 'Start Listening'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setEditingTranscript((v) => !v)}
+                className="font-sans inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-white/[0.07] text-[#C8C8D8]"
+              >
+                {editingTranscript ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Edit3 className="w-3.5 h-3.5" />}
+                {editingTranscript ? 'Done' : 'Edit'}
+              </button>
+              {transcript && (
+                <button
+                  type="button"
+                  onClick={() => { setTranscript(''); setInterimText(''); }}
+                  className="font-sans inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-rose-500/15 text-[#9393A8] hover:text-rose-300"
+                  title="Clear transcript"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-          <textarea
-            rows={4}
-            value={transcript}
-            onChange={(e) => setTranscript(e.target.value)}
-            placeholder="Speak your answer aloud (or type directly here)…"
-            className="interview-transcript w-full focus:outline-none focus:border-[#8B5CF6]"
-          />
-          {interimText && (
-            <div className="text-xs text-[#9393A8] italic px-2">Listening: {interimText}</div>
+
+          {editingTranscript || session?.practice_mode === 'text' ? (
+            <textarea
+              value={transcript}
+              onChange={(e) => setTranscript(e.target.value)}
+              placeholder="Type or edit your answer here…"
+              className="interview-transcript-textarea"
+            />
+          ) : (
+            <div ref={transcriptBoxRef} className="interview-transcript-live">
+              {transcript || interimText ? (
+                <>
+                  <span>{transcript}</span>
+                  {interimText && (
+                    <span className="text-[#42D9FF] italic">{transcript ? ` ${interimText}` : interimText}</span>
+                  )}
+                </>
+              ) : (
+                <span className="text-[#6E6E85]">
+                  {isListeningNow
+                    ? 'Start speaking aloud — your words will appear here in real time…'
+                    : 'Click "Start Listening" to transcribe your voice, or click "Edit" to type.'}
+                </span>
+              )}
+            </div>
           )}
-          <div className="flex justify-end">
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="text-[11px] text-[#6E6E85]">
+              Browser speech recognition (free). Click Edit to fix any misheard words before submitting.
+            </span>
             <button
               type="button"
               disabled={!fullLiveTranscript || busy}
               onClick={handleSubmitAnswer}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-xs font-semibold disabled:opacity-40 shadow-aurora-sm"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-xs font-semibold disabled:opacity-40 shadow-aurora-sm transition hover:brightness-110"
               style={{ background: 'linear-gradient(135deg, #8B5CF6, #2C64ED)' }}
             >
               {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
@@ -539,10 +695,10 @@ export default function LiveInterview() {
 
         {/* Last inline feedback (Guided mode) */}
         {lastFeedback && session?.practice_mode === 'guided' && (
-          <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 text-xs space-y-1.5">
+          <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 text-xs space-y-1">
             <div className="font-semibold text-emerald-300 flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4" />
-              Previous Answer Score: {lastFeedback.score != null ? `${lastFeedback.score}/100` : 'Evaluation unavailable'}
+              Previous Answer: {lastFeedback.score != null ? `${lastFeedback.score}/100` : 'Evaluation unavailable'}
             </div>
             {lastFeedback.evaluation?.strengths?.[0] && (
               <p className="text-[#E4E4EF]">Strength: {lastFeedback.evaluation.strengths[0]}</p>
@@ -553,76 +709,89 @@ export default function LiveInterview() {
           </div>
         )}
 
-        {/* Control bar */}
-        <div className="interview-control-bar">
-          <button
-            type="button"
-            onClick={() => {
-              const next = !micMuted;
-              setMicMuted(next);
-              stream?.getAudioTracks().forEach((t) => { t.enabled = !next; });
-              if (next) stopSpeechRecognition();
-              else if (state === INTERVIEW_STATES.LISTENING) startSpeechRecognition(session?.language || 'en-IN');
-            }}
-            className={`interview-control-button ${micMuted ? 'active-danger' : ''}`}
-            title={micMuted ? 'Unmute microphone' : 'Mute microphone'}
-            aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
-          >
-            {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-          </button>
+        {/* Floating Control Dock */}
+        <div className="flex justify-center pt-1">
+          <div className="interview-control-dock">
+            <button
+              type="button"
+              onClick={handleToggleMic}
+              className={`interview-control-button ${micMuted ? 'active-danger' : ''}`}
+              title={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+              aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+            >
+              {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              const next = !cameraEnabled;
-              setCameraEnabled(next);
-              stream?.getVideoTracks().forEach((t) => { t.enabled = next; });
-            }}
-            className={`interview-control-button ${!cameraEnabled ? 'active-danger' : ''}`}
-            title={cameraEnabled ? 'Disable camera' : 'Enable camera'}
-            aria-label={cameraEnabled ? 'Disable camera' : 'Enable camera'}
-          >
-            {cameraEnabled ? <Camera className="w-4 h-4" /> : <CameraOff className="w-4 h-4" />}
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !cameraEnabled;
+                setCameraEnabled(next);
+                stream?.getVideoTracks().forEach((t) => { t.enabled = next; });
+              }}
+              className={`interview-control-button ${!cameraEnabled ? 'active-danger' : ''}`}
+              title={cameraEnabled ? 'Disable camera' : 'Enable camera'}
+              aria-label={cameraEnabled ? 'Disable camera' : 'Enable camera'}
+            >
+              {cameraEnabled ? <Camera className="w-4 h-4" /> : <CameraOff className="w-4 h-4" />}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => question && speakQuestion(question.question, { language: session?.language || 'en-IN' })}
-            className="interview-control-button"
-            title="Repeat question"
-            aria-label="Repeat question"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
+            <button
+              type="button"
+              onClick={() => setCoachingEnabled((v) => !v)}
+              className={`interview-control-button ${coachingEnabled ? 'active-accent' : ''}`}
+              title={coachingEnabled ? 'Disable camera coaching' : 'Enable camera coaching'}
+              aria-label={coachingEnabled ? 'Disable camera coaching' : 'Enable camera coaching'}
+            >
+              <Eye className="w-4 h-4" />
+            </button>
 
-          <button
-            type="button"
-            onClick={handleTogglePause}
-            className="interview-control-button"
-            title={state === INTERVIEW_STATES.PAUSED ? 'Resume interview' : 'Pause interview'}
-            aria-label={state === INTERVIEW_STATES.PAUSED ? 'Resume interview' : 'Pause interview'}
-          >
-            {state === INTERVIEW_STATES.PAUSED ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
-          </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!question) return;
+                stopListening();
+                setState(INTERVIEW_STATES.AI_SPEAKING);
+                await speakQuestion(question.question, { language: session?.language || 'en-IN' });
+                setState(INTERVIEW_STATES.LISTENING);
+                if (!micMuted && session?.practice_mode !== 'text') startListening(session?.language || 'en-IN');
+              }}
+              className="interview-control-button"
+              title="Repeat question"
+              aria-label="Repeat question"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
 
-          <button
-            type="button"
-            onClick={handleSkip}
-            className="interview-control-button"
-            title="Skip question"
-            aria-label="Skip question"
-          >
-            <SkipForward className="w-4 h-4" />
-          </button>
+            <button
+              type="button"
+              onClick={handleTogglePause}
+              className="interview-control-button"
+              title={state === INTERVIEW_STATES.PAUSED ? 'Resume interview' : 'Pause interview'}
+              aria-label={state === INTERVIEW_STATES.PAUSED ? 'Resume interview' : 'Pause interview'}
+            >
+              {state === INTERVIEW_STATES.PAUSED ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+            </button>
 
-          <button
-            type="button"
-            onClick={handleEndInterview}
-            disabled={busy}
-            className="interview-end-button"
-          >
-            End &amp; View Report
-          </button>
+            <button
+              type="button"
+              onClick={handleSkip}
+              className="interview-control-button"
+              title="Skip question"
+              aria-label="Skip question"
+            >
+              <SkipForward className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleEndInterview}
+              disabled={busy}
+              className="interview-end-button"
+            >
+              <PhoneOff className="w-4 h-4" /> End Interview
+            </button>
+          </div>
         </div>
       </div>
     </div>
