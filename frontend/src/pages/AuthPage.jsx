@@ -41,7 +41,7 @@ export default function AuthPage() {
   const { t } = useTranslation();
   const [params, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { user, setUser, refreshMe } = useAuth();
+  const { user, setUser, refreshMe, triggerLoginSplash } = useAuth();
   const [uiLang, setUiLang] = useState(() => getUiLanguageMode());
 
   const [mode, setMode] = useState(params.get('mode') === 'register' ? 'register' : 'login'); // login | register | enroll_face | reset_req | reset_confirm
@@ -140,6 +140,7 @@ export default function AuthPage() {
       } else {
         markFreshLoginLocationPending('email_otp', res.user?.id);
         setNotice(res.message || 'Signed in! Opening your Nexus AI dashboard…');
+        triggerLoginSplash();
         setUser(res.user);
         navigate('/dashboard', { replace: true });
       }
@@ -200,6 +201,7 @@ export default function AuthPage() {
         if (res.csrf) setCsrfToken(res.csrf);
         sessionStorage.removeItem('nexus_just_logged_out');
         markFreshLoginLocationPending('password', res.user?.id);
+        triggerLoginSplash();
         setUser(res.user);
         navigate('/dashboard');
       } else if (mode === 'reset_req') {
@@ -357,6 +359,7 @@ export default function AuthPage() {
         setNotice('Complete the compulsory camera Face ID scan to finish setup.');
       } else {
         markFreshLoginLocationPending('google', res.user?.id);
+        triggerLoginSplash();
         setUser(res.user);
         navigate('/dashboard');
       }
@@ -392,6 +395,7 @@ export default function AuthPage() {
       setTimeout(() => {
         const nextU = verifiedUser || pendingUser;
         markFreshLoginLocationPending('face_recognition', nextU?.id);
+        triggerLoginSplash();
         setUser(nextU);
         navigate('/dashboard');
       }, 150);
@@ -445,6 +449,7 @@ export default function AuthPage() {
       setTimeout(() => {
         setShowLoginCam(false);
         markFreshLoginLocationPending('face_recognition', nextUser?.id);
+        triggerLoginSplash();
         if (nextUser) setUser(nextUser);
         navigate('/dashboard');
       }, 150);
@@ -469,6 +474,7 @@ export default function AuthPage() {
       markFreshLoginLocationPending('passkey', data?.user?.id);
       const nextUser = await refreshMe();
       markFreshLoginLocationPending('passkey', nextUser?.id || data?.user?.id);
+      triggerLoginSplash();
       navigate('/dashboard');
     } catch (err) {
       setError(formatPasskeyError(err));

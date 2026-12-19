@@ -1,6 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, rootHttp, setCsrfToken } from '../services/api';
 import { clearLoginLocationSessionState } from '../components/LoginLocationDialog';
+import {
+  clearPendingLoginSplash,
+  hasPendingLoginSplash,
+  markLoginSplashPending,
+} from '../components/LoginSplashScreen';
 import { primeHighEntropyHints, syncDeviceIdFromServer } from '../utils/deviceMeta';
 
 const AuthContext = createContext(null);
@@ -21,6 +26,63 @@ export function AuthProvider({ children }) {
     maintenance_mode: false,
   });
   const [ready, setReady] = useState(false);
+  const [showLoginSplash, setShowLoginSplash] = useState(false);
+  const [prefetchedWorkspace, setPrefetchedWorkspace] = useState(null);
+
+  const prefetchUserWorkspace = useCallback(async () => {
+    try {
+      const [
+        profileRes,
+        conversationsRes,
+        modelsRes,
+        notificationsRes,
+        assistantOverviewRes,
+        memoriesRes,
+        goalsRes,
+        habitsRes,
+        remindersRes,
+      ] = await Promise.allSettled([
+        api('auth/profile/'),
+        api('conversations/'),
+        api('models/'),
+        api('notifications/'),
+        api('assistant/overview/'),
+        api('assistant/memories/'),
+        api('assistant/goals/'),
+        api('assistant/habits/'),
+        api('assistant/reminders/'),
+      ]);
+      const data = {
+        conversations: conversationsRes.status === 'fulfilled' ? conversationsRes.value : null,
+        models: modelsRes.status === 'fulfilled' ? modelsRes.value : null,
+        notifications: notificationsRes.status === 'fulfilled' ? notificationsRes.value : null,
+        assistantOverview: assistantOverviewRes.status === 'fulfilled' ? assistantOverviewRes.value : null,
+        memories: memoriesRes.status === 'fulfilled' ? memoriesRes.value : null,
+        goals: goalsRes.status === 'fulfilled' ? goalsRes.value : null,
+        habits: habitsRes.status === 'fulfilled' ? habitsRes.value : null,
+        reminders: remindersRes.status === 'fulfilled' ? remindersRes.value : null,
+      };
+      setPrefetchedWorkspace(data);
+      if (profileRes.status === 'fulfilled' && profileRes.value?.id) {
+        setUser((prev) => (prev && prev.id === profileRes.value.id ? { ...prev, ...profileRes.value } : prev));
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const triggerLoginSplash = useCallback(() => {
+    markLoginSplashPending();
+    setShowLoginSplash(true);
+    // Warm up user profile, memories, conversations, assistant data in background during animation.
+    prefetchUserWorkspace();
+  }, [prefetchUserWorkspace]);
+
+  const completeLoginSplash = useCallback(() => {
+    clearPendingLoginSplash();
+    setShowLoginSplash(false);
+  }, []);
 
   const bootstrap = useCallback(async () => {
     try {
@@ -30,12 +92,19 @@ export function AuthProvider({ children }) {
       if (res.device_id) syncDeviceIdFromServer(res.device_id);
       if (res.platform_features) setPlatformFeatures(res.platform_features);
       setUser(res.user);
+      if (res.user && hasPendingLoginSplash()) {
+        setShowLoginSplash(true);
+        prefetchUserWorkspace();
+      } else {
+        clearPendingLoginSplash();
+      }
     } catch {
       setUser(null);
+      clearPendingLoginSplash();
     } finally {
       setReady(true);
     }
-  }, []);
+  }, [prefetchUserWorkspace]);
 
   const refreshMe = useCallback(async () => {
     const { data } = await rootHttp.get('/api/auth/me/');
@@ -75,6 +144,9 @@ export function AuthProvider({ children }) {
     try {
       sessionStorage.setItem('nexus_just_logged_out', '1');
       clearLoginLocationSessionState();
+      clearPendingLoginSplash();
+      setShowLoginSplash(false);
+      setPrefetchedWorkspace(null);
       const { data } = await rootHttp.post('/api/auth/logout/', {});
       if (data?.csrf) setCsrfToken(data.csrf);
     } finally {
@@ -105,6 +177,11 @@ export function AuthProvider({ children }) {
         refreshMe,
         logout,
         refreshProfile,
+        showLoginSplash,
+        triggerLoginSplash,
+        completeLoginSplash,
+        prefetchedWorkspace,
+        prefetchUserWorkspace,
       }}
     >
       {children}
