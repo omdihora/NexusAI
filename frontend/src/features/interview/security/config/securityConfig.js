@@ -8,7 +8,7 @@ export const SECURITY_MODES = {
   standard: {
     id: 'standard',
     label: 'Standard Interview',
-    description: 'Monitors camera and audio availability with optional security alerts.',
+    description: 'Camera, gaze, objects, people, audio, lip sync and tab changes are monitored. Warnings are recorded.',
     autoTerminate: false,
   },
   strict: {

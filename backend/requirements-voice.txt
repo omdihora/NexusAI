@@ -1,0 +1,7 @@
+-r requirements.txt
+speechbrain==1.0.3
+huggingface-hub==0.36.0
+hyperpyyaml==1.2.2
+ruamel.yaml==0.18.16
+torch==2.8.0
+torchaudio==2.8.0

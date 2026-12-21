@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { api } from '../../../services/api';
+import { sample } from '../../../voice';
 import { useNavigate } from 'react-router-dom';
 import { FileUp, Loader2, Play, ShieldCheck } from 'lucide-react';
 import { interviewApi } from '../services/interviewApi';
@@ -63,6 +65,9 @@ export default function InterviewSetup() {
     }
   };
 
+  const [phrase, setPhrase] = useState('');
+  const capture = React.useRef();
+  useEffect(()=>()=>capture.current?.abort(), []);
   const handleStart = async (e) => {
     e.preventDefault();
     if (securityMode === 'strict' && !securityConsent) {
@@ -72,6 +77,18 @@ export default function InterviewSetup() {
     setBusy(true);
     setError('');
     try {
+      if (accommodations.verifyVoice) {
+        capture.current = new AbortController();
+        setError('Recording for six seconds. Read the phrase now.');
+        const pcm = await sample(capture.current.signal);
+        const check = await api('voice/verify/', 'POST', {pcm});
+        setError('');
+        if (check.status !== 'match' && (securityMode === 'strict' ||
+            !window.confirm('Speaker uncertain. Continue unverified?'))) {
+          setError('Voice uncertain. Check your microphone and retry or update your profile.');
+          return;
+        }
+      }
       const isText = practiceMode === 'text';
       const isAudio = practiceMode === 'audio_only';
       const res = await interviewApi.create({
@@ -298,6 +315,14 @@ export default function InterviewSetup() {
               </button>
             ))}
           </div>
+           {securityMode === 'standard' && <label><input type="checkbox" checked={!!accommodations.autoTerminate}
+            onChange={e => setAccommodations({...accommodations, autoTerminate:e.target.checked})}/> End after three confirmed warnings</label>}
+          <label className="block"><input type="checkbox" checked={!!accommodations.verifyVoice}
+              onChange={e=>{
+                setPhrase('Today I am ready for my interview. My number is '+Math.floor(1000+Math.random()*9000));
+                setAccommodations({...accommodations,verifyVoice:e.target.checked});
+              }}/> Compare my enrolled voice before starting (uploads six seconds of audio)</label>
+          {accommodations.verifyVoice && <p>After pressing Start, read aloud: {phrase}</p>}
           <SecurityConsent
             mode={securityMode}
             consentAccepted={securityConsent}

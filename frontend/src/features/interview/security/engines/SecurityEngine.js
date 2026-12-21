@@ -110,7 +110,7 @@ export class InterviewSecurityEngine {
       message: result.warningMessage || msg.message,
     };
 
-    if (result.terminated || this.warningCount >= this.maximumWarnings) {
+    if (result.terminated) {
       this.terminated = true;
       await this.onTerminate?.(warning);
     } else {

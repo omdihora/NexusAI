@@ -152,6 +152,15 @@ def create_interview(request):
     accommodations = request.data.get('accommodations')
     if not isinstance(accommodations, dict):
         accommodations = {}
+    prefs.pop('voice_verified', None)
+    if accommodations.get('verifyVoice') is True:
+        from apps.accounts.models import VoiceProfile
+        from datetime import timedelta
+        verified = VoiceProfile.objects.filter(user=request.user,
+            last_verified__gte=timezone.now()-timedelta(minutes=2)).exists()
+        if not verified and sec_mode == 'strict':
+            return Response({'error': 'Verify your voice again before starting.'}, status=400)
+        prefs['voice_verified'] = verified
     session = InterviewSession.objects.create(
         user=request.user,
         interview_type=d['interview_type'],
@@ -416,8 +425,9 @@ def submit_answer(request, session_id):
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
+@transaction.atomic
 def skip_question(request, session_id):
-    session = get_object_or_404(InterviewSession, id=session_id, user=request.user)
+    session = get_object_or_404(InterviewSession.objects.select_for_update(), id=session_id, user=request.user)
     if session.status == 'terminated':
         return Response({'error': 'Interview was terminated due to security warnings.', 'terminated': True}, status=403)
     ser = SkipQuestionSerializer(data=request.data or {})
@@ -428,7 +438,9 @@ def skip_question(request, session_id):
         if qid
         else session.questions.order_by('-sequence').first()
     )
-    if question and not InterviewAnswer.objects.filter(question=question).exists():
+    if not question or session.status in ('paused', 'completed') or InterviewAnswer.objects.filter(question=question).exists():
+        return Response({'error': 'Question no longer active.'}, status=409)
+    if question:
         InterviewAnswer.objects.create(question=question, skipped=True, transcript='', duration_seconds=0)
 
     total_q = session.questions.count()

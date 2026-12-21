@@ -13,7 +13,8 @@ export default function SecurityWarningModal({ warning, onAcknowledge }) {
 
   if (!warning) return null;
 
-  const finalWarning = warning.warningNumber === 2;
+  const limited = warning.title !== 'Standard interview warning';
+  const finalWarning = limited && warning.warningNumber === 2;
 
   return (
     <div
@@ -31,14 +32,14 @@ export default function SecurityWarningModal({ warning, onAcknowledge }) {
 
         <p>{warning.message}</p>
 
-        <div className="warning-counter">
+        {limited && <><div className="warning-counter">
           {warning.warningNumber} / 3
         </div>
 
         <p className="inline-flex items-center justify-center gap-1.5 text-xs text-[#9393A8]">
           <AlertTriangle size={14} />
           {warning.remainingWarnings} {warning.remainingWarnings === 1 ? 'warning' : 'warnings'} remaining
-        </p>
+        </p></>}
 
         <button ref={btnRef} type="button" onClick={onAcknowledge}>
           Acknowledge and Continue

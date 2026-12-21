@@ -1,3 +1,4 @@
+import VoiceAssistant from './VoiceAssistant';
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
@@ -330,7 +331,7 @@ export default function App() {
       <AuthProvider>
         <BrowserRouter>
           <SplashScreenHost />
-          <AuthenticatedLocationGate />
+          <AuthenticatedLocationGate /><VoiceAssistant />
           <Suspense fallback={<NexusLoadingScreen label="Loading NexusAI…" />}>
             <Routes>
               <Route path="/" element={<LandingPage />} />

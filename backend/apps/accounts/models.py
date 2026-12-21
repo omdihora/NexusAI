@@ -345,3 +345,32 @@ class LoginLocation(models.Model):
             models.Index(fields=['device_category', '-created_at']),
             models.Index(fields=['is_unusual_location', '-created_at']),
         ]
+
+
+class AssistantPreferences(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE)
+    nickname = models.CharField(max_length=30, default='Nexus')
+    language = models.CharField(max_length=20, default='en-IN')
+    wake = models.BooleanField(default=True)
+    continuous = models.BooleanField(default=False)
+    spoken = models.BooleanField(default=True)
+    history = models.BooleanField(default=False)
+    rate = models.FloatField(default=1)
+    pitch = models.FloatField(default=1)
+
+
+class VoiceProfile(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE)
+    protected = models.TextField()
+    model = models.CharField(max_length=120)
+    samples = models.PositiveSmallIntegerField()
+    dimensions = models.PositiveIntegerField()
+    consent_at = models.DateTimeField()
+    updated_at = models.DateTimeField(auto_now=True)
+    last_verified = models.DateTimeField(null=True)
+
+
+class VoiceCommand(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    intent = models.CharField(max_length=50)
+    created = models.DateTimeField(auto_now_add=True)

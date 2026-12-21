@@ -11,6 +11,7 @@ export function isSpeechRecognitionSupported() {
  */
 export function createSpeechRecognition({
   language = 'en-IN',
+  onSpeech,
   onFinal,
   onInterim,
   onStatus,
@@ -48,11 +49,15 @@ export function createSpeechRecognition({
       const processedFinal = new Set();
 
       rec.onstart = () => {
+        if (!shouldKeepListening) return;
         active = true;
         onStatus?.('listening');
       };
 
+      rec.onspeechstart = () => shouldKeepListening && onSpeech?.(true);
+      rec.onspeechend = () => shouldKeepListening && onSpeech?.(false);
       rec.onresult = (event) => {
+        if (!shouldKeepListening) return;
         let interim = '';
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
           const result = event.results[i];
@@ -71,6 +76,7 @@ export function createSpeechRecognition({
       };
 
       rec.onerror = (event) => {
+        if (!shouldKeepListening) return;
         const code = event?.error || 'unknown';
         if (code === 'no-speech' || code === 'aborted') {
           return;
@@ -85,6 +91,8 @@ export function createSpeechRecognition({
 
       rec.onend = () => {
         active = false;
+        if (!shouldKeepListening) return;
+        onSpeech?.(false);
         processedFinal.clear();
         onInterim?.('');
         if (shouldKeepListening && !fatalError) {

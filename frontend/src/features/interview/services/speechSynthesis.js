@@ -20,7 +20,11 @@ export function speakQuestion(text, options = {}) {
         window.clearTimeout(timer);
         resolve();
       };
-      const timer = window.setTimeout(done, Math.max(8000, String(text).length * 140));
+      const check = () => {
+        if (!window.speechSynthesis.speaking && !window.speechSynthesis.pending) done();
+        else timer = window.setTimeout(check, 500);
+      };
+      let timer = window.setTimeout(check, Math.max(8000, String(text).length * 140));
       utterance.onend = done;
       utterance.onerror = done;
       window.speechSynthesis.speak(utterance);

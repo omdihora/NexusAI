@@ -39,6 +39,9 @@ import { interviewApi } from '../services/interviewApi';
 import { createInterviewRecorder, saveLocalRecording } from '../services/recordingService';
 import { analyzeTranscript } from '../services/speechAnalysis';
 import { createSpeechRecognition, isSpeechRecognitionSupported } from '../services/speechRecognition';
+import { wake } from '../../../voice';
+import { api as voiceApi } from '../../../services/api';
+import { InterviewSilenceController } from '../services/interviewSilenceController';
 import { speakQuestion, stopInterviewerVoice } from '../services/speechSynthesis';
 import { INTERVIEW_CONFIG, INTERVIEW_STATES } from '../utils/interviewConfig';
 import SecurityDashboard from '../security/SecurityDashboard';
@@ -77,6 +80,7 @@ export default function LiveInterview() {
   const [lastFeedback, setLastFeedback] = useState(null);
   const [coachingAlert, setCoachingAlert] = useState(null);
   const [coachingEnabled, setCoachingEnabled] = useState(true);
+  const microphoneAllowed = useRef(false);
   const [micMuted, setMicMuted] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(true);
   const [micLevel, setMicLevel] = useState(0);
@@ -116,8 +120,19 @@ export default function LiveInterview() {
     }
   }, [sessionId]);
 
+  const voicePrefs = useRef();
+  const interviewCommand = useRef();
+  useEffect(() => {
+    voiceApi('voice/preferences/').then(p => { voicePrefs.current = p; }).catch(() => {});
+  }, []);
+  const [speaking, setSpeaking] = useState(false);
+  const [heard, setHeard] = useState(false);
+  const [remaining, setRemaining] = useState(null);
+  const [extended, setExtended] = useState(false);
+  const [completion, setCompletion] = useState(5);
   const stopListening = useCallback(() => {
     try {
+      setSpeaking(false);
       recognitionRef.current?.abort();
     } catch {
       // ignore
@@ -128,6 +143,10 @@ export default function LiveInterview() {
   }, []);
 
   const startListening = useCallback((lang) => {
+    if (!microphoneAllowed.current) {
+      setSpeechError('Microphone consent was not granted. Type your answer or start a new session with microphone access.');
+      return;
+    }
     if (!isSpeechRecognitionSupported()) {
       setSpeechStatus('unsupported');
       setSpeechError('Live voice transcription requires Chrome or Edge. You can type your answer below.');
@@ -137,12 +156,18 @@ export default function LiveInterview() {
     setSpeechError('');
     const rec = createSpeechRecognition({
       language: lang || 'en-IN',
+      onSpeech: active => {
+        setSpeaking(active);
+        if (active) setHeard(true);
+      },
       onStatus: (st) => setSpeechStatus(st),
       onFinal: (chunk) => {
+        if (voicePrefs.current?.wake && interviewCommand.current?.(wake(chunk, voicePrefs.current.nickname))) return;
         setTranscript((prev) => (prev ? `${prev.trim()} ${chunk}` : chunk));
       },
       onInterim: (txt) => setInterimText(txt),
       onError: (code) => {
+        setSpeechError('Speech recognition interrupted. Restart listening or type your answer.');
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           setSpeechError('Microphone permission blocked for speech recognition. Allow mic access in your browser bar.');
         } else if (code === 'network') {
@@ -210,6 +235,7 @@ export default function LiveInterview() {
     setQuestion(qObj);
     setTranscript('');
     setInterimText('');
+    setHeard(false);
     setEditingTranscript(false);
     setLastFeedback(null);
     visualMetricsRef.current.reset();
@@ -247,6 +273,7 @@ export default function LiveInterview() {
         const isText = sess.practice_mode === 'text';
         const wantVideo = !isText && sess.practice_mode !== 'audio_only' && sess.consents?.camera !== false;
         const wantAudio = !isText && sess.consents?.microphone !== false;
+        microphoneAllowed.current = wantAudio;
         setCameraEnabled(wantVideo);
         setCoachingEnabled(
           (sess.practice_mode === 'guided' || sess.security_mode === 'strict' || sess.security_mode === 'standard') &&
@@ -336,7 +363,7 @@ export default function LiveInterview() {
 
   // Local MediaPipe face & head orientation coaching loop
   useEffect(() => {
-    if (!stream || !cameraEnabled || !coachingEnabled || !videoRef.current) {
+    if (!stream || !cameraEnabled || (!coachingEnabled && !security.isMonitored) || !videoRef.current) {
       visionStopRef.current?.();
       visionStopRef.current = null;
       return undefined;
@@ -394,7 +421,7 @@ export default function LiveInterview() {
       visionStopRef.current?.();
       visionStopRef.current = null;
     };
-  }, [stream, cameraEnabled, coachingEnabled, session?.practice_mode, showCoaching]);
+  }, [stream, cameraEnabled, coachingEnabled, security.isMonitored, session?.practice_mode, showCoaching]);
 
   const handleSubmitAnswer = async () => {
     const fullText = `${transcript} ${interimText}`.trim();
@@ -441,13 +468,20 @@ export default function LiveInterview() {
     }
   };
 
-  const handleSkip = async () => {
+  const handleSkip = async (automatic = false) => {
     if (!question || busy) return;
     setBusy(true);
     stopListening();
     stopInterviewerVoice();
     try {
       const res = await interviewApi.skipQuestion(sessionId, question.id);
+      if (automatic === true) {
+        setState(INTERVIEW_STATES.AI_SPEAKING);
+        await speakQuestion(res.completed || !res.next_question
+          ? 'The response time has expired. Your interview is now complete, and I will prepare your performance report.'
+          : 'You have not provided an answer within the allotted time. We will now proceed to the next question.',
+          { language: session.language });
+      }
       if (res.completed || !res.next_question) {
         await handleEndInterview();
       } else {
@@ -467,8 +501,9 @@ export default function LiveInterview() {
       if (recorderRef.current?.state === 'paused') recorderRef.current.resume();
       if (!micMuted && session?.practice_mode !== 'text') startListening(session?.language || 'en-IN');
     } else {
-      await interviewApi.pause(sessionId).catch(() => {});
       stopListening();
+      setState(INTERVIEW_STATES.PAUSED);
+      await interviewApi.pause(sessionId).catch(() => {});
       stopInterviewerVoice();
       visualMetricsRef.current.pause();
       if (recorderRef.current?.state === 'recording') recorderRef.current.pause();
@@ -514,6 +549,65 @@ export default function LiveInterview() {
   const fullLiveTranscript = `${transcript}${interimText ? ` ${interimText}` : ''}`.trim();
   const liveStats = analyzeTranscript(fullLiveTranscript, answerStartTsRef.current ? (Date.now() - answerStartTsRef.current) / 1000 : 0);
   const isListeningNow = speechStatus === 'listening' && !micMuted && state === INTERVIEW_STATES.LISTENING;
+  interviewCommand.current = command => {
+    if (!isListeningNow || busy || security.activeWarning || security.technicalPause) return false;
+    if (command === 'pause the interview') handleTogglePause();
+    else if (command === 'repeat the current question' && question) {
+      stopListening();
+      setState(INTERVIEW_STATES.AI_SPEAKING);
+      speakQuestion(question.question, {language: session.language}).then(() => {
+        setState(INTERVIEW_STATES.LISTENING);
+        startListening(session.language);
+      });
+    } else if (command === 'skip this question') {
+      if (window.confirm('Skip this question?')) handleSkip();
+    } else if (command === 'end the interview') {
+      if (window.confirm('End the interview now?')) handleEndInterview();
+    } else return false;
+    return true;
+  };
+  const advance = useRef();
+
+  const [audioInterrupted, setAudioInterrupted] = useState(false);
+  useEffect(() => {
+    const track = stream?.getAudioTracks()[0];
+    if (!track) {
+      setAudioInterrupted(Boolean(camErr));
+      return;
+    }
+    const check = () => setAudioInterrupted(track.muted || track.readyState === 'ended');
+    check();
+    const events = ['mute', 'unmute', 'ended'];
+    events.forEach(e=>track.addEventListener(e,check));
+    return () => events.forEach(e=>track.removeEventListener(e,check));
+  }, [stream, camErr]);
+  const ready = !audioInterrupted && isListeningNow && question && !busy && !speechError && !security.activeWarning &&
+    !security.technicalPause && !editingTranscript && !speaking && !interimText && (!heard || transcript.trim());
+  advance.current = () => {
+    if (!ready || document.hidden || !navigator.onLine || window.speechSynthesis?.speaking) return;
+    if (fullLiveTranscript) handleSubmitAnswer();
+    else handleSkip(true);
+  };
+  useEffect(() => {
+    setRemaining(null);
+    if (!ready) return;
+    const timer = new InterviewSilenceController({
+      timeoutMs: transcript ? completion * 1000 : extended ? 30000 : 10000,
+      onTick: setRemaining,
+      onTimeout: () => advance.current(),
+    });
+    const reset = () => document.hidden || !navigator.onLine ? timer.stop() : timer.start();
+    reset();
+    document.addEventListener('visibilitychange', reset);
+    window.addEventListener('offline', reset);
+    window.addEventListener('online', reset);
+    return () => {
+      timer.dispose();
+      document.removeEventListener('visibilitychange', reset);
+      window.removeEventListener('offline', reset);
+      window.removeEventListener('online', reset);
+    };
+  }, [ready, question?.id, transcript, extended, completion]);
 
   return (
     <div className="interview-live-shell">
@@ -672,6 +766,13 @@ export default function LiveInterview() {
         </div>
 
         {/* Live Speech Transcript Card */}
+        <div className="flex flex-wrap gap-4 text-sm">
+          <label><input type="checkbox" checked={extended} onChange={e=>setExtended(e.target.checked)}/> Allow 30 seconds to begin</label>
+          <label>Submit after <select value={completion} onChange={e=>setCompletion(Number(e.target.value))}>
+            {[3,5,10,20].map(n=><option key={n}>{n}</option>)}</select> seconds of silence</label>
+          {remaining !== null && <strong>{transcript ? 'Submitting' : 'Answer'} in {remaining}s</strong>}
+          {heard && !transcript && !speaking && !interimText && 'Speech detected. Waiting for transcription or typed answer.'}
+        </div>
         <div className={`interview-transcript-card space-y-3 ${isListeningNow ? 'is-listening' : ''}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs">

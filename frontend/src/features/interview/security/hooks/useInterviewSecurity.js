@@ -140,11 +140,11 @@ export function useInterviewSecurity({
         timestamp: Date.now(),
       };
       setLatestIncident(incident);
-      if (!isStrict) return;
+      if (!isMonitored) return;
       if (!cooldownRef.current.canTrigger(type)) return;
       await engineRef.current?.registerIncident(incident);
     },
-    [isStrict]
+    [isMonitored]
   );
 
   // Initialize authoritative backend state + security engine
@@ -208,7 +208,7 @@ export function useInterviewSecurity({
 
   // Silero VAD (ONNX Runtime Web) with automatic Web Audio RMS fallback
   useEffect(() => {
-    if (!isStrict || !stream || accommodations.disableLipSyncCheck) {
+    if (!isMonitored || !stream || accommodations.disableLipSyncCheck) {
       setVadEngine(accommodations.disableLipSyncCheck ? 'disabled' : 'web-audio-rms-fallback');
       return undefined;
     }
@@ -221,11 +221,11 @@ export function useInterviewSecurity({
       vad.dispose();
       vadRef.current = null;
     };
-  }, [isStrict, stream, accommodations.disableLipSyncCheck]);
+  }, [isMonitored, stream, accommodations.disableLipSyncCheck]);
 
   // Dedicated Web Worker for normalized cross-correlation (with main-thread fallback)
   useEffect(() => {
-    if (!isStrict || typeof Worker === 'undefined') {
+    if (!isMonitored || typeof Worker === 'undefined') {
       setWorkerActive(false);
       return undefined;
     }
@@ -254,7 +254,7 @@ export function useInterviewSecurity({
       corrInFlightRef.current = false;
       setWorkerActive(false);
     };
-  }, [isStrict]);
+  }, [isMonitored]);
 
   // Browser tab switch / fullscreen exit monitoring
   useEffect(() => {
@@ -300,7 +300,7 @@ export function useInterviewSecurity({
 
   // COCO-SSD browser-side object & additional person detection loop (~2.5 FPS)
   useEffect(() => {
-    if (!isStrict || !stream) return undefined;
+    if (!isMonitored || !stream) return undefined;
     let cancelled = false;
     let timerId = null;
 
@@ -394,7 +394,7 @@ export function useInterviewSecurity({
       if (timerId) window.clearInterval(timerId);
       disposeObjectDetector();
     };
-  }, [isStrict, stream, videoRef, reportConfirmed, setModuleStatus]);
+  }, [isMonitored, stream, videoRef, reportConfirmed, setModuleStatus]);
 
   // Called from LiveInterview's MediaPipe vision loop
   const onFaceSample = useCallback(
@@ -407,7 +407,7 @@ export function useInterviewSecurity({
         valid: true,
         timestamp,
       });
-      if (missingTriggered && isStrict) {
+      if (missingTriggered && isMonitored) {
         reportConfirmed(
           SECURITY_EVENTS.FACE_MISSING,
           'Your face was not visible in the camera frame for an extended period.',
@@ -430,7 +430,7 @@ export function useInterviewSecurity({
           valid: turned !== null,
           timestamp,
         });
-        if (awayTriggered && isStrict) {
+        if (awayTriggered && isMonitored) {
           reportConfirmed(
             SECURITY_EVENTS.HEAD_ORIENTATION,
             'Your head remained turned away from the camera for a sustained period.',
@@ -439,7 +439,7 @@ export function useInterviewSecurity({
         }
       }
 
-      if (isStrict && !accommodations.disableLipSyncCheck) {
+      if (isMonitored && !accommodations.disableLipSyncCheck) {
         const mouthOpening = hasFace && landmarks ? getMouthOpening(landmarks) : null;
         const vadState = vadRef.current
           ? vadRef.current.getState(audioLevelNormalized)

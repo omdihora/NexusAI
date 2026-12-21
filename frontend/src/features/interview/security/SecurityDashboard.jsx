@@ -46,7 +46,7 @@ export default function SecurityDashboard({
           )}
           <span>{mode === 'strict' ? 'Strict Proctoring Active' : 'Standard Monitoring'}</span>
         </div>
-        {mode === 'strict' && (
+        {mode !== 'practice' && (
           <span
             className={`px-2 py-0.5 rounded-full font-bold text-[11px] border ${
               warningCount >= 2
@@ -90,7 +90,7 @@ export default function SecurityDashboard({
         </div>
       )}
 
-      {mode === 'strict' && (
+      {mode !== 'practice' && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-[#9393A8] border-t border-white/[0.06] pt-2">
           <span>
             Speech Engine:{' '}

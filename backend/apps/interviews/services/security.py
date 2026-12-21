@@ -42,7 +42,7 @@ WARNING_COPY = {
     ),
     3: (
         'INTERVIEW TERMINATED',
-        'The maximum security warning limit has been reached. Your interview has been terminated under the strict monitoring rules.',
+        'The maximum security warning limit has been reached. Your interview has been terminated under the selected monitoring rules.',
     ),
 }
 
@@ -125,8 +125,8 @@ def register_security_incident(user, session_id, incident: dict[str, Any]) -> di
         user=user,
     )
 
-    if session.security_mode != 'strict':
-        raise ValueError('Strict monitoring is not enabled for this session.')
+    if session.security_mode not in ('strict', 'standard'):
+        raise ValueError('Security monitoring is not enabled for this session.')
 
     inc_type = str(incident.get('type') or '').strip().upper()
     if inc_type not in ALL_SECURITY_EVENTS:
@@ -197,7 +197,9 @@ def register_security_incident(user, session_id, incident: dict[str, Any]) -> di
         evidence=evidence,
     )
 
-    if session.warning_count >= MAX_WARNINGS:
+    if session.warning_count >= MAX_WARNINGS and (
+        session.security_mode == 'strict' or (session.accommodations or {}).get('autoTerminate') is True
+    ):
         session.status = 'terminated'
         session.termination_reason = 'Maximum security warning limit reached'
         session.terminated_at = timezone.now()
@@ -230,6 +232,8 @@ def register_security_incident(user, session_id, incident: dict[str, Any]) -> di
         pass
 
     title_tpl, msg_tpl = WARNING_COPY[wnum]
+    if session.security_mode == 'standard' and not (session.accommodations or {}).get('autoTerminate'):
+        title_tpl, msg_tpl = 'Standard interview warning', '{reason} Please correct this issue.'
     return {
         'warningCount': session.warning_count,
         'remainingWarnings': max(0, MAX_WARNINGS - session.warning_count),
