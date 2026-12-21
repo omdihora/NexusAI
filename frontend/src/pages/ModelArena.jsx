@@ -1,3 +1,4 @@
+import {useAgentPage,field,choice,toggle,button,text} from '../features/voice-agent/registry';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Award, Check, Copy, Play, Swords, Trash2 } from 'lucide-react';
@@ -42,7 +43,7 @@ export default function ModelArena({ modelsCatalog, responseLanguage = 'auto' })
   };
 
   const runArena = async (e) => {
-    e.preventDefault();
+    e?.preventDefault();
     if (!prompt.trim() || selected.length < 2) {
       setError('Select 2 or 3 configured models and enter a prompt.');
       return;
@@ -57,6 +58,7 @@ export default function ModelArena({ modelsCatalog, responseLanguage = 'auto' })
       const res = await api('arena/', 'POST', { prompt, targets, target_language: responseLanguage });
       setComparisons((prev) => [res, ...prev]);
       setPrompt('');
+      return Array.isArray(res?.results) && res.results.length>=2;
     } catch (err) {
       setError(err.message);
     } finally {
@@ -81,6 +83,13 @@ export default function ModelArena({ modelsCatalog, responseLanguage = 'auto' })
       setError(err.message);
     }
   };
+
+  useAgentPage('arena',{busy,
+    options:availableModels.map(m=>({value:m.provider+'::'+m.id,names:[m.id,m.name,m.label,m.provider]})),
+    fields:{prompt:field(prompt,setPrompt),selected:field(selected,setSelected,
+      text.array().min(2).max(3).refine(keys=>new Set(keys).size===keys.length && keys.every(k=>availableModels.some(m=>m.provider+'::'+m.id===k))))},
+    actions:{run:button('Comparison completed',()=>runArena(),{enabled:!!prompt.trim()&&selected.length>=2})}
+  });
 
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-white text-[#111827]">
@@ -114,7 +123,7 @@ export default function ModelArena({ modelsCatalog, responseLanguage = 'auto' })
                     <button
                       key={key}
                       type="button"
-                      onClick={() => toggleModel(key)}
+                      aria-pressed={active} onClick={() => toggleModel(key)}
                       className={`px-3 py-1.5 rounded-xl text-xs border transition ${
                         active
                           ? 'bg-[#F5F3FF] border-[#7C3AED] text-[#6D28D9] font-semibold'
@@ -132,7 +141,7 @@ export default function ModelArena({ modelsCatalog, responseLanguage = 'auto' })
           <textarea
             rows={3}
             required
-            value={prompt}
+            data-agent-field="arena.prompt" value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder={t('arena.promptPlaceholder', 'Enter a shared prompt to benchmark across selected models…')}
             className="w-full p-3 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] focus:bg-white text-sm text-[#111827] focus:outline-none focus:border-[#7C3AED]"

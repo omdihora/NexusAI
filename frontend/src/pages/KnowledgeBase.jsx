@@ -1,3 +1,4 @@
+import {useAgentPage,field,choice,toggle,button,text} from '../features/voice-agent/registry';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Database, FileText, Search, ShieldAlert, Trash2, Upload } from 'lucide-react';
@@ -67,7 +68,7 @@ export default function KnowledgeBase({ selectedProvider, selectedModel, respons
   };
 
   const runQuery = async (e) => {
-    e.preventDefault();
+    e?.preventDefault();
     if (!query.trim()) return;
     setBusy(true);
     setError('');
@@ -80,12 +81,17 @@ export default function KnowledgeBase({ selectedProvider, selectedModel, respons
         target_language: responseLanguage,
       });
       setRagResult(res);
+      return Boolean(res);
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy(false);
     }
   };
+
+  useAgentPage('knowledge',{busy,fields:{query:field(query,setQuery),answer:toggle(generateAnswer,setGenerateAnswer)},
+    actions:{run:button('Knowledge search completed',()=>runQuery(),{enabled:!!query.trim()})}
+  });
 
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-white text-[#111827]">
@@ -172,7 +178,7 @@ export default function KnowledgeBase({ selectedProvider, selectedModel, respons
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   required
-                  value={query}
+                  data-agent-field="knowledge.query" value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={t('knowledge.queryPlaceholder', 'Ask a question across your uploaded Knowledge Base…')}
                   className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] focus:bg-white text-sm text-[#111827] focus:outline-none focus:border-[#7C3AED]"

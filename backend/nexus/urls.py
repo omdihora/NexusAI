@@ -21,6 +21,8 @@ def health_check(_request):
 
 
 urlpatterns = [
+    path('api/agent/', include('apps.accounts.agent')),
+    path('api/v1/agent/', include('apps.accounts.agent')),
     path('api/', include('apps.accounts.voice')),
     path('api/v1/', include('apps.accounts.voice')),
     path('', health_check, name='root-health'),

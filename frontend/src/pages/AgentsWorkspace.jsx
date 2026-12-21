@@ -1,3 +1,4 @@
+import {useAgentPage,field,choice,toggle,button,text} from '../features/voice-agent/registry';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
@@ -42,7 +43,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
   const currentAgent = allAgents.find((a) => a.slug === selectedSlug) || allAgents[0];
 
   const handleRun = async (e) => {
-    e.preventDefault();
+    e?.preventDefault();
     if (!objective.trim() || !currentAgent) return;
     setBusy(true);
     setError('');
@@ -59,6 +60,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
       });
       setExecutions((prev) => [ex, ...prev]);
       setObjective('');
+      return Boolean(ex);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -105,6 +107,12 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
       setError(err.message);
     }
   };
+
+  useAgentPage('agents',{busy,options:allAgents.map(a=>({value:a.slug,names:[a.name,a.slug]})),
+    fields:{agent:choice(selectedSlug,setSelectedSlug,allAgents.map(a=>a.slug)),objective:field(objective,setObjective),rag:toggle(useRag,setUseRag)},
+    actions:{run:button('Agent request submitted',()=>handleRun(),{enabled:!!currentAgent&&!!objective.trim(),confirm:true}),
+      builder:button('Opened agent builder',()=>{setShowBuilder(true);return true})}
+  });
 
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-white text-[#111827]">
@@ -246,7 +254,7 @@ export default function AgentsWorkspace({ selectedProvider, selectedModel, respo
                 <textarea
                   rows={3}
                   required
-                  value={objective}
+                  data-agent-field="agents.objective" value={objective}
                   onChange={(e) => setObjective(e.target.value)}
                   placeholder={t('agents.objectivePlaceholder', 'Describe the task objective for this agent…')}
                   className="w-full p-3 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] focus:bg-white text-sm text-[#111827] focus:outline-none focus:border-[#7C3AED]"

@@ -9,19 +9,34 @@ const local=!process.env.VOICE_TEST_ORIGIN;
   const browser=await chromium.launch({channel:'chrome',headless:true});
   const page=await browser.newPage({viewport:{width:1350,height:850}});
   page.setDefaultTimeout(12000);
-  const errors=[],calls=[];
+  const errors=[],calls=[],posts=[];
+  let draft;
+  page.on('dialog',d=>d.accept());
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',async route=>{
     const url=new URL(route.request().url());
     const key=url.pathname.replace(/^\/api\/(v1\/)?/,'');
     if(url.pathname.startsWith('/api/')){
       calls.push(key);
+      const body=route.request().postDataJSON?.()||{};
+      if(route.request().method()==='POST' || route.request().method()==='PATCH'){
+        posts.push([key,body]);
+        if(key==='agent/resolve-field/') draft={id:'draft',kind:'interview',values:body.values};
+        if(key.endsWith('/cancel/')) draft=null;
+      }
       const response={
         'auth/bootstrap/':{csrf:'test',user:{id:42,username:'tester',location_consent_status:'denied',preferences:{}}},
         'voice/preferences/':{nickname:'Nova',language:'en-IN',spoken:true,continuous:false,wake:true,rate:1,pitch:1},
         'voice/profile/':{enrolled:false},
-        'conversations/':[], 'notifications/':[], 'models/':{models:[],providers:[]},
-        'voice/commands/resolve/':{type:'CONVERSATION',response:'A test response.'},
+        'interviews/categories/':{categories:[{id:'ai_ml',label:'AI / ML Interview'},{id:'python',label:'Python'}]},
+        'agent/workflows/':draft?[draft]:[],'agent/resolve-field/':draft,'agent/execute/':{session_id:'test'},
+        'assistant/habits/':{habits:[{id:1,title:'Stretch'}],habit:{id:1,title:'Stretch'}},
+        'assistant/habits/1/checkin/':{habit:{id:1,completed_today:true}},
+        'assistant/reminders/':{reminder:{id:2}},
+        'research/':{report:'A report',sources:[]},
+        'conversations/':[], 'notifications/':[], 'models/':{models:['Alpha','Beta','Gamma'].map(name=>({name,id:name,provider:'test',available:true})),providers:[]},
+        'arena/':[],
+        'agent/interpret/':{type:'CONVERSATION',response:'A test response.'},
         'interviews/test/start/':{session:{practice_mode:'audio_only',language:'en-IN',security_mode:'practice',
           consents:{camera:false,microphone:true}},current_question:{id:1,question:'Explain a closure.'}},
       }[key] || {};
@@ -87,6 +102,54 @@ const local=!process.env.VOICE_TEST_ORIGIN;
     await page.locator('button[aria-label*="Voice input" i]').first().click();
     await ready();
     assert.equal(await page.getByText('Voice diagnostics',{exact:true}).count(),0);
+    if(process.env.AGENT_TEST){
+      const talk=async t=>{await say(t);await ready();console.log(t,await page.evaluate(()=>spoken.at(-1)))};
+      const field=k=>page.locator('[data-agent-field="interview.'+k+'"]').inputValue();
+      await talk('Search conversation history for Python');
+      assert(await page.locator('input').evaluateAll(els=>els.some(el=>el.value==='Python')));
+      await talk('Open Settings, change the theme to dark, change your nickname to Jarvis and set the AI language to Hindi.');
+      assert(posts.some(([k,b])=>k==='voice/preferences/' && b.nickname==='Jarvis'));
+      await talk('Create a habit called Stretch and complete it');
+      assert(posts.some(([k])=>k.endsWith('/checkin/')));
+      await talk('Remind me to practice tomorrow at 8 AM');
+      assert(posts.some(([k])=>k==='assistant/reminders/'));
+      await talk('Open Model Arena and select models Beta and Gamma');
+      assert.equal(await page.getByRole('button',{name:'Gamma',exact:true}).getAttribute('aria-pressed'),'true');
+      assert.equal(await page.getByRole('button',{name:'Alpha',exact:true}).getAttribute('aria-pressed'),'false');
+      await talk('Start deep research');
+      await talk('Quantum computing');
+      assert(posts.some(([k,b])=>k==='research/' && b.topic==='Quantum computing'));
+      await talk('Click Add source');
+      await talk('Click nonexistent button');
+      assert.match(await page.evaluate(()=>spoken.at(-1)),/could not identify/);
+      await talk('Hi Nova, open Interview Studio and immediately start an AI/ML interview with five questions');
+      assert.equal(await field('interviewType'),'ai_ml');
+      assert.equal(await field('questionCount'),'5');
+      assert.match(await page.evaluate(()=>spoken.at(-1)),/difficulty/);
+      await talk('Advanced, and change questions to ten');
+      assert.equal(await field('questionCount'),'10');
+      assert.equal(await field('difficulty'),'advanced');
+      assert.match(await page.evaluate(()=>spoken.at(-1)),/security/);
+      await talk('Pause workflow');
+      await talk('Resume workflow');
+      await talk('Cancel workflow');
+      assert.equal(draft,null);
+      await talk('Start AI ML interview with five questions at advanced difficulty');
+      await page.reload();
+      await page.getByRole('button',{name:'Voice assistant',exact:true}).click();
+      await page.getByText('Resume',{exact:true}).click();
+      await page.getByText(/Which security mode/).first().waitFor();
+      await page.getByText('Talk now',{exact:true}).click();
+      await talk('Practice');
+      await page.getByText('Check devices and start',{exact:true}).click();
+      await page.waitForURL(origin+'/interview/practice/test');
+      await ready();
+      assert.equal(posts.filter(([k])=>k==='agent/execute/').length,1);
+      assert(posts.some(([k])=>k==='interviews/test/start/'));
+      assert.deepEqual(errors,[]);
+      console.log('PASS workflow, refresh and interview handoff');
+      return;
+    }
     await page.evaluate(()=>window.emit('Open settings',false));
     assert.equal(page.url(),origin+'/app/chat');
     await check('Open Settings.','/app/settings','h1:has-text("Settings")');

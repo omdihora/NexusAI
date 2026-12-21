@@ -1,3 +1,4 @@
+import {useAgentPage,field,choice,toggle,button,text} from '../../../features/voice-agent/registry';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
@@ -292,6 +293,13 @@ export default function NexusLive() {
   const isSpeaking = liveState === LIVE_STATES.AI_SPEAKING;
   const isListening = liveState === LIVE_STATES.LISTENING;
   const isThinking = liveState === LIVE_STATES.THINKING;
+
+  useAgentPage('live',{fields:{muted:toggle(speakerMuted,setSpeakerMuted),
+    language:choice(language,setLanguage,['en-IN','en-US','hi-IN','gu-IN'])},
+    actions:{start:button('Live session created',async()=>Boolean(await ensureSession())),
+      stop:button('Stopped playback',()=>{speechQueueRef.current?.stop();return true}),
+      microphone:button('Microphone requested',()=>{startMic();return true},{enabled:!micEnabled,confirm:true})}
+  });
 
   return (
     <div className="interview-live-shell">

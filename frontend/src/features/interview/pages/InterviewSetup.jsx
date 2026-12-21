@@ -1,4 +1,6 @@
+import {useAgentPage,field,choice,toggle,button,text} from '../../../features/voice-agent/registry';
 import React, { useEffect, useState } from 'react';
+import {useVoiceAssistant} from '../../../VoiceAssistant';
 import { api } from '../../../services/api';
 import { sample } from '../../../voice';
 import { useNavigate } from 'react-router-dom';
@@ -11,6 +13,7 @@ import '../styles/interview.css';
 
 export default function InterviewSetup() {
   const navigate = useNavigate();
+  const voice=useVoiceAssistant();
   const [categories, setCategories] = useState([]);
   const [interviewType, setInterviewType] = useState('python');
   const [targetRole, setTargetRole] = useState('');
@@ -68,15 +71,35 @@ export default function InterviewSetup() {
   const [phrase, setPhrase] = useState('');
   const capture = React.useRef();
   useEffect(()=>()=>capture.current?.abort(), []);
-  const handleStart = async (e) => {
-    e.preventDefault();
+  const formRef=React.useRef();
+  const submitting=React.useRef(false);
+  const handleStart = async (e, workflowId, signal) => {
+    e?.preventDefault();
+    if(!workflowId && voice?.controls.current?.manualStart?.()) return;
+    if(submitting.current || parsingResume || !formRef.current?.reportValidity()) return;
+    if(workflowId && (accommodations.verifyVoice || consents.recording))
+      throw Error('Cancel the workflow and use manual setup for recording or voice verification.');
     if (securityMode === 'strict' && !securityConsent) {
       setError('Please read and accept the Strict Proctored Interview consent before starting.');
       return;
     }
+    submitting.current=true;
     setBusy(true);
     setError('');
     try {
+      if(workflowId){
+        const monitored=securityMode!=='practice';
+        const video=practiceMode!=='text' && practiceMode!=='audio_only' && consents.camera;
+        const audio=practiceMode!=='text' && consents.microphone;
+        if(monitored && (!video || !audio || !consents.video_analysis))
+          throw Error('Camera, microphone and video analysis are required for monitored interviews.');
+        if(video || audio){
+          if(!navigator.mediaDevices?.getUserMedia) throw Error('Device access is unavailable in this browser.');
+          const stream=await navigator.mediaDevices.getUserMedia({video,audio});
+          stream.getTracks().forEach(track=>track.stop());
+        }
+        signal.throwIfAborted();
+      }
       if (accommodations.verifyVoice) {
         capture.current = new AbortController();
         setError('Recording for six seconds. Read the phrase now.');
@@ -91,7 +114,7 @@ export default function InterviewSetup() {
       }
       const isText = practiceMode === 'text';
       const isAudio = practiceMode === 'audio_only';
-      const res = await interviewApi.create({
+      const payload = {
         interview_type: interviewType,
         target_role: targetRole.trim(),
         target_company: targetCompany.trim(),
@@ -112,18 +135,37 @@ export default function InterviewSetup() {
           camera: !isText && !isAudio && consents.camera,
           microphone: !isText && consents.microphone,
         },
-      });
-      navigate(`/interview/practice/${res.session_id}`);
+      };
+      const res=workflowId ? await api('agent/execute/','POST',{...payload,workflow_id:workflowId,reviewed:true}) : await interviewApi.create(payload);
+      if(!res?.session_id) throw Error('No interview session returned.');
+      navigate('/interview/practice/'+res.session_id,{state:{agentStarted:Boolean(workflowId)}});
+      return true;
     } catch (err) {
       setError(err?.response?.data?.error || err?.message || 'Could not create interview session.');
+      if(workflowId) throw err;
     } finally {
+      submitting.current=false;
       setBusy(false);
     }
   };
 
+  useAgentPage('interview',{
+    ready:categories.length>0, busy:busy||parsingResume, categories,
+    fields:{
+      interviewType:choice(interviewType,setInterviewType,categories.map(c=>c.id)),
+      difficulty:choice(difficulty,setDifficulty,DIFFICULTIES.map(d=>d.id)),
+      language:choice(language,setLanguage,INTERVIEW_LANGUAGES.map(l=>l.code)),
+      securityMode:choice(securityMode,id=>{if(id!==securityMode)setSecurityConsent(false);setSecurityMode(id)},Object.keys(SECURITY_MODES)),
+      durationMinutes:choice(durationMinutes,setDurationMinutes,DURATIONS),
+      questionCount:choice(questionCount,setQuestionCount,QUESTION_COUNTS),
+    },
+    review:{practiceMode,consents,securityConsent,accommodations},
+    start:(id,signal)=>handleStart(null,id,signal),
+  });
+
   return (
     <div className="interview-workspace flex-1 overflow-y-auto">
-      <form onSubmit={handleStart} className="max-w-4xl mx-auto space-y-5">
+      <form ref={formRef} onSubmit={handleStart}><fieldset disabled={busy} className="max-w-4xl mx-auto space-y-5">
         <div>
           <h1 className="text-2xl font-semibold text-[#F4F4F8]">Configure Your Mock Interview</h1>
           <p className="text-xs text-[#9393A8] mt-1">Select a category, mode, role, and privacy preferences before entering the live studio.</p>
@@ -138,7 +180,7 @@ export default function InterviewSetup() {
             <label className="space-y-1">
               <span className="font-medium text-[#C8C8D8]">Interview Category (25 available)</span>
               <select
-                value={interviewType}
+                data-agent-field="interview.interviewType" value={interviewType}
                 onChange={(e) => setInterviewType(e.target.value)}
                 className="w-full h-10 px-3 rounded-xl bg-[#17171F] border border-white/10 text-[#F4F4F8]"
               >
@@ -181,7 +223,7 @@ export default function InterviewSetup() {
             <label className="space-y-1">
               <span className="font-medium text-[#C8C8D8]">Difficulty</span>
               <select
-                value={difficulty}
+                data-agent-field="interview.difficulty" value={difficulty}
                 onChange={(e) => setDifficulty(e.target.value)}
                 className="w-full h-10 px-3 rounded-xl bg-[#17171F] border border-white/10 text-[#F4F4F8]"
               >
@@ -191,7 +233,7 @@ export default function InterviewSetup() {
             <label className="space-y-1">
               <span className="font-medium text-[#C8C8D8]">Language</span>
               <select
-                value={language}
+                data-agent-field="interview.language" value={language}
                 onChange={(e) => setLanguage(e.target.value)}
                 className="w-full h-10 px-3 rounded-xl bg-[#17171F] border border-white/10 text-[#F4F4F8]"
               >
@@ -201,7 +243,7 @@ export default function InterviewSetup() {
             <label className="space-y-1">
               <span className="font-medium text-[#C8C8D8]">Duration</span>
               <select
-                value={durationMinutes}
+                data-agent-field="interview.durationMinutes" value={durationMinutes}
                 onChange={(e) => setDurationMinutes(Number(e.target.value))}
                 className="w-full h-10 px-3 rounded-xl bg-[#17171F] border border-white/10 text-[#F4F4F8]"
               >
@@ -211,7 +253,7 @@ export default function InterviewSetup() {
             <label className="space-y-1">
               <span className="font-medium text-[#C8C8D8]">Number of Questions</span>
               <select
-                value={questionCount}
+                data-agent-field="interview.questionCount" value={questionCount}
                 onChange={(e) => setQuestionCount(Number(e.target.value))}
                 className="w-full h-10 px-3 rounded-xl bg-[#17171F] border border-white/10 text-[#F4F4F8]"
               >
@@ -299,9 +341,9 @@ export default function InterviewSetup() {
           <div className="grid sm:grid-cols-3 gap-2.5">
             {Object.values(SECURITY_MODES).map((sm) => (
               <button
-                key={sm.id}
+                data-agent-field={securityMode===sm.id?"interview.securityMode":undefined} key={sm.id}
                 type="button"
-                onClick={() => setSecurityMode(sm.id)}
+                onClick={() => {if(sm.id!==securityMode)setSecurityConsent(false);setSecurityMode(sm.id)}}
                 className={`p-3 rounded-xl border text-left transition ${
                   securityMode === sm.id
                     ? sm.id === 'strict'
@@ -343,7 +385,7 @@ export default function InterviewSetup() {
             Enter Interview Studio
           </button>
         </div>
-      </form>
+      </fieldset></form>
     </div>
   );
 }

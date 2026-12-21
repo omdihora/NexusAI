@@ -1,3 +1,4 @@
+import {useAgentPage,field,choice,toggle,button,text} from '../features/voice-agent/registry';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Globe, Info, Plus, Search, Trash2 } from 'lucide-react';
@@ -22,7 +23,7 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
   const removeSource = (i) => setSources((prev) => prev.filter((_, idx) => idx !== i));
 
   const runResearch = async (e) => {
-    e.preventDefault();
+    e?.preventDefault();
     if (!topic.trim()) return;
     setBusy(true);
     setError('');
@@ -37,12 +38,21 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
         target_language: responseLanguage,
       });
       setResult(data);
+      return !!data?.report;
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy(false);
     }
   };
+
+  useAgentPage('research',{busy,fields:{
+    topic:field(topic,setTopic),useKb:toggle(useKb,setUseKb),
+    searchMode:choice(searchMode,setSearchMode,['auto','always','off'])},
+    actions:{run:button('Research completed',()=>runResearch(),{enabled:!!topic.trim()}),
+      source:button('Added a source field',()=>{addSource();return true}),
+      report:button('Research report',()=>{document.querySelector('[data-agent-report]')?.scrollIntoView();return !!result},{enabled:!!result})}
+  });
 
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-white text-[#111827]">
@@ -70,7 +80,7 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
             <span>{t('research.topicLabel', 'Research question or topic')}</span>
             <input
               required
-              value={topic}
+              data-agent-field="research.topic" value={topic}
               onChange={(e) => setTopic(e.target.value)}
               placeholder={t('research.topicPlaceholder', 'e.g. Compare WebAuthn passkeys vs OAuth2 session flows for web apps')}
               className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] focus:bg-white text-sm text-[#111827] focus:outline-none focus:border-[#7C3AED]"
@@ -146,7 +156,7 @@ export default function ResearchWorkspace({ selectedProvider, selectedModel, res
         </form>
 
         {result && (
-          <div className="p-6 rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs space-y-4">
+          <div data-agent-report className="p-6 rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B7280] border-b border-[#E5E7EB] pb-3">
               <span className="font-medium text-[#111827]">Model: {result.provider} · {result.model}</span>
               <span className="font-mono">{result.duration_ms}ms</span>

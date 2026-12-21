@@ -1,3 +1,4 @@
+import {useAgentPage} from '../features/voice-agent/registry';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -62,6 +63,11 @@ export default function AssistantWorkspace({ onRefreshNotifications }) {
     loadOverview();
   }, [loadOverview]);
 
+  useAgentPage('life',{ready:!loading});
+  useEffect(()=>{
+    window.addEventListener('nexus-life-update',loadOverview);
+    return ()=>window.removeEventListener('nexus-life-update',loadOverview);
+  },[loadOverview]);
   const setTab = (id) => {
     setSearchParams(id === 'overview' ? {} : { tab: id });
   };

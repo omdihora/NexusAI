@@ -39,6 +39,7 @@ import { interviewApi } from '../services/interviewApi';
 import { createInterviewRecorder, saveLocalRecording } from '../services/recordingService';
 import { analyzeTranscript } from '../services/speechAnalysis';
 import { createSpeechRecognition, isSpeechRecognitionSupported } from '../services/speechRecognition';
+import { useLocation } from 'react-router-dom';
 import { interviewAction } from '../../../services/voiceCommandRouter';
 import { wake } from '../../../voice';
 import { api as voiceApi } from '../../../services/api';
@@ -123,6 +124,7 @@ export default function LiveInterview() {
 
   const voicePrefs = useRef();
   const interviewCommand = useRef();
+  const announceStart=useLocation().state?.agentStarted;
   const resumeTimer=useRef();
   const allowResume=useRef(false);
   const [resumeListening,setResumeListening]=useState(false);
@@ -324,7 +326,9 @@ export default function LiveInterview() {
         }
 
         if (active) {
-          await askAndSpeakQuestion(started.current_question, sess);
+          if(announceStart && started.current_question && !isText)
+            await speakQuestion('Interview started.',{language:sess.language});
+          if(active) await askAndSpeakQuestion(started.current_question, sess);
         }
       } catch (err) {
         if (active) {

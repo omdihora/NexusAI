@@ -1,3 +1,4 @@
+import {useWorkflow} from './features/voice-agent/useWorkflow';
 import React, {createContext, useContext, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {useLocation} from 'react-router-dom';
 import {Mic} from 'lucide-react';
@@ -61,6 +62,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   const timeout = useRef();
   const [answer, setAnswer] = useState('');
   function stop() {
+    workflow.abort();
     session.current=null;
     suspended.current=null;
     turn.current++;
@@ -128,7 +130,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       if(!current(id)) return;
       speaking.current=false;
       if(afterSpeech) afterSpeech();
-      else if(session.current?.continuous) latest.current.start(false);
+      else if(session.current?.continuous || workflow.waiting()) latest.current.start(false);
       else {session.current=null;say('Microphone off. Press Talk now to continue.')}
     };
     if(!p.spoken || !window.speechSynthesis) return resume();
@@ -138,6 +140,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   }
   const executeAction=useVoiceActions({user,isAdmin,speak:reply,stop,prefs,current,
     onPreferences:saved=>{set(saved);latest.current.prefs=saved}});
+  const workflow=useWorkflow({open,user,isAdmin,stop,executeAction});
   async function execute(command,id){
     rec.current?.abort();
     clearTimeout(activeTimer.current);
@@ -151,7 +154,11 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     }
     say('Processing');
     try {
-      const result=await queue.current(command,()=>processVoiceTranscript({
+      const result=await queue.current(command,async()=>{
+        if(!current(id)) return;
+        const response=await workflow.handle(command,id);
+        if(response) return {type:'CONVERSATION',response};
+        return processVoiceTranscript({
         transcript:command,current:()=>current(id),
         onIntent:intent=>trace({intent}),
         onStatus:phase=>trace({phase}),
@@ -159,8 +166,13 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
           trace({selected:action});
           return latest.current.executeAction(action,params,id);
         },
-        askAI:transcript=>api('voice/commands/resolve/','POST',{transcript}),
-      }));
+        askAI:async transcript=>{
+          const proposal=await api('agent/interpret/','POST',{transcript});
+          if(['interview','form'].includes(proposal.workflow) && current(id))
+            return {type:'CONVERSATION',response:await workflow.handle(transcript,id,proposal)};
+          return proposal;
+        },
+      })});
       if(!result) return;
       if(result.executed && latest.current.prefs?.history) api('voice/commands/history/','POST',{intent:result.action}).catch(()=>{});
       trace({result:result.duplicate?'duplicate':result.type==='COMMAND'?result.executed:'response'});
@@ -296,6 +308,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   useLayoutEffect(()=>{
     latest.current={prefs,seconds,start,execute,executeAction};
     controls.current={
+      manualStart:workflow.manualStart,
       toggle:()=>session.current?stop():launch(true),
       settings:async()=>{stop();await launch(false);requestAnimationFrame(()=>{if(settingsRef.current)settingsRef.current.open=true})},
       stop,
@@ -349,6 +362,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       <p role="status" className={listening?'text-emerald-300':''}>{status}</p>
       {text && <p className="break-words">Heard: {text}</p>}
       {answer && <p className="max-h-36 overflow-auto break-words">{answer}</p>}
+      {workflow.panel}
       {import.meta.env.DEV && <details><summary>Voice diagnostics</summary>
         <pre className="whitespace-pre-wrap break-all">{JSON.stringify({...debug,supported:isSpeechRecognitionSupported(),route:location.pathname+location.search},null,2)}</pre>
       </details>}

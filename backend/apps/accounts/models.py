@@ -1,3 +1,4 @@
+import uuid
 from django.db import models
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -374,3 +375,17 @@ class VoiceCommand(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     intent = models.CharField(max_length=50)
     created = models.DateTimeField(auto_now_add=True)
+
+
+class AgentWorkflow(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    kind = models.CharField(max_length=32, default='interview')
+    status = models.CharField(max_length=20, default='pending')
+    values = models.JSONField(default=dict)
+    pending_field = models.CharField(max_length=32, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+    expires = models.DateTimeField()
+    completed = models.DateTimeField(null=True)
+    session_id = models.UUIDField(null=True)

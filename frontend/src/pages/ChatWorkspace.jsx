@@ -1,3 +1,4 @@
+import {useAgentPage,field,choice,button} from '../features/voice-agent/registry';
 import {useVoiceAssistant} from '../VoiceAssistant';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -421,6 +422,7 @@ export default function ChatWorkspace({
       );
       await onConversationsRefresh();
       lastFailedPromptRef.current = null;
+      return true;
     } catch (e) {
       if (e.name === 'AbortError') {
         setNotice('Generation stopped.');
@@ -584,6 +586,7 @@ export default function ChatWorkspace({
       });
       const reloaded = await api(`conversations/${activeConvId}/`);
       setMessages(reloaded.length ? reloaded : [newMsg]);
+      return true;
     } catch (e) {
       setError(e.message);
     } finally {
@@ -622,6 +625,7 @@ export default function ChatWorkspace({
         model: msg.model || '',
       });
       setNotice(t('chat.savedNotice', 'Response saved to Saved Responses.'));
+      return true;
     } catch (e) {
       setError(e.message);
     }
@@ -726,6 +730,15 @@ export default function ChatWorkspace({
   };
 
   const isEmptyWelcome = messages.length === 0 && !streamingText;
+
+  const latestResponse=messages.filter(m=>m.role==='assistant').at(-1);
+  useAgentPage('chat',{busy:busy||uploadingAny,fields:{draft:field(text,setText),mode:choice(mode,setMode,['chat','concise','deep'])},
+    actions:{
+      send:button('Message sent',()=>sendPrompt(),{enabled:!!text.trim()&&!stagedFiles.length,confirm:true}),
+      retry:button('Regenerated response',()=>handleRegenerate(latestResponse),{enabled:!!latestResponse&&!!activeConvId}),
+      save:button('Response saved',()=>handleSaveResponse(latestResponse),{enabled:!!latestResponse}),
+    }
+  });
 
   const composerElement = (
     <div className="w-full max-w-3xl mx-auto space-y-2">

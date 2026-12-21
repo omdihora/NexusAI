@@ -1,3 +1,4 @@
+import {useAgentPage,field,choice,toggle,button,text} from './features/voice-agent/registry';
 import {VoiceAssistantProvider} from './VoiceAssistant';
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -94,11 +95,16 @@ function WorkspaceShell({ initialView = 'app' }) {
     localStorage.setItem('nexus_response_language', code || 'auto');
   }, []);
 
+  const searchRequest=React.useRef(0);
+  const [resultsFor,setResultsFor]=useState(null);
   const refreshConversations = useCallback(async () => {
+    const token=++searchRequest.current;
     const params = new URLSearchParams();
     if (searchQuery.trim()) params.set('q', searchQuery.trim());
     if (showArchived) params.set('archived', 'true');
     const data = await api(`conversations/?${params.toString()}`);
+    if(token!==searchRequest.current) return;
+    setResultsFor(searchQuery);
     setConversations(data);
   }, [searchQuery, showArchived]);
 
@@ -142,6 +148,18 @@ function WorkspaceShell({ initialView = 'app' }) {
   };
 
   const activeConv = conversations.find((c) => c.id === activeConvId);
+
+  useAgentPage('workspace',{resultsFor,
+    options:(modelsCatalog.models||[]).filter(m=>m.available).map(m=>({value:m.provider+'::'+m.id,names:[m.name,m.id]})),
+    fields:{
+      search:field(searchQuery,v=>{setSidebarOpen(true);setSearchQuery(v)},text.catch('')),
+      sidebar:toggle(sidebarOpen,setSidebarOpen),
+      responseLanguage:choice(responseLanguage,handleChangeResponseLanguage,['en','hi','gu','fr','es','de','auto']),
+      model:choice(selectedProvider+'::'+selectedModel,v=>{const [provider,id]=v.split('::');setSelectedProvider(provider);setSelectedModel(id)},
+        (modelsCatalog.models||[]).filter(m=>m.available).map(m=>m.provider+'::'+m.id)),
+    },
+    actions:{first:button('Opened the first conversation',()=>{setActiveConvId(conversations[0].id);navigate('/app/chat');return true},{enabled:resultsFor===searchQuery&&!!conversations.length})}
+  });
 
   return (
     <div className="h-[100dvh] flex overflow-hidden obsidian-canvas text-[#F4F4F8]">

@@ -1,3 +1,4 @@
+import {useAgentPage,field,choice,toggle,button,text} from '../features/voice-agent/registry';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Camera, Check, Download, Edit3, KeyRound, Laptop, MapPin, Monitor, Palette, ScanFace, Settings, Shield, Sliders, Smartphone, Tablet, Trash2, User } from 'lucide-react';
@@ -106,6 +107,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
       });
       setUser(updated);
       setNotice(t('settings.savedNotice', 'Preferences saved.'));
+      return Boolean(updated?.id);
     } catch (err) {
       setError(err.message);
     }
@@ -342,6 +344,13 @@ export default function SettingsPage({ onConversationsRefresh }) {
     }
   };
 
+  useAgentPage('settings',{fields:{tab:choice(tab,setTab,['general','appearance','ai','security','privacy']),
+    fontSize:choice(fontSize,setFontSize,['sm','md','lg']),reducedMotion:toggle(reducedMotion,setReducedMotion),
+    creativity:field(prefs.creativity,v=>setPrefs(p=>({...p,creativity:v})),choice(0,null,Array.from({length:13},(_,i)=>i/10)).schema)},
+    actions:{save:button('Settings saved',()=>saveProfile(),{confirm:true}),
+      dark:button('Dark mode is active',()=>document.documentElement.classList.contains('dark'))}
+  });
+
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-white text-[#111827]">
       <div className="max-w-5xl mx-auto space-y-6">
@@ -493,7 +502,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
                   min="0"
                   max="1.2"
                   step="0.1"
-                  value={prefs.creativity ?? 0.7}
+                  data-agent-field="settings.creativity" value={prefs.creativity ?? 0.7}
                   onChange={(e) => setPrefs({ ...prefs, creativity: parseFloat(e.target.value) })}
                   className="w-full accent-[#7C3AED]"
                 />

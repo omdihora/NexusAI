@@ -1,3 +1,4 @@
+import {useAgentPage,field,choice,toggle,button,text} from '../features/voice-agent/registry';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -403,6 +404,11 @@ export default function AdminPortal() {
       setError(e.message);
     }
   };
+
+  useAgentPage('admin',{ready:!authLoading,verified:!!authState?.admin_session_verified,
+    fields:authState?.admin_session_verified?{section:choice(section,setSection,['overview','users','activity','security','ai','api_health','files','devices','locations','interviews','sessions','audit']),
+      query:field(userQuery,v=>{setUserQuery(v);setUserPage(1)},text.catch(''))}:{}
+  });
 
   if (authLoading) {
     return (

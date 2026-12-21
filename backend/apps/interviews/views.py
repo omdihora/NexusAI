@@ -139,6 +139,10 @@ def interview_categories(_request):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def create_interview(request):
+    return create_interview_session(request)
+
+
+def create_interview_session(request):
     if not _feature_enabled():
         return Response({'error': 'Interview Studio is currently disabled.'}, status=503)
     ser = CreateInterviewSerializer(data=request.data)

@@ -1,3 +1,4 @@
+import {useAgentPage,field,choice,toggle,button,text} from '../features/voice-agent/registry';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -18,12 +19,18 @@ export default function PromptLibrary({ onUsePrompt }) {
   const [copiedId, setCopiedId] = useState(null);
   const [error, setError] = useState('');
 
+  const request=React.useRef(0);
+  const [loaded,setLoaded]=useState(null);
+  const filter=JSON.stringify([q,category,favOnly]);
   const load = async () => {
+    const id=++request.current;
     const params = new URLSearchParams();
     if (q) params.set('q', q);
     if (category && category !== 'All') params.set('category', category);
     if (favOnly) params.set('favorites', 'true');
     const res = await api(`prompts/?${params.toString()}`);
+    if(id!==request.current) return;
+    setLoaded(filter);
     setData(res);
   };
 
@@ -32,7 +39,7 @@ export default function PromptLibrary({ onUsePrompt }) {
   }, [q, category, favOnly]);
 
   const handleSave = async (e) => {
-    e.preventDefault();
+    e?.preventDefault();
     setError('');
     try {
       if (editingId) {
@@ -44,6 +51,7 @@ export default function PromptLibrary({ onUsePrompt }) {
       setEditingId(null);
       setForm({ title: '', category: 'Programming', description: '', content: '' });
       await load();
+      return true;
     } catch (err) {
       setError(err.message);
     }
@@ -66,6 +74,17 @@ export default function PromptLibrary({ onUsePrompt }) {
       setError(err.message);
     }
   };
+
+  useAgentPage('prompts',{ready:loaded===filter,fields:{search:field(q,setQ,text.catch('')),
+    favorites:toggle(favOnly,setFavOnly),category:choice(category,setCategory,['All',...data.categories]),
+    ...(showForm?{title:field(form.title,title=>setForm(old=>({...old,title}))),content:field(form.content,content=>setForm(old=>({...old,content})))}:{})},
+    actions:{
+      create:button('New prompt form opened',()=>{setEditingId(null);setForm({title:'',category:'Programming',description:'',content:''});setShowForm(true);return true},{enabled:!showForm}),
+      edit:button('Editing the first prompt',()=>{const p=data.prompts[0];setEditingId(p.id);setForm({title:p.title,category:p.category,description:p.description,content:p.content});setShowForm(true);return true},{enabled:!!data.prompts[0]&&!data.prompts[0].is_system&&!showForm}),
+      close:button('Closed prompt form',()=>{setShowForm(false);return true},{enabled:showForm}),
+      save:button('Save prompt',()=>handleSave(),{confirm:true,enabled:showForm&&!!form.title.trim()&&!!form.content.trim()}),
+      first:button('Loaded the first prompt in chat',()=>{onUsePrompt(data.prompts[0].content);navigate('/app/chat');return true},{enabled:!!data.prompts.length&&!showForm})}
+  });
 
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-white text-[#111827]">
@@ -139,7 +158,7 @@ export default function PromptLibrary({ onUsePrompt }) {
           <div className="relative flex-1 min-w-[220px]">
             <Search className="w-4 h-4 text-[#6B7280] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
-              value={q}
+              data-agent-field="prompts.search" value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder={t('prompts.searchPlaceholder', 'Search prompts…')}
               className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#F8F9FC] border border-[#E5E7EB] focus:bg-white text-sm text-[#111827] focus:outline-none focus:border-[#7C3AED]"

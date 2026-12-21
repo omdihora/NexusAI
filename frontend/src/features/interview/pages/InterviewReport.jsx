@@ -1,3 +1,4 @@
+import {useAgentPage,field,choice,toggle,button,text} from '../../../features/voice-agent/registry';
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, Download, Trash2, Video } from 'lucide-react';
@@ -40,6 +41,10 @@ export default function InterviewReport() {
     setRecordingBlob(null);
     setRecordingUrl('');
   };
+
+  useAgentPage('report',{ready:!!report,actions:{
+    download:button('Export requested',async()=>{await exportInterviewReportPdf(report);return true},{confirm:true})}
+  });
 
   if (error) return <div className="interview-workspace p-8 text-rose-300 text-sm">{error}</div>;
   if (!report) return <div className="interview-workspace p-8 text-[#9393A8] text-sm">Loading interview report…</div>;

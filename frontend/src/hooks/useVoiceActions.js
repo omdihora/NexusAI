@@ -12,9 +12,10 @@ const writes = {
   SAVE_JOURNAL:['journal','content','entry'],
 };
 
-export function useVoiceActions({user,isAdmin,speak,stop,prefs,onPreferences,current}) {
+export function useVoiceActions({user,isAdmin,speak:announce,stop,prefs,onPreferences,current}) {
   const navigate=useNavigate();
-  return useCallback(async (action,{value}={},id)=>{
+  return useCallback(async (action,{value}={},id,silent=false)=>{
+    const speak=silent?()=>{}:announce;
     if (!user || !current(id)) return false;
     if (action==='OPEN_ADMIN' && !isAdmin) {
       speak('Access denied.',id);
@@ -58,7 +59,8 @@ export function useVoiceActions({user,isAdmin,speak,stop,prefs,onPreferences,cur
     const result=await api('assistant/'+resource+'/','POST',payload);
     if(!result?.[key]) throw new Error('Could not confirm that the change was saved.');
     if(!current(id)) return false;
+    window.dispatchEvent(new Event('nexus-life-update'));
     speak('Saved to '+resource+'.',id);
     return true;
-  },[user,isAdmin,navigate,current,speak,stop,onPreferences,prefs]);
+  },[user,isAdmin,navigate,current,announce,stop,onPreferences,prefs]);
 }
