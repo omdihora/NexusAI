@@ -53,6 +53,7 @@
 .voice-dock button,.voice-card summary {cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;
   border-radius:18px;padding:9px 12px;background:#ffffff0e;color:#e3e7fa;font:inherit;border:1px solid #ffffff10}
 .voice-card header button {width:34px;height:34px;padding:0}
+.voice-card header button.voice-orb {width:48px;height:48px;padding:0}
 .voice-card .voice-stop {background:#f85d8026;color:#ffa6b9}
 .voice-dock .voice-launch,.voice-orb {
   display:grid;place-items:center;width:48px;height:48px;border-radius:50%;color:white;flex-shrink:0;

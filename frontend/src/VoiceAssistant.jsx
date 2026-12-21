@@ -360,12 +360,18 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   const active=phase!=='idle';
   const caption=text || (answer!==workflow.message && answer);
   return <aside className="voice-dock" data-phase={phase}>
-    {!open ? <button onClick={()=>launch(false)} aria-label="Voice assistant" className="voice-launch"><AudioLines/></button> :
+    {!open ? <button onClick={()=>launch(true)} aria-label="Voice assistant" className="voice-launch"><AudioLines/></button> :
     <>
     {open && <div className="voice-aura" data-active={active ? 'true' : 'false'} aria-hidden="true"/>}
     <section className="voice-card">
       <header>
-        <div className="voice-orb" aria-hidden="true"><AudioLines size={24}/></div>
+        <button
+          type="button"
+          className="voice-orb"
+          aria-label={active ? 'Restart listening' : 'Start listening'}
+          title={active ? 'Listening — click to stop' : 'Click to talk'}
+          onClick={() => { if (active) { stop(); setAnswer(''); } else { setAnswer(''); start(false); } }}
+        ><AudioLines size={24}/></button>
         <div className="voice-title">
           <h2>{prefs?.nickname || 'Voice assistant'}</h2>
           <p role="status">{status==='Listening. Speak now.'?'Listening':status==='Processing'?'Thinking':status}</p>
@@ -379,10 +385,11 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
         <pre className="whitespace-pre-wrap break-all">{JSON.stringify({...debug,supported:isSpeechRecognitionSupported(),route:location.pathname+location.search},null,2)}</pre>
       </details>}
       {prefs && <fieldset disabled={busy}>
-        <div className="voice-tools">
-          <button className="voice-main" onClick={()=>{setAnswer('');start(false)}}><Mic size={16}/>Talk now</button>
-          {prefs.wake && <button onClick={()=>{setAnswer('');start(true)}}>Listen for Hi {prefs.nickname}</button>}
-        </div>
+        {prefs.wake && (
+          <div className="voice-tools">
+            <button onClick={()=>{setAnswer('');start(true)}}>Listen for Hi {prefs.nickname}</button>
+          </div>
+        )}
         <details ref={settingsRef} onToggle={e=>{if(e.currentTarget.open) stop()}}>
           <summary><SlidersHorizontal size={14}/> Voice settings</summary>
           <p>Keep this tab visible. Your browser may send speech to its provider. Unmatched requests may use Gemini or OpenRouter.</p>
