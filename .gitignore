@@ -15,6 +15,7 @@ media/
 *.log
 .pytest_cache/
 .face_models/
+.speaker_models/
 .DS_Store
 Thumbs.db
 

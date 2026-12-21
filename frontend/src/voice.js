@@ -8,7 +8,10 @@
   return null;
 }
 
-export async function sample(signal, deviceId) {
+export async function sample(signal, deviceId, onStart) {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.OfflineAudioContext) {
+    throw new Error('Voice recording requires a secure browser tab with microphone and audio recording support.');
+  }
   const stream = await navigator.mediaDevices.getUserMedia({audio: deviceId ? {deviceId:{exact:deviceId}} : true});
   const stop = () => stream.getTracks().forEach(t=>t.stop());
   try {
@@ -21,12 +24,15 @@ export async function sample(signal, deviceId) {
       recorder.onstop = resolve;
       recorder.onerror = reject;
       recorder.start();
+      onStart?.();
       setTimeout(()=>{if(recorder.state==='recording') recorder.stop()}, 6000);
     });
     stop();
     signal.throwIfAborted();
     const context = new OfflineAudioContext(1, 96000, 16000);
-    const buffer = await context.decodeAudioData(await new Blob(chunks).arrayBuffer());
+    const blob = new Blob(chunks, {type:recorder.mimeType});
+    if (!blob.size) throw new Error('The microphone returned no audio. Check your input device and retry.');
+    const buffer = await context.decodeAudioData(await blob.arrayBuffer());
     const pcm = Int16Array.from(buffer.getChannelData(0), n=>Math.max(-1,Math.min(1,n))*32767);
     let raw = '';
     for (const byte of new Uint8Array(pcm.buffer)) raw += String.fromCharCode(byte);

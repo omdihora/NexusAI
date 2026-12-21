@@ -13,7 +13,11 @@ from apps.prompts import views as pv
 from core import views as v
 
 def health_check(_request):
-    return JsonResponse({'status': 'ok', 'service': 'nexus-ai-backend'})
+    data = {'status': 'ok', 'service': 'nexus-ai-backend'}
+    if _request.GET.get('voice') == '1':
+        from apps.accounts.voice import enrollment_ready
+        data['voice_enrollment'] = enrollment_ready()
+    return JsonResponse(data)
 
 
 urlpatterns = [

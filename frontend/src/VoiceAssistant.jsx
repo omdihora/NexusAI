@@ -48,7 +48,15 @@ function Panel({staff}) {
   async function run(fn) {
     working(true);
     try { await fn() }
-    catch(e) { say(e.response?.data?.error || e.message || 'Please try again') }
+    catch(e) {
+      const hints = {
+        NotAllowedError:'Allow microphone access for this site, then press Record again.',
+        NotFoundError:'No microphone found. Connect a microphone and retry.',
+        NotReadableError:'The microphone is busy. Close other recording apps and retry.',
+        AbortError:'Recording stopped.',
+      };
+      say(hints[e.name] || e.response?.data?.error || e.message || 'Please try again');
+    }
     finally { working(false) }
   }
   function launch() {
@@ -116,18 +124,24 @@ function Panel({staff}) {
     });
     if(engine){rec.current=engine;listen(true);engine.start()}
   }
+  async function finishEnrollment() {
+    await api('voice/enrollment/complete/','POST',{});
+    enroll(true);
+    prompt(null);
+    say('Voice enrolled. Press Verify voice and speak for six seconds to try it.');
+  }
   function record() {
     stop();
     run(async()=>{
       capture.current=new AbortController();
-      say('Recording for six seconds');
-      const pcm=await sample(capture.current.signal,device);
+      say('Waiting for microphone access');
+      const pcm=await sample(capture.current.signal,device,()=>say('Recording now. Read the phrase aloud for six seconds.'));
       say('Checking sample');
       if(!pending) return say((await api('voice/verify/','POST',{pcm})).status);
       const next=await api('voice/enrollment/sample/','POST',{pcm});
       if(next.samples===3){
-        await api('voice/enrollment/complete/','POST',{});
-        enroll(true);prompt(null);say('Enrolled');
+        prompt(next);
+        await finishEnrollment();
       } else {prompt(next);say('Sample accepted')}
     });
   }
@@ -154,9 +168,12 @@ function Panel({staff}) {
         <details><summary>Speaker profile · {enrolled?'Enrolled':'Optional'}</summary>
           <p>Three samples go to the server for processing. Only encrypted voice features are retained. This check can be fooled by replay or synthesized speech.</p>
           <select aria-label="Sample microphone" value={device} onChange={e=>select(e.target.value)}><option value="">Default microphone</option>{devices.map((d,i)=><option key={i} value={d.deviceId}>{d.label || 'Mic '+(i+1)}</option>)}</select>
-          <button onClick={()=>run(async()=>{stop();prompt(await api('voice/enrollment/start/','POST',{consent:true}));say('Read the phrase aloud after pressing Record')})}>I consent · start enrollment</button>
-          {pending && <p>{pending.phrase}</p>}
-          {(pending || enrolled) && <button onClick={record}>{pending?'Record '+(pending.samples+1)+'/3':'Verify voice'}</button>}
+          <button onClick={()=>run(async()=>{stop();say('Preparing voice enrollment');prompt(await api('voice/enrollment/start/','POST',{consent:true}));say('Read the phrase aloud after pressing Record')})}>{pending?'Restart enrollment':'I consent to voice enrollment'}</button>
+          <p aria-live="polite" className="my-2 text-indigo-200">{status}</p>
+          {pending && pending.samples < 3 && <p>{pending.phrase}</p>}
+          {pending?.samples===3
+            ? <button onClick={()=>run(finishEnrollment)}>Retry saving voice profile</button>
+            : (pending || enrolled) && <button onClick={record}>{pending?'Record '+(pending.samples+1)+'/3':'Verify voice'}</button>}
           <button onClick={()=>run(async()=>{if(confirm('Delete voice profile?')){stop();await api('voice/profile/','DELETE');prompt(null);enroll(false);say('Deleted')}})}>Delete profile</button>
         </details>
         {staff && <details><summary>Voice administration</summary>

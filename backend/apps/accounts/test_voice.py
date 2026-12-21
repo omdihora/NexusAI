@@ -1,4 +1,9 @@
-﻿from unittest.mock import patch
+﻿import base64
+import os
+import wave
+from pathlib import Path
+from unittest import skipUnless
+from unittest.mock import patch
 from cryptography.fernet import Fernet
 from django.contrib.auth.models import User
 from rest_framework.test import APITestCase
@@ -71,3 +76,45 @@ class VoiceTests(APITestCase):
         self.assertTrue(self.client.post(url, data).data['completed'])
         self.assertEqual(self.client.post(url, data).status_code, 409)
         self.assertTrue(q.answer.skipped)
+
+    @patch.dict(os.environ, VOICE_ENCRYPTION_KEY='', VOICE_MODEL_DIR='')
+    def test_default_profile_key(self):
+        from .voice import profile_cipher
+        from cryptography.fernet import InvalidToken
+        with self.settings(SECRET_KEY='test-only-secret-a'):
+            token = profile_cipher().encrypt(b'test')
+            self.assertEqual(profile_cipher().decrypt(token), b'test')
+        with self.settings(SECRET_KEY='test-only-secret-b'):
+            with self.assertRaises(InvalidToken):
+                profile_cipher().decrypt(token)
+        with self.settings(SECRET_KEY='local-development-only-change-this'):
+            with self.assertRaises(RuntimeError):
+                profile_cipher()
+
+    @skipUnless(os.getenv('VOICE_TEST_WAV_DIR'), 'Needs four synthetic 16 kHz test WAVs')
+    @patch.dict(os.environ, VOICE_ENCRYPTION_KEY='', VOICE_MODEL_DIR='')
+    def test_real_enrollment(self):
+        def request(action, **data):
+            result = self.client.post('/api/v1/voice/' + action + '/', data, format='json')
+            self.assertEqual(result.status_code, 200, result.data)
+            return result.data
+
+        def audio(number):
+            with wave.open(str(Path(os.environ['VOICE_TEST_WAV_DIR']) / f'check{number}.wav')) as f:
+                return base64.b64encode(f.readframes(f.getnframes())).decode()
+
+        with self.settings(SECRET_KEY='synthetic-enrollment-test-only'):
+            self.assertTrue(self.client.get('/health/?voice=1').json()['voice_enrollment'])
+            request('enrollment/start', consent=True)
+            bad = self.client.post('/api/v1/voice/enrollment/sample/',
+                                   {'pcm': base64.b64encode(bytes(160000)).decode()}, format='json')
+            self.assertEqual(bad.status_code, 400)
+            for i, number in enumerate((3412, 5657, 8236)):
+                self.assertEqual(request('enrollment/sample', pcm=audio(number))['samples'], i+1)
+            self.assertTrue(request('enrollment/complete')['enrolled'])
+            profile = VoiceProfile.objects.get(user=self.user)
+            self.assertEqual(profile.dimensions, 512)
+            self.assertNotIn('vector', profile.protected)
+            self.assertEqual(request('verify', pcm=audio(7467))['status'], 'match')
+            self.client.delete('/api/v1/voice/profile/')
+            self.assertFalse(VoiceProfile.objects.exists())
