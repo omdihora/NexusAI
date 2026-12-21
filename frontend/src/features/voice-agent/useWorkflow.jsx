@@ -207,21 +207,27 @@ export function useWorkflow({open,isAdmin,stop,executeAction,user}){
       if(state.current===current) show({...current,message:clear?'Usual choices removed.':'Usual choices saved without security settings.'});
     }catch(e){if(state.current===current) show({...current,message:e.message})}
   }
-  const panel=view && <section aria-label="Workflow" aria-live="polite" className="rounded-lg bg-slate-800 p-3 text-sm">
+  const panel=view && <section aria-label="Workflow" aria-live="polite" className="voice-flow">
     <strong>{view.kind==='interview'?'Interview setup':'Assistant activity'}</strong>
-    {view.values && <div>{Object.values(view.values).join(' · ')}</div>}
-    <p>{view.message}</p>
+    {view.values && <div className="voice-tags">{Object.entries(view.values).map(([key,v])=>
+      <span key={key}>{v==='ai_ml'?'AI/ML':key==='questionCount'?v+' questions':key==='durationMinutes'?v+' min':String(v).replaceAll('_',' ')}</span>)}</div>}
+    <p>{view.message.startsWith('Review the form and consent')?'Review permissions before starting.':view.message}</p>
     {!view.submitting && view.kind!=='steps' && <>
-      <button onClick={()=>control(view.paused?'resume':'pause')}>{view.paused?'Resume':'Pause'}</button>
-      <button onClick={()=>control('cancel')}>Cancel workflow</button>
-      {view.kind==='interview' && !view.paused && location.pathname===paths.interview && <>
-        <button onClick={()=>control('use these selections')}>Use form selections</button>
-        {!missing(view.values) && <>
-          <button onClick={()=>remember(false)}>Remember usual choices</button>
-          <button onClick={()=>remember(true)}>Forget usual choices</button>
-          <button onClick={submit}>Check devices and start</button>
+      {view.paused && <button className="voice-main" onClick={()=>control('resume')}>Resume</button>}
+      {view.kind==='interview' && !view.paused && location.pathname===paths.interview && !missing(view.values) &&
+        <button className="voice-main" onClick={submit}>Check devices and start</button>}
+      <details>
+        <summary>Workflow options</summary>
+        {!view.paused && <button onClick={()=>control('pause')}>Pause</button>}
+        <button onClick={()=>control('cancel')}>Cancel workflow</button>
+        {view.kind==='interview' && !view.paused && location.pathname===paths.interview && <>
+          <button onClick={()=>control('use these selections')}>Use form selections</button>
+          {!missing(view.values) && <>
+            <button onClick={()=>remember(false)}>Remember usual choices</button>
+            <button onClick={()=>remember(true)}>Forget usual choices</button>
+          </>}
         </>}
-      </>}
+      </details>
     </>}
   </section>;
   function manualStart(){
@@ -236,5 +242,5 @@ export function useWorkflow({open,isAdmin,stop,executeAction,user}){
     const d=state.current;
     return d && !d.paused && (d.kind==='topic' || (d.kind==='interview' && !!missing(d.values)));
   }
-  return {handle,panel,abort,manualStart,waiting};
+  return {handle,panel,abort,manualStart,waiting,message:view?.message};
 }

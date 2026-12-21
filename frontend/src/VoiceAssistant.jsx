@@ -1,7 +1,8 @@
 import {useWorkflow} from './features/voice-agent/useWorkflow';
 import React, {createContext, useContext, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {useLocation} from 'react-router-dom';
-import {Mic} from 'lucide-react';
+import {Mic, Square, X, SlidersHorizontal, AudioLines} from 'lucide-react';
+import './voiceDock.css';
 import {useAuth} from './context/AuthContext';
 import {api} from './services/api';
 import {createSpeechRecognition, isSpeechRecognitionSupported, microphonePermission} from './services/speechRecognition';
@@ -74,6 +75,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     trace({state:'idle',mode:'OFF',phase:'READY'});
     speaking.current = false;
     listen(false);
+    display('');
     say('Microphone off');
   }
   useEffect(()=>{
@@ -273,7 +275,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       onFinal:value=>{
         if(!current(id)||handled||speaking.current) return;
         retries.current=0;
-        display(value);
+        display('');
         const command=spokenCommand(value,p.nickname,!active);
         trace({final:value,wake:wake(value,p.nickname)!==null,interim:''});
         if(detectCommand(command ?? value).action==='STOP_SPEAKING'){
@@ -354,29 +356,36 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     });
   }
   const update = patch => {stop();set({...prefs,...patch})};
-  return <aside className="fixed bottom-5 right-5 z-50 text-sm text-white">
-    {!open ? <button onClick={()=>launch(false)} aria-label="Voice assistant" className="rounded-full bg-indigo-600 shadow-lg p-3"><Mic/></button> :
-    <section className="w-80 max-w-[92vw] max-h-[80vh] overflow-auto rounded-2xl bg-slate-950 border border-indigo-400/40 shadow-xl p-4 space-y-3 [&_button]:rounded-lg [&_button]:bg-indigo-800 [&_button]:p-2 [&_input]:bg-slate-800 [&_select]:bg-slate-800">
-      <button className="float-right" onClick={()=>{stop();show(false)}}>Close</button>
-      <h2 className="font-bold text-lg">{prefs?.nickname || 'Voice assistant'}</h2>
-      <p role="status" className={listening?'text-emerald-300':''}>{status}</p>
-      {text && <p className="break-words">Heard: {text}</p>}
-      {answer && <p className="max-h-36 overflow-auto break-words">{answer}</p>}
+  const phase=status==='Speaking'?'speaking':status==='Processing'?'thinking':listening?'listening':session.current?'connecting':'idle';
+  const active=phase!=='idle';
+  const caption=text || (answer!==workflow.message && answer);
+  return <aside className="voice-dock" data-phase={phase}>
+    {!open ? <button onClick={()=>launch(false)} aria-label="Voice assistant" className="voice-launch"><AudioLines/></button> :
+    <>
+    {open && <div className="voice-aura" data-active={active ? 'true' : 'false'} aria-hidden="true"/>}
+    <section className="voice-card">
+      <header>
+        <div className="voice-orb" aria-hidden="true"><AudioLines size={24}/></div>
+        <div className="voice-title">
+          <h2>{prefs?.nickname || 'Voice assistant'}</h2>
+          <p role="status">{status==='Listening. Speak now.'?'Listening':status==='Processing'?'Thinking':status}</p>
+        </div>
+        {active && <button className="voice-stop" aria-label="Stop listening" title="Stop listening" onClick={()=>{stop();setAnswer('')}}><Square size={14} fill="currentColor"/></button>}
+        <button aria-label="Close" title="Close" onClick={()=>{stop();setAnswer('');show(false)}}><X size={18}/></button>
+      </header>
+      {caption && <div className="voice-caption">{caption}</div>}
       {workflow.panel}
       {import.meta.env.DEV && <details><summary>Voice diagnostics</summary>
         <pre className="whitespace-pre-wrap break-all">{JSON.stringify({...debug,supported:isSpeechRecognitionSupported(),route:location.pathname+location.search},null,2)}</pre>
       </details>}
-      <button onClick={stop}>Stop listening</button>
-      {prefs && <fieldset disabled={busy} className="space-y-3 disabled:opacity-70">
-        <div className="flex flex-wrap gap-2">
-          <button onClick={()=>{setAnswer('');start(false)}}><Mic className={listening?'animate-pulse inline':'inline'}/> Talk now</button>
+      {prefs && <fieldset disabled={busy}>
+        <div className="voice-tools">
+          <button className="voice-main" onClick={()=>{setAnswer('');start(false)}}><Mic size={16}/>Talk now</button>
           {prefs.wake && <button onClick={()=>{setAnswer('');start(true)}}>Listen for Hi {prefs.nickname}</button>}
         </div>
-        {seconds===0 && <p>Once started, listening continues until you say "Stop listening" or press Stop listening. It pauses when this tab is hidden.</p>}
-        <p>Talk now accepts direct speech. Try "Can you hear me?" or "Open settings". No enrollment required. In chat, say "Dictate" before a draft.</p>
-        <p className="text-xs text-slate-300">Keep this tab visible. Browser speech recognition may send audio to your browser provider. Unmatched requests use Gemini. Changes to personal records require confirmation.</p>
         <details ref={settingsRef} onToggle={e=>{if(e.currentTarget.open) stop()}}>
-          <summary>Voice settings</summary>
+          <summary><SlidersHorizontal size={14}/> Voice settings</summary>
+          <p>Keep this tab visible. Your browser may send speech to its provider. Unmatched requests may use Gemini or OpenRouter.</p>
           <label className="block">Listening duration
             <select value={seconds} onChange={e=>{setSeconds(+e.target.value);localStorage.setItem(storageKey,e.target.value)}}>
               <option value="0">Until I stop</option>
@@ -389,7 +398,6 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
           {['rate','pitch'].map(k=><label key={k} className="block">{k} <input type="range" min=".5" max="2" step=".1" value={prefs[k]} onChange={e=>update({[k]:+e.target.value})}/></label>)}
           <button onClick={()=>run(async()=>{stop();set(await api('voice/preferences/','PATCH',prefs));say('Saved')})}>Save</button>
           <button onClick={()=>run(async()=>{await api('voice/commands/history/','DELETE');say('History cleared')})}>Clear history</button>
-        </details>
         <details><summary>Speaker profile · {enrolled?'Enrolled':'Optional'}</summary>
           <p>Three samples go to the server for processing. Only encrypted voice features are retained. This check can be fooled by replay or synthesized speech.</p>
           <select aria-label="Sample microphone" value={device} onChange={e=>select(e.target.value)}><option value="">Default microphone</option>{devices.map((d,i)=><option key={i} value={d.deviceId}>{d.label || 'Mic '+(i+1)}</option>)}</select>
@@ -415,7 +423,8 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
             </div>)}
           </div>}
         </details>}
+        </details>
       </fieldset>}
-    </section>}
+    </section></>}
   </aside>;
 }
