@@ -4,7 +4,7 @@ import {Mic} from 'lucide-react';
 import {useAuth} from './context/AuthContext';
 import {api} from './services/api';
 import {createSpeechRecognition} from './features/interview/services/speechRecognition';
-import {wake, sample} from './voice';
+import {spokenCommand, voiceIntent, sample} from './voice';
 
 export default function VoiceAssistant() {
   const {user} = useAuth();
@@ -31,8 +31,11 @@ function Panel({staff}) {
   const turn = useRef(0);
   const capture = useRef();
   const speaking = useRef(false);
+  const timeout = useRef();
+  const [answer, setAnswer] = useState('');
   function stop() {
     turn.current++;
+    clearTimeout(timeout.current);
     rec.current?.abort();
     capture.current?.abort();
     if (speaking.current) window.speechSynthesis?.cancel();
@@ -64,16 +67,26 @@ function Panel({staff}) {
     run(async()=>{
       set(await api('voice/preferences/'));
       enroll((await api('voice/profile/')).enrolled);
-      list((await navigator.mediaDevices?.enumerateDevices() || []).filter(d=>d.kind==='audioinput'));
+      // Optional enrollment devices must never block browser recognition.
+      navigator.mediaDevices?.enumerateDevices?.()
+        .then(devices=>list(devices.filter(d=>d.kind==='audioinput')))
+        .catch(()=>list([]));
     });
   }
-  function reply(message, id) {
+  function reply(message, id, afterSpeech) {
     if(id!==turn.current) return;
-    say(message);
-    const resume = ()=>{speaking.current=false; if(id===turn.current && prefs.continuous && !document.hidden) start()};
+    setAnswer(message);
+    say(prefs.spoken && window.speechSynthesis ? 'Speaking' : 'Microphone off');
+    const resume = ()=>{
+      if(id!==turn.current) return;
+      speaking.current=false;
+      if(afterSpeech && !document.hidden) afterSpeech();
+      else if(prefs.continuous && !document.hidden) start(prefs.wake);
+      else say('Microphone off. Press Talk now to continue.');
+    };
     if (!prefs.spoken || !window.speechSynthesis) return resume();
     const voice = new SpeechSynthesisUtterance(message.slice(0,700));
-    Object.assign(voice,{lang:prefs.language,rate:prefs.rate,pitch:prefs.pitch,onend:resume});
+    Object.assign(voice,{lang:prefs.language,rate:prefs.rate,pitch:prefs.pitch,onend:resume,onerror:()=>{if(id===turn.current){speaking.current=false;say("Audio playback failed. Your answer is below.")}}});
     speaking.current=true;
     window.speechSynthesis.speak(voice);
   }
@@ -81,22 +94,26 @@ function Panel({staff}) {
     rec.current?.abort();
     listen(false);
     say('Processing');
+    command=command.trim();
     const changes = {'speak in hindi':{language:'hi-IN'},'speak in gujarati':{language:'gu-IN'},
       'speak in english':{language:'en-IN'}, 'speak more slowly':{rate:Math.max(.5,prefs.rate-.2)}};
-    if(Object.hasOwn(changes,command.toLowerCase())){
-      const saved = await api('voice/preferences/','PATCH',changes[command.toLowerCase()]);
+    if(Object.hasOwn(changes,command.toLowerCase().replace(/[.!?]+$/, ''))){
+      const saved = await api('voice/preferences/','PATCH',changes[command.toLowerCase().replace(/[.!?]+$/, '')]);
       set(saved);
       return say('Voice preferences updated');
     }
-    if (/^ask /i.test(command)) {
+    const intent = voiceIntent(command);
+    if (intent==='hello') return reply("Yes, I can hear you. How can I help?",id);
+    if (intent==='unsupported') return reply("Try saying open settings, or ask me a question.",id);
+    if (intent==='question') {
       if (!window.confirm('Send this question through your existing chat provider? Chat retention rules apply.\n'+command)) return say('Cancelled');
       const chat = await api('conversations/','POST',{is_temporary:true});
       if(id!==turn.current) return;
-      const answer = await api('conversations/'+chat.id+'/','POST',{message:command.slice(4),is_temporary:true});
-      return reply(answer.content,id);
+      const answer = await api('conversations/'+chat.id+'/','POST',{message:command.replace(/^ask\s+/i,''),is_temporary:true});
+      return reply(answer.content || answer.assistant_message?.content || 'No answer returned. Please try again.',id);
     }
     const data = {text:command};
-    if (/^remind me/i.test(command)) {
+    if (intent==='reminder') {
       if(!window.confirm('Create reminder? '+command)) return say('Cancelled');
       data.confirmed=true;
     }
@@ -105,30 +122,98 @@ function Panel({staff}) {
     if(action.route) navigate(action.route);
     reply(action.route ? 'Opening '+action.target : 'Reminder created',id);
   }
-  function start() {
+  function start(requireWake=false, followUp=false) {
     stop();
     const id=turn.current;
-    let until=0;
-    say(prefs.wake?'Listening for Hi '+prefs.nickname:'Listening for a command');
+    const waiting = 'Listening for Hi '+prefs.nickname;
+    let awaitingCommand = followUp || !requireWake;
+    let acknowledgement = false;
+    function followUpWindow(){
+      say("I'm listening. Ask your question now.");
+      clearTimeout(timeout.current);
+      timeout.current=setTimeout(()=>{
+        if(id!==turn.current || handled) return;
+        if(requireWake){awaitingCommand=false;say(waiting)}
+        else stop();
+      },8000);
+    }
+    let handled = false;
+    let started = false;
+    display('');
+    say('Starting microphone...');
+    function fail(code) {
+      if (id!==turn.current || handled) return;
+      stop();
+      const hints = {
+        'not-allowed':'Allow microphone access for this site, then press Talk now.',
+        'service-not-allowed':'Browser speech service blocked. Try Chrome with speech recognition enabled.',
+        'audio-capture':'Check your default microphone and close other recording apps.',
+        'not-supported':'Speech recognition is unavailable in this browser. Try Chrome.',
+        'network':'Browser transcription lost its connection. Check your network and retry.',
+        'timeout':'Microphone did not start. Check site permissions and press Talk now again.',
+      };
+      say(hints[code] || 'Speech recognition stopped: '+code);
+    }
+    timeout.current=setTimeout(()=>fail('timeout'),12000);
     const engine=createSpeechRecognition({
       language:prefs.language,
-      onError:code=>{if(id===turn.current){stop();say('Speech unavailable: '+code)}},
+      onError:fail,
+      onStatus:state=>{
+        if(id!==turn.current || state!=='listening' || started) return;
+        started=true;
+        clearTimeout(timeout.current);
+        listen(true);
+        if(followUp) followUpWindow();
+        else say(requireWake ? waiting : 'Listening. Speak now.');
+      },
+      onSpeech:active=>{
+        if(active && acknowledgement && id===turn.current){
+          acknowledgement=false;
+          followUpWindow();
+        }
+      },
+      onInterim:value=>{
+        if(value && acknowledgement && id===turn.current){
+          acknowledgement=false;
+          followUpWindow();
+        }
+        if(value && id===turn.current && !handled) display(value);
+      },
       onFinal:value=>{
-        if(id!==turn.current || window.speechSynthesis?.speaking || document.hidden) return;
-        const command = prefs.wake && Date.now()>until ? wake(value,prefs.nickname) : value;
-        if(command===null) return;
+        if(id!==turn.current || handled || document.hidden) return;
         display(value);
-        if(!command){until=Date.now()+8000;say('Listening for a command for 8 seconds');return}
+        const command=spokenCommand(value,prefs.nickname,!awaitingCommand);
+        if(command===null) {
+          say(waiting+'. Or press Talk now to skip the wake phrase.');
+          return;
+        }
+        clearTimeout(timeout.current);
+        if(!command){
+          awaitingCommand=true;
+          if(!prefs.spoken || !window.speechSynthesis) return followUpWindow();
+          acknowledgement=true;
+          say("I'm listening. Ask your question now.");
+          timeout.current=setTimeout(()=>{
+            if(id!==turn.current || handled || !acknowledgement) return;
+            handled=true;
+            rec.current?.abort();
+            listen(false);
+            reply("I'm listening.",id,()=>start(requireWake,true));
+          },700);
+          return;
+        }
+        handled=true;
+        setAnswer('');
         run(()=>execute(command,id));
       }
     });
-    if(engine){rec.current=engine;listen(true);engine.start()}
+    if(engine){rec.current=engine;engine.start()}
   }
   async function finishEnrollment() {
     await api('voice/enrollment/complete/','POST',{});
     enroll(true);
     prompt(null);
-    say('Voice enrolled. Press Verify voice and speak for six seconds to try it.');
+    say('Voice enrolled. Press Talk now to ask a question.');
   }
   function record() {
     stop();
@@ -142,7 +227,7 @@ function Panel({staff}) {
       if(next.samples===3){
         prompt(next);
         await finishEnrollment();
-      } else {prompt(next);say('Sample accepted')}
+      } else {prompt(next);say('Sample '+next.samples+' of 3 accepted. Microphone off. Record the next sample below or press Talk now to chat.')}
     });
   }
   const update = patch => set({...prefs,...patch});
@@ -151,11 +236,17 @@ function Panel({staff}) {
     <section className="w-80 max-w-[92vw] max-h-[80vh] overflow-auto rounded-2xl bg-slate-950 border border-indigo-400/40 shadow-xl p-4 space-y-3 [&_button]:rounded-lg [&_button]:bg-indigo-800 [&_button]:p-2 [&_input]:bg-slate-800 [&_select]:bg-slate-800">
       <button className="float-right" onClick={()=>{stop();show(false)}}>Close</button>
       <h2 className="font-bold text-lg">{prefs?.nickname || 'Voice assistant'}</h2>
-      <p role="status">{status}</p><p>{text}</p>
+      <p role="status" className={listening?'text-emerald-300':''}>{status}</p>
+      {text && <p className="break-words">Heard: {text}</p>}
+      {answer && <p className="max-h-36 overflow-auto break-words">{answer}</p>}
       <button onClick={stop}>Mute / stop speech</button>
       {prefs && <fieldset disabled={busy} className="space-y-3 disabled:opacity-70">
-        <button onClick={start}><Mic className={listening?'animate-pulse inline':'inline'}/> Listen</button>
-        <p>Browser recognition may send speech to your browser provider. Keep this tab visible. Try “Hi {prefs.nickname}, open settings”, “remind me to read in 5 minutes” or “ask why is the sky blue”.</p>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={()=>{setAnswer('');start(false)}}><Mic className={listening?'animate-pulse inline':'inline'}/> Talk now</button>
+          {prefs.wake && <button onClick={()=>{setAnswer('');start(true)}}>Listen for Hi {prefs.nickname}</button>}
+        </div>
+        <p>Talk now accepts direct speech. Try "Can you hear me?" or "Open settings". No enrollment required.</p>
+        <p className="text-xs text-slate-300">Keep this tab visible. Browser speech recognition may send audio to your browser provider. AI questions require confirmation.</p>
         <details onToggle={e=>{if(e.currentTarget.open) stop()}}>
           <summary>Voice settings</summary>
           <label>Nickname <input value={prefs.nickname} onChange={e=>update({nickname:e.target.value})}/></label>
