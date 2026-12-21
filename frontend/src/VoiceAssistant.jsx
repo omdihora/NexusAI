@@ -57,6 +57,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   const [device, select] = useState('');
   const [profiles, showProfiles] = useState(null);
   const rec = useRef();
+  const bargeRef = useRef();
   const turn = useRef(0);
   const capture = useRef();
   const speaking = useRef(false);
@@ -69,6 +70,8 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     turn.current++;
     clearTimeout(timeout.current);
     rec.current?.abort();
+    bargeRef.current?.abort();
+    bargeRef.current=null;
     capture.current?.abort();
     clearTimeout(activeTimer.current);
     if (speaking.current) cancelSpeech();
@@ -124,20 +127,62 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
         .then(items=>list(items.filter(d=>d.kind==='audioinput'))).catch(()=>{});
     });
   }
+  function stopBargeIn() {
+    if (bargeRef.current) {
+      try { bargeRef.current.abort(); } catch {}
+      bargeRef.current = null;
+    }
+  }
   function reply(message,id,afterSpeech){
     if(!current(id)) return;
     setAnswer(message);
     const p=latest.current.prefs;
     const resume=()=>{
+      stopBargeIn();
       if(!current(id)) return;
       speaking.current=false;
       if(afterSpeech) afterSpeech();
       else if(session.current?.continuous || workflow.waiting()) latest.current.start(false);
-      else {session.current=null;say('Microphone off. Press Talk now to continue.')}
+      else {session.current=null;say('Microphone off. Tap the orb to continue.')}
     };
     if(!p.spoken || !window.speechSynthesis) return resume();
     say('Speaking');
     speaking.current=true;
+    // Barge-in listener: say "stop" mid-reply to immediately interrupt & resume listening
+    stopBargeIn();
+    if (isSpeechRecognitionSupported()) {
+      const stopWordRe = /\b(stop|quiet|shut up|pause|cancel|enough|hold on|be quiet|stop speaking|stop talking|ruk|bas|band karo)\b/i;
+      let barged = false;
+      const onHear = (chunk) => {
+        if (barged || !speaking.current || !current(id)) return;
+        const txt = String(chunk || '').trim();
+        if (!txt) return;
+        if (stopWordRe.test(txt) || /(બંધ\s*કરો|રોકો|रुक|बंद\s*करो|बस)/.test(txt)) {
+          barged = true;
+          stopBargeIn();
+          cancelSpeech();
+          speaking.current = false;
+          trace({ intent: 'BARGE_IN_STOP', final: txt });
+          say('Listening');
+          setTimeout(() => {
+            if (current(id)) latest.current.start(false);
+          }, 90);
+        }
+      };
+      const barge = createSpeechRecognition({
+        language: p.language || 'en-IN',
+        continuous: true,
+        onInterim: onHear,
+        onFinal: onHear,
+        onError: () => {},
+        onEnd: () => {},
+        onStatus: () => {},
+      });
+      if (barge) {
+        bargeRef.current = barge;
+        try { barge.start(); } catch {}
+      }
+    }
     playSpeech(message.slice(0,700),{lang:p.language,rate:p.rate,pitch:p.pitch},resume);
   }
   const executeAction=useVoiceActions({user,isAdmin,speak:reply,stop,prefs,current,
