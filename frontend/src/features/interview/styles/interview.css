@@ -308,6 +308,30 @@
   }
 }
 
+@media (max-width: 480px) {
+  .interview-question-panel {
+    padding: 14px 14px;
+    border-radius: 16px;
+  }
+  .interview-transcript-card {
+    padding: 12px 12px;
+    border-radius: 16px;
+  }
+  .interview-camera,
+  .interviewer-avatar {
+    max-height: 190px;
+    border-radius: 16px;
+  }
+  .interviewer-avatar img {
+    width: 68px;
+    height: 68px;
+  }
+  .interview-score-card {
+    padding: 14px;
+    border-radius: 16px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .interview-workspace *,
   .interview-workspace *::before,

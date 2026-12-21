@@ -418,3 +418,60 @@ body {
   border-right: 3px solid #9d5cff;
   border-radius: 0.5rem 0 0 0.5rem;
 }
+
+/* ============================================================
+   Global Responsive Safety & Mobile Touch Polish
+   ============================================================ */
+html,
+body,
+#root {
+  max-width: 100%;
+  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+}
+
+.safe-pb {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.prose {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.prose img,
+.prose video,
+.prose svg,
+.prose iframe {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Responsive table & horizontal scroll ergonomics on touch devices */
+.overflow-x-auto,
+.overflow-y-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Prevent iOS Safari zoom-on-focus for small form inputs on phones */
+@media (max-width: 640px) {
+  input[type='text'],
+  input[type='email'],
+  input[type='password'],
+  input[type='search'],
+  input[type='number'],
+  input[type='tel'],
+  textarea,
+  select {
+    font-size: 16px;
+  }
+
+  .prose h1 { font-size: 1.2rem; }
+  .prose h2 { font-size: 1.05rem; }
+  .prose h3 { font-size: 0.96rem; }
+  .prose th,
+  .prose td {
+    padding: 0.4rem 0.55rem;
+    font-size: 0.82em;
+  }
+}

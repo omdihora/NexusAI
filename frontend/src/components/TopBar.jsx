@@ -74,7 +74,7 @@ export default function TopBar({
               const [prov, mid] = e.target.value.split('::');
               onChangeSelection(prov, mid || '');
             }}
-            className="text-xs h-8 px-2.5 rounded-lg bg-[#121218] border border-white/[0.08] hover:border-[#9D5CFF]/40 text-[#F4F4F8] font-medium focus:outline-none focus:border-[#9D5CFF]/70 max-w-[140px] sm:max-w-[215px] truncate transition"
+            className="text-xs h-8 px-2 sm:px-2.5 rounded-lg bg-[#121218] border border-white/[0.08] hover:border-[#9D5CFF]/40 text-[#F4F4F8] font-medium focus:outline-none focus:border-[#9D5CFF]/70 max-w-[116px] sm:max-w-[215px] truncate transition"
           >
             <option value="auto::">{t('topbar.autoSelectRouter', 'Auto Select (Smart Router)')}</option>
             {availableModels.map((m) => (
