@@ -131,29 +131,67 @@ def propose(text):
          'properties':{'action':{'type':'string','enum':sorted(MODEL_DESTINATIONS)}},'required':['action']}},
     ]
     prompt = ('Propose one action only for an explicit request. Never claim success, invent fields, '
-              'or execute operations. For other requests reply in plain text.')
-    key = os.getenv('GEMINI_API_KEY')
-    if key and os.getenv('CONFIRM_GEMINI_FREE','').lower() == 'true':
+              'or execute operations. For other requests reply concisely in 1 to 3 short spoken sentences in plain text.')
+    # 1. Gemini (verified working models first — gemini-2.5-flash-lite returns 404 on this key)
+    gem_key = os.getenv('GEMINI_API_KEY')
+    if gem_key and os.getenv('CONFIRM_GEMINI_FREE','').lower() == 'true':
         from google import genai
         from google.genai import types
         tools = types.Tool(function_declarations=[types.FunctionDeclaration(
             name=f['name'], description=f['description'], parameters_json_schema=f['parameters']) for f in functions])
+        with genai.Client(api_key=gem_key, http_options=types.HttpOptions(timeout=7000)) as client:
+            for mid in ('gemini-3.5-flash-lite', 'gemini-2.5-flash'):
+                try:
+                    result = client.models.generate_content(
+                        model=mid,
+                        contents=text,
+                        config=types.GenerateContentConfig(
+                            system_instruction=prompt,
+                            tools=[tools],
+                            max_output_tokens=220,
+                            temperature=0.3,
+                            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                        ),
+                    )
+                    if result.function_calls:
+                        call = result.function_calls[0]
+                        return call.name, dict(call.args or {})
+                    if (result.text or '').strip():
+                        return 'answer', result.text.strip()
+                except Exception:
+                    continue
+    # 2. Fast Groq fallback (~0.3-0.8s latency)
+    groq_key = os.getenv('GROQ_API_KEY')
+    if groq_key and os.getenv('CONFIRM_GROQ_FREE', '').lower() == 'true':
         try:
-            with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=15000)) as client:
-                result = client.models.generate_content(model='gemini-2.5-flash-lite', contents=text,
-                    config=types.GenerateContentConfig(system_instruction=prompt, tools=[tools],
-                    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)))
-            if result.function_calls:
-                call = result.function_calls[0]
-                return call.name, dict(call.args or {})
-            return 'answer', result.text
-        except genai.errors.APIError:
+            gr = httpx.post(
+                'https://api.groq.com/openai/v1/chat/completions',
+                timeout=8,
+                headers={'Authorization': 'Bearer ' + groq_key},
+                json={
+                    'model': 'qwen/qwen3.8-27b',
+                    'max_tokens': 220,
+                    'temperature': 0.3,
+                    'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': text}],
+                    'tools': [{'type': 'function', 'function': f} for f in functions],
+                },
+            )
+            gr.raise_for_status()
+            msg = gr.json()['choices'][0]['message']
+            if msg.get('tool_calls'):
+                fn = msg['tool_calls'][0]['function']
+                return fn['name'], json.loads(fn['arguments'])
+            if (msg.get('content') or '').strip():
+                return 'answer', msg['content'].strip()
+        except Exception:
             pass
+    # 3. OpenRouter free fallback
     key = os.getenv('OPENROUTER_API_KEY')
     if not key:
         raise RuntimeError
-    res = httpx.post('https://openrouter.ai/api/v1/chat/completions', timeout=20,
+    res = httpx.post('https://openrouter.ai/api/v1/chat/completions', timeout=10,
         headers={'Authorization':'Bearer '+key}, json={'model':'openrouter/free',
+        'max_tokens': 220,
         'messages':[{'role':'system','content':prompt},{'role':'user','content':text}],
         'tools':[{'type':'function','function':f} for f in functions]})
     res.raise_for_status()
