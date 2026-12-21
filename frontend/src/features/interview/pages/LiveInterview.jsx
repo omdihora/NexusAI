@@ -39,6 +39,7 @@ import { interviewApi } from '../services/interviewApi';
 import { createInterviewRecorder, saveLocalRecording } from '../services/recordingService';
 import { analyzeTranscript } from '../services/speechAnalysis';
 import { createSpeechRecognition, isSpeechRecognitionSupported } from '../services/speechRecognition';
+import { interviewAction } from '../../../services/voiceCommandRouter';
 import { wake } from '../../../voice';
 import { api as voiceApi } from '../../../services/api';
 import { InterviewSilenceController } from '../services/interviewSilenceController';
@@ -122,6 +123,9 @@ export default function LiveInterview() {
 
   const voicePrefs = useRef();
   const interviewCommand = useRef();
+  const resumeTimer=useRef();
+  const allowResume=useRef(false);
+  const [resumeListening,setResumeListening]=useState(false);
   useEffect(() => {
     voiceApi('voice/preferences/').then(p => { voicePrefs.current = p; }).catch(() => {});
   }, []);
@@ -131,6 +135,8 @@ export default function LiveInterview() {
   const [extended, setExtended] = useState(false);
   const [completion, setCompletion] = useState(5);
   const stopListening = useCallback(() => {
+    clearTimeout(resumeTimer.current);
+    setResumeListening(false);
     try {
       setSpeaking(false);
       recognitionRef.current?.abort();
@@ -155,6 +161,7 @@ export default function LiveInterview() {
     stopListening();
     setSpeechError('');
     const rec = createSpeechRecognition({
+      continuous:true,
       language: lang || 'en-IN',
       onSpeech: active => {
         setSpeaking(active);
@@ -162,7 +169,7 @@ export default function LiveInterview() {
       },
       onStatus: (st) => setSpeechStatus(st),
       onFinal: (chunk) => {
-        if (voicePrefs.current?.wake && interviewCommand.current?.(wake(chunk, voicePrefs.current.nickname))) return;
+        if (voicePrefs.current && interviewCommand.current?.(interviewAction(wake(chunk, voicePrefs.current.nickname)))) return;
         setTranscript((prev) => (prev ? `${prev.trim()} ${chunk}` : chunk));
       },
       onInterim: (txt) => setInterimText(txt),
@@ -494,9 +501,14 @@ export default function LiveInterview() {
     }
   };
 
+  allowResume.current=state===INTERVIEW_STATES.PAUSED && !busy && !security.activeWarning && !security.technicalPause;
   const handleTogglePause = async () => {
+    if(busy || security.activeWarning || security.technicalPause) return;
     if (state === INTERVIEW_STATES.PAUSED) {
-      await interviewApi.resume(sessionId).catch(() => {});
+      stopListening();
+      try { await interviewApi.resume(sessionId); }
+      catch { setError('Could not resume interview. Try again.'); return; }
+      if (!allowResume.current) return;
       setState(INTERVIEW_STATES.LISTENING);
       if (recorderRef.current?.state === 'paused') recorderRef.current.resume();
       if (!micMuted && session?.practice_mode !== 'text') startListening(session?.language || 'en-IN');
@@ -511,6 +523,24 @@ export default function LiveInterview() {
     }
   };
 
+  function listenForResume(){
+    if(!allowResume.current || micMuted || !microphoneAllowed.current) return;
+    stopListening();
+    const resume=createSpeechRecognition({
+      language:session.language,
+      onStatus:status=>setResumeListening(status==='listening'),
+      onEnd:stopListening,
+      onError:()=>{stopListening();setSpeechError('Use the Resume button to continue.');},
+      onFinal:text=>{
+        stopListening();
+        if(allowResume.current && interviewAction(text)==='resume interview') handleTogglePause();
+      },
+    });
+    if(!resume) return;
+    recognitionRef.current=resume;
+    resumeTimer.current=setTimeout(stopListening,8000);
+    resume.start();
+  }
   const handleToggleMic = () => {
     const next = !micMuted;
     setMicMuted(next);
@@ -551,17 +581,19 @@ export default function LiveInterview() {
   const isListeningNow = speechStatus === 'listening' && !micMuted && state === INTERVIEW_STATES.LISTENING;
   interviewCommand.current = command => {
     if (!isListeningNow || busy || security.activeWarning || security.technicalPause) return false;
-    if (command === 'pause the interview') handleTogglePause();
-    else if (command === 'repeat the current question' && question) {
+    if(!command) return false;
+    setHeard(false);
+    if (command === 'pause interview') handleTogglePause();
+    else if (command === 'repeat question' && question) {
       stopListening();
       setState(INTERVIEW_STATES.AI_SPEAKING);
       speakQuestion(question.question, {language: session.language}).then(() => {
         setState(INTERVIEW_STATES.LISTENING);
         startListening(session.language);
       });
-    } else if (command === 'skip this question') {
+    } else if (command === 'skip question') {
       if (window.confirm('Skip this question?')) handleSkip();
-    } else if (command === 'end the interview') {
+    } else if (command === 'end interview') {
       if (window.confirm('End the interview now?')) handleEndInterview();
     } else return false;
     return true;
@@ -581,10 +613,14 @@ export default function LiveInterview() {
     events.forEach(e=>track.addEventListener(e,check));
     return () => events.forEach(e=>track.removeEventListener(e,check));
   }, [stream, camErr]);
-  const ready = !audioInterrupted && isListeningNow && question && !busy && !speechError && !security.activeWarning &&
+  // Native recognition ends during long silence in Chrome. Keep the same
+  // deadline over a normal restart, but never submit while disconnected.
+  const timing = !micMuted && state===INTERVIEW_STATES.LISTENING &&
+    (isListeningNow || speechStatus==='restarting');
+  const ready = !audioInterrupted && timing && question && !busy && !speechError && !security.activeWarning &&
     !security.technicalPause && !editingTranscript && !speaking && !interimText && (!heard || transcript.trim());
   advance.current = () => {
-    if (!ready || document.hidden || !navigator.onLine || window.speechSynthesis?.speaking) return;
+    if (!ready || !isListeningNow || document.hidden || !navigator.onLine || window.speechSynthesis?.speaking) return;
     if (fullLiveTranscript) handleSubmitAnswer();
     else handleSkip(true);
   };
@@ -594,7 +630,10 @@ export default function LiveInterview() {
     const timer = new InterviewSilenceController({
       timeoutMs: transcript ? completion * 1000 : extended ? 30000 : 10000,
       onTick: setRemaining,
-      onTimeout: () => advance.current(),
+      onTimeout: () => {
+        if(recognitionRef.current?.isListening()) advance.current();
+        else setSpeechError('Transcription was interrupted. Restart listening or type an answer.');
+      },
     });
     const reset = () => document.hidden || !navigator.onLine ? timer.stop() : timer.start();
     reset();
@@ -952,7 +991,11 @@ export default function LiveInterview() {
               <RotateCcw className="w-4 h-4" />
             </button>
 
-            <button
+            {allowResume.current && !micMuted && microphoneAllowed.current &&
+                <button type="button" onClick={resumeListening?stopListening:listenForResume}>
+                  {resumeListening?'Listening for Resume interview':'Resume by voice'}
+                </button>}
+              <button
               type="button"
               onClick={handleTogglePause}
               className="interview-control-button"

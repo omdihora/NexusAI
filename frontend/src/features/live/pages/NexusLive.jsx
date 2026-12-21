@@ -31,7 +31,12 @@ const LIVE_STATES = {
   PAUSED: 'PAUSED',
 };
 
+import {useVoiceAssistant} from '../../../VoiceAssistant';
 export default function NexusLive() {
+  const {controls,setLiveOwned}=useVoiceAssistant();
+  const pausedRef=useRef(false);
+  const liveOptions=useRef({});
+  useEffect(()=>()=>setLiveOwned(false),[setLiveOwned]);
   const { sessionId: routeSessionId } = useParams();
   const { stream, startCamera, stopCamera } = useCamera();
 
@@ -66,9 +71,13 @@ export default function NexusLive() {
   useEffect(() => {
     const sq = new SpeechQueue(language, 0.98);
     sq.onStateChange = (speaking) => {
+      if(speaking) {
+        controls.current?.stop();
+        recRef.current?.abort();
+      } else if(recRef.current && !document.hidden && !pausedRef.current) recRef.current.start();
       setLiveState((prev) => {
         if (prev === LIVE_STATES.PAUSED || prev === LIVE_STATES.THINKING) return prev;
-        return speaking ? LIVE_STATES.AI_SPEAKING : (micEnabled ? LIVE_STATES.LISTENING : LIVE_STATES.READY);
+        return speaking ? LIVE_STATES.AI_SPEAKING : (recRef.current ? LIVE_STATES.LISTENING : LIVE_STATES.READY);
       });
     };
     speechQueueRef.current = sq;
@@ -81,8 +90,9 @@ export default function NexusLive() {
       },
     });
     return () => {
-      sq.stop();
       recRef.current?.abort();
+      recRef.current=null;
+      sq.stop();
       abortRef.current?.abort();
       if (silenceTimerRef.current) window.clearTimeout(silenceTimerRef.current);
       stopCamera();
@@ -218,8 +228,10 @@ export default function NexusLive() {
     }
   }, [ensureSession, cameraEnabled, language, micEnabled]);
 
+  liveOptions.current={autoSend,sendMessage,cameraEnabled};
   const stopMic = useCallback(() => {
     setMicEnabled(false);
+    setLiveOwned(false);
     recRef.current?.abort();
     recRef.current = null;
     setInterimText('');
@@ -233,33 +245,32 @@ export default function NexusLive() {
       return;
     }
     setError('');
+    controls.current?.stop();
+    setLiveOwned(true);
     setMicEnabled(true);
     setLiveState(LIVE_STATES.LISTENING);
 
     const rec = createSpeechRecognition({
+      continuous:true,
       language,
       onFinal: (chunk) => {
-        // Interrupt AI speech cleanly if user speaks while AI is speaking
-        if (speechQueueRef.current?.speaking) {
-          interruptRef.current?.interrupt();
-        }
+        if (speechQueueRef.current?.speaking || pausedRef.current) return;
         latestFinalRef.current = `${latestFinalRef.current} ${chunk}`.trim();
         setLiveUserDraft(latestFinalRef.current);
-        if (autoSend) {
+        if (liveOptions.current.autoSend) {
           if (silenceTimerRef.current) window.clearTimeout(silenceTimerRef.current);
           silenceTimerRef.current = window.setTimeout(() => {
             if (latestFinalRef.current.trim()) {
-              sendMessage(latestFinalRef.current, { attachCamera: cameraEnabled });
+              liveOptions.current.sendMessage(latestFinalRef.current, { attachCamera: liveOptions.current.cameraEnabled });
             }
           }, 1600);
         }
       },
+      onEnd:stopMic,
       onInterim: (txt) => setInterimText(txt),
       onError: (code) => {
-        if (code === 'not-allowed' || code === 'audio-capture') {
-          setError('Microphone permission denied or unavailable.');
-          stopMic();
-        }
+        setError('Voice recognition stopped: '+code);
+        stopMic();
       },
     });
     if (rec) {
@@ -492,8 +503,13 @@ export default function NexusLive() {
               type="button"
               onClick={() => {
                 if (liveState === LIVE_STATES.PAUSED) {
+                  pausedRef.current=false;
+                  recRef.current?.start();
                   setLiveState(micEnabled ? LIVE_STATES.LISTENING : LIVE_STATES.READY);
                 } else {
+                  pausedRef.current=true;
+                  recRef.current?.abort();
+                  clearTimeout(silenceTimerRef.current);
                   speechQueueRef.current?.stop();
                   setLiveState(LIVE_STATES.PAUSED);
                 }

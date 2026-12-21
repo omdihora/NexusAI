@@ -1,6 +1,6 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
-import {wake, spokenCommand, voiceIntent} from './src/voice.js';
+import {wake, spokenCommand} from './src/voice.js';
 import {InterviewSilenceController} from './src/features/interview/services/interviewSilenceController.js';
 
 test('wake phrase requires complete leading words',()=>{
@@ -32,13 +32,4 @@ test('direct speech works without a greeting and wake mode stays gated',()=>{
   assert.equal(spokenCommand('Hi Nexus!', 'Nexus', true),'');
   assert.equal(spokenCommand('Hey, Nexus! What is 3.14?', 'Nexus', true),'What is 3.14?');
   assert.equal(spokenCommand('Hello Blue Sky, open settings.', 'Blue Sky', false),'open settings.');
-});
-
-test('greetings, questions and commands take separate paths',()=>{
-  assert.equal(voiceIntent('Can you hear me?'),'hello');
-  assert.equal(voiceIntent('Why is the sky blue?'),'question');
-  assert.equal(voiceIntent('Ask what time it is'),'question');
-  assert.equal(voiceIntent('Open settings.'),'navigation');
-  assert.equal(voiceIntent('Remind me to study in 5 minutes.'),'reminder');
-  assert.equal(voiceIntent('delete account'),'unsupported');
 });

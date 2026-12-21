@@ -1,3 +1,4 @@
+import {useVoiceAssistant} from '../VoiceAssistant';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -133,7 +134,11 @@ export default function ChatWorkspace({
   const [editDraft, setEditDraft] = useState('');
   const [copiedId, setCopiedId] = useState(null);
   const [speakingId, setSpeakingId] = useState(null);
-  const [recording, setRecording] = useState(false);
+  const {controls,recording,dictate}=useVoiceAssistant();
+  useEffect(()=>{
+    dictate.current=chunk=>setText(previous=>previous ? previous+' '+chunk : chunk);
+    return ()=>{dictate.current=null};
+  },[dictate]);
   const [mode, setMode] = useState('chat'); // chat | concise | deep
   const [stagedFiles, setStagedFiles] = useState([]);
   const [convAttachments, setConvAttachments] = useState([]);
@@ -149,7 +154,7 @@ export default function ChatWorkspace({
   const textareaRef = useRef(null);
   const abortRef = useRef(null);
   const fileInputRef = useRef(null);
-  const recognitionRef = useRef(null);
+
   const skipNextLoadRef = useRef(null);
   const dragDepthRef = useRef(0);
   const lastFailedFilesRef = useRef(null);
@@ -500,59 +505,29 @@ export default function ChatWorkspace({
     }
   };
 
-  const toggleVoiceInput = () => {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      setError(t('chat.voiceUnsupported', 'Speech recognition is not supported in this browser.'));
-      return;
-    }
-    if (recording) {
-      recognitionRef.current?.stop();
-      setRecording(false);
-      return;
-    }
-    setNotice(t('chat.voiceNotice', 'Browser speech recognition may send audio to your browser vendor speech service.'));
-    const rec = new SR();
-    const detectedRecLang = detectSpeechLang(text, responseLanguage, user?.preferences?.language || 'en');
-    rec.lang = detectedRecLang;
-    rec.interimResults = true;
-    rec.onresult = (event) => {
-      const transcript = Array.from(event.results)
-        .map((r) => r[0].transcript)
-        .join(' ');
-      setText(transcript);
-    };
-    rec.onerror = () => setRecording(false);
-    rec.onend = () => setRecording(false);
-    recognitionRef.current = rec;
-    rec.start();
-    setRecording(true);
-  };
+  const toggleVoiceInput = () => controls.current?.toggle();
 
   const toggleSpeak = (msg) => {
     if (!window.speechSynthesis) return;
     if (speakingId === msg.id) {
-      window.speechSynthesis.cancel();
+      controls.current?.stop();
       setSpeakingId(null);
       return;
     }
-    window.speechSynthesis.cancel();
+
     const translated = translationsByMsg[msg.id];
     const spokenText = translated?.active ? translated.text : msg.content;
     const langCode = translated?.active
       ? translated.langCode
       : msg.routing_info?.target_language || responseLanguage;
     const bcp47 = detectSpeechLang(spokenText, langCode, user?.preferences?.language || 'en');
-    const utter = new SpeechSynthesisUtterance(spokenText);
-    utter.lang = bcp47;
+
     const voices = window.speechSynthesis.getVoices?.() || [];
     const prefix = bcp47.split('-')[0].toLowerCase();
     const match = voices.find((v) => v.lang?.toLowerCase() === bcp47.toLowerCase())
       || voices.find((v) => v.lang?.toLowerCase().startsWith(prefix));
-    if (match) utter.voice = match;
-    utter.onend = () => setSpeakingId(null);
+    controls.current?.read(spokenText,{lang:bcp47,...(match?{voice:match}:{})},()=>setSpeakingId(null));
     setSpeakingId(msg.id);
-    window.speechSynthesis.speak(utter);
   };
 
   const handleTranslateMessage = async (msg, targetCode) => {

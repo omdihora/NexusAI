@@ -118,3 +118,41 @@ class VoiceTests(APITestCase):
             self.assertEqual(request('verify', pcm=audio(7467))['status'], 'match')
             self.client.delete('/api/v1/voice/profile/')
             self.assertFalse(VoiceProfile.objects.exists())
+
+    @patch.dict(os.environ, GEMINI_API_KEY='test', CONFIRM_GEMINI_FREE='true')
+    @patch('apps.accounts.voice.resolve_with_gemini')
+    def test_model_allowlist(self, gemini):
+        def resolve(data):
+            gemini.return_value = data
+            return self.client.post('/api/v1/voice/commands/resolve/', {'transcript':'where are my preferences?'})
+        action = dict(type='ACTION', action='OPEN_SETTINGS', parameters={})
+        self.assertEqual(resolve(action).data, action)
+        for bad in [dict(action, action='OPEN_ADMIN'), dict(action, parameters={'url':'/admin'}),
+                    dict(action, action='CREATE_GOAL'), dict(action, script='alert(1)'), []]:
+            self.assertEqual(resolve(bad).status_code, 502)
+        self.assertEqual(resolve(dict(type='CONVERSATION', response='Hello')).status_code, 200)
+        self.client.force_authenticate(None)
+        self.assertEqual(resolve(action).status_code, 403)
+
+    def test_voice_history_only_opted_in_categories(self):
+        url = '/api/v1/voice/commands/history/'
+        self.client.post(url, {'intent': 'OPEN_SETTINGS'})
+        self.assertEqual(self.client.get(url).data, [])
+        self.client.patch('/api/v1/voice/preferences/', {'history': True}, format='json')
+        self.client.post(url, {'intent': 'private transcript'})
+        self.client.post(url, {'intent': 'OPEN_SETTINGS', 'transcript': 'private transcript'})
+        rows = self.client.get(url).data
+        self.assertEqual([row['intent'] for row in rows], ['OPEN_SETTINGS'])
+        self.assertNotIn('private transcript', str(rows))
+
+    def test_assistant_write_contracts(self):
+        for path, payload, field in [
+                ('goals', {'title':'Read books'}, 'goal'),
+                ('habits', {'title':'Walk'}, 'habit'),
+                ('tasks', {'title':'Practice'}, 'task'),
+                ('journal', {'content':'A good day'}, 'entry'),
+                ('reminders', {'natural_text':'Remind me to study in 10 minutes',
+                               'channels':['in_app']}, 'reminder')]:
+            result = self.client.post('/api/v1/assistant/' + path + '/', payload, format='json')
+            self.assertEqual(result.status_code, 201, result.data)
+            self.assertIn(field, result.data)

@@ -16,7 +16,7 @@ import speaker_model
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAdminUser
+from apps.analytics.admin_views import IsVerifiedAdmin
 from rest_framework.response import Response
 
 from .models import AssistantPreferences, VoiceProfile, VoiceCommand
@@ -51,10 +51,18 @@ def preferences(request):
     return Response(Preferences(obj).data)
 
 
-@api_view(['GET', 'DELETE'])
+@api_view(['GET', 'DELETE', 'POST'])
 def history(request):
     rows = VoiceCommand.objects.filter(user=request.user)
     rows.filter(created__lt=timezone.now()-timedelta(days=30)).delete()
+    if request.method == 'POST':
+        intent = request.data.get('intent')
+        categories = MODEL_DESTINATIONS | {'NEW_CHAT', 'GO_BACK', 'CREATE_REMINDER',
+            'CREATE_GOAL', 'CREATE_HABIT', 'CREATE_TASK', 'SAVE_MEMORY', 'SAVE_JOURNAL'}
+        if (isinstance(intent, str) and intent in categories and
+                AssistantPreferences.objects.filter(user=request.user, history=True).exists()):
+            rows.create(user=request.user, intent=intent)
+        return Response(status=204)
     if request.method == 'DELETE':
         rows.delete()
     return Response(list(rows.order_by('-created').values('intent', 'created')[:100]))
@@ -238,7 +246,7 @@ def biometric(request, step):
 
 
 @api_view(['GET'])
-@permission_classes([IsAdminUser])
+@permission_classes([IsVerifiedAdmin])
 def admin_voice(request, detail=False):
     logging.getLogger('django').warning('Voice metadata access staff=%s detail=%s', request.user.pk, detail)
     rows = VoiceProfile.objects.all()
@@ -247,7 +255,67 @@ def admin_voice(request, detail=False):
     return Response({'profiles': rows.count(), 'commands': VoiceCommand.objects.count()})
 
 
+# Only read-only navigation is eligible for model selection. Never trust a
+# model-supplied URL, executable, identity, administrator action or write.
+MODEL_DESTINATIONS = frozenset("""
+OPEN_SETTINGS OPEN_HOME OPEN_CHAT OPEN_INTERVIEW OPEN_INTERVIEW_SETUP
+OPEN_INTERVIEW_HISTORY OPEN_INTERVIEW_PROGRESS OPEN_LIVE OPEN_LIVE_HISTORY
+OPEN_LIVE_SETTINGS OPEN_HISTORY OPEN_LIFE_ASSISTANT OPEN_AGENTS OPEN_ARENA
+OPEN_RESEARCH OPEN_KNOWLEDGE OPEN_PROMPTS OPEN_SAVED OPEN_MEMORY OPEN_PLANNER
+OPEN_REMINDERS OPEN_GOALS OPEN_HABITS OPEN_PRODUCTIVITY OPEN_JOURNAL
+OPEN_PERSONALITY OPEN_PRIVACY
+""".split())
+
+
+def resolve_with_gemini(text, key):
+    from google import genai
+    from google.genai import types
+    instruction = (
+        'You are NexusAI. For an explicit navigation request return only '
+        '{"type":"ACTION","action":"OPEN_SETTINGS","parameters":{}} substituting '
+        'one of these allowed destinations: ' + ', '.join(sorted(MODEL_DESTINATIONS)) +
+        '. Otherwise return {"type":"CONVERSATION","response":"brief spoken answer"}. '
+        'Never claim an action has happened. No account changes, invented user data, '
+        'external tool calls or administrative operations. Reply in the user language.'
+    )
+    with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=20000)) as client:
+        config = types.GenerateContentConfig(system_instruction=instruction,
+            response_mime_type='application/json', temperature=0.1, max_output_tokens=512)
+        # Some projects no longer expose the requested 2.5 endpoint.
+        for model in ('gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'):
+            try:
+                result = client.models.generate_content(model=model, contents=text, config=config)
+                return json.loads(result.text)
+            except genai.errors.ClientError as exc:
+                if exc.code != 404 or model != 'gemini-2.5-flash-lite':
+                    raise
+
+
+@api_view(['POST'])
+def resolve(request):
+    text = request.data.get('transcript')
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 2000:
+        return Response({'error': 'Provide a shorter spoken request.'}, status=400)
+    key = os.getenv('GEMINI_API_KEY')
+    if not key or os.getenv('CONFIRM_GEMINI_FREE', '').lower() != 'true':
+        return Response({'error': 'Gemini is unavailable. Direct voice commands still work.'}, status=503)
+    try:
+        result = resolve_with_gemini(text, key)
+    except Exception:
+        return Response({'error': 'Gemini could not answer. Please try again.'}, status=502)
+    if isinstance(result, dict):
+        if (result.get('type') == 'ACTION' and set(result) == {'type', 'action', 'parameters'}
+                and isinstance(result['action'], str) and result['action'] in MODEL_DESTINATIONS
+                and result['parameters'] == {}):
+            return Response(result)
+        if (result.get('type') == 'CONVERSATION' and set(result) == {'type', 'response'}
+                and isinstance(result['response'], str) and 1 <= len(result['response'].strip()) <= 4000):
+            return Response(result)
+    return Response({'error': 'Unrecognized assistant response.'}, status=502)
+
+
 urlpatterns = [
+    path('voice/commands/resolve/', resolve),
     path('voice/preferences/', preferences),
     path('voice/profile/', profile),
     path('voice/verify/', biometric, {'step': 'verify'}),

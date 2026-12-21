@@ -18,7 +18,9 @@ const TABS = [
   { id: 'privacy', labelKey: 'settings.tabs.privacy', defaultLabel: 'Data & Privacy', icon: Settings },
 ];
 
+import {useVoiceAssistant} from '../VoiceAssistant';
 export default function SettingsPage({ onConversationsRefresh }) {
+  const {controls}=useVoiceAssistant();
   const { t } = useTranslation();
   const { user, setUser, refreshProfile } = useAuth();
   const { theme, setTheme, fontSize, setFontSize, reducedMotion, setReducedMotion } = useTheme();
@@ -345,6 +347,7 @@ export default function SettingsPage({ onConversationsRefresh }) {
       <div className="max-w-5xl mx-auto space-y-6">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-[#111827]">{t('settings.title', 'Profile & Settings')}</h1>
+          <button type="button" className="text-sm text-indigo-500" onClick={()=>controls.current?.settings()}>Voice settings and active window</button>
           <p className="text-xs text-[#6B7280] mt-1">{t('settings.subtitle', 'Manage account preferences, display accessibility, WebAuthn passkeys, active sessions, and privacy.')}</p>
         </div>
 

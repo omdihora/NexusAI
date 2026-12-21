@@ -1,4 +1,4 @@
-import VoiceAssistant from './VoiceAssistant';
+import {VoiceAssistantProvider} from './VoiceAssistant';
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
@@ -49,6 +49,24 @@ function WorkspaceShell({ initialView = 'app' }) {
     Array.isArray(prefetchedWorkspace?.conversations) ? prefetchedWorkspace.conversations : []
   );
   const [activeConvId, setActiveConvId] = useState(null);
+  const location=useLocation();
+  const [chatGeneration,newChat]=useState(0);
+  const resetChat=useCallback(()=>{
+    setActiveConvId(null);
+    setPrefillPrompt('');
+    newChat(n=>n+1);
+  },[]);
+  useEffect(()=>{
+    if(location.pathname!=='/app/chat') return;
+    const action=location.state?.voiceAction;
+    if(action==='NEW_CHAT') resetChat();
+    if(action==='OPEN_HISTORY'){
+      setSidebarOpen(true);
+      setShowArchived(false);
+      setSearchQuery('');
+    }
+    if(action) navigate('/app/chat',{replace:true,state:null});
+  },[location,resetChat,navigate]);
   const [searchQuery, setSearchQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [modelsCatalog, setModelsCatalog] = useState(() =>
@@ -134,7 +152,7 @@ function WorkspaceShell({ initialView = 'app' }) {
         conversations={conversations}
         activeConvId={activeConvId}
         onNewChat={() => {
-          setActiveConvId(null);
+          resetChat();
           navigate('/app/chat');
         }}
         onSelectConv={(id) => {
@@ -180,7 +198,7 @@ function WorkspaceShell({ initialView = 'app' }) {
             <Route
               path="chat"
               element={
-                <ChatWorkspace
+                <ChatWorkspace key={chatGeneration}
                   activeConvId={activeConvId}
                   onConversationCreated={setActiveConvId}
                   onConversationsRefresh={refreshConversations}
@@ -331,7 +349,8 @@ export default function App() {
       <AuthProvider>
         <BrowserRouter>
           <SplashScreenHost />
-          <AuthenticatedLocationGate /><VoiceAssistant />
+          <AuthenticatedLocationGate />
+          <VoiceAssistantProvider>
           <Suspense fallback={<NexusLoadingScreen label="Loading NexusAI…" />}>
             <Routes>
               <Route path="/" element={<LandingPage />} />
@@ -372,6 +391,7 @@ export default function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>
+          </VoiceAssistantProvider>
         </BrowserRouter>
       </AuthProvider>
     </ThemeProvider>
