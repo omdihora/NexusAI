@@ -64,7 +64,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     capture.current?.abort();
     clearTimeout(activeTimer.current);
     if (speaking.current) cancelSpeech();
-    trace({state:'idle',mode:'OFF'});
+    trace({state:'idle',mode:'OFF',phase:'READY'});
     speaking.current = false;
     listen(false);
     say('Microphone off');
@@ -149,7 +149,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       if(result.duplicate && current(id)) latest.current.start(false);
       else if(result.type==='CONVERSATION') reply(result.response,id);
     } catch(error) {
-      trace({error:error.message,result:false});
+      trace({error:error.message,result:false,phase:'READY'});
       if(current(id)) reply(error.message || 'Please try again.',id);
     }
   }
@@ -195,7 +195,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       if(active && current(id) && !handled) resetActive();
     }
     say('Starting microphone...');
-    trace({mode:standby?'STANDBY':'ACTIVE',error:null});
+    trace({mode:standby?'STANDBY':'ACTIVE',phase:'READY',error:null});
     timeout.current=setTimeout(()=>fail('timeout'),12000);
     const engine=createSpeechRecognition({
       language:p.language,continuous:p.continuous,
