@@ -8,12 +8,14 @@ import {
   CheckCircle2,
   KeyRound,
   Mail,
+  Mic,
   RefreshCw,
   ScanFace,
   ShieldCheck,
 } from 'lucide-react';
 import { AIOrb, NexusLogo } from '../components/Brand';
 import FaceCamera, { preloadFaceLandmarker } from '../components/FaceCamera';
+import { sample as recordVoiceSample } from '../voice';
 import GoogleSignInButton from '../components/GoogleSignInButton';
 import LanguageSelector from '../components/LanguageSelector';
 import { markFreshLoginLocationPending } from '../components/LoginLocationDialog';
@@ -69,6 +71,8 @@ export default function AuthPage() {
   const [searchConsent, setSearchConsent] = useState(true);
   const [resetCode, setResetCode] = useState('');
   const [busy, setBusy] = useState(false);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const voiceAbortRef = useRef(null);
   const faceReqLockRef = useRef(false);
   const faceAbortRef = useRef(null);
   const [bioSupported] = useState(() => supportsWebAuthn());
@@ -461,6 +465,40 @@ export default function AuthPage() {
       return false;
     } finally {
       faceReqLockRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handleVoiceLogin = async () => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setError('Enter your registered email address first, then click Sign in with Voice ID.');
+      return;
+    }
+    setBusy(true);
+    setVoiceListening(true);
+    setError('');
+    setNotice('Recording 6 seconds… speak clearly in a quiet room (e.g., "My voice is my own").');
+    const ctrl = new AbortController();
+    voiceAbortRef.current = ctrl;
+    try {
+      const pcm = await recordVoiceSample(ctrl.signal);
+      setNotice('Verifying your voice…');
+      const data = await api('auth/voice-login/', 'POST', { email: cleanEmail, pcm });
+      if (!data?.user) throw new Error('Voice verification failed.');
+      markFreshLoginLocationPending('voice', data?.user?.id);
+      const nextUser = await refreshMe();
+      markFreshLoginLocationPending('voice', nextUser?.id || data?.user?.id);
+      triggerLoginSplash();
+      navigate('/dashboard');
+    } catch (err) {
+      setNotice('');
+      if (err?.name !== 'AbortError') {
+        setError(err?.message || 'Voice login failed. Try password, OTP, or Face ID.');
+      }
+    } finally {
+      setVoiceListening(false);
+      voiceAbortRef.current = null;
       setBusy(false);
     }
   };
@@ -907,6 +945,22 @@ export default function AuthPage() {
                     className="w-full py-2.5 px-3 rounded-xl bg-white border border-[#E5E7EB] hover:border-[#D1D5DB] hover:bg-[#F8F9FC] text-xs font-medium text-[#111827] flex items-center justify-center gap-2 transition"
                   >
                     <Mail className="w-3.5 h-3.5 text-[#7C3AED]" /> {t('auth.signInWithOtp', 'Sign in with Email OTP (Passwordless)')}
+                  </button>
+                )}
+
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleVoiceLogin}
+                    className={`w-full py-2.5 px-3 rounded-xl border text-xs font-medium flex items-center justify-center gap-2 transition ${
+                      voiceListening
+                        ? 'bg-[#7C3AED]/15 border-[#7C3AED] text-[#6D28D9]'
+                        : 'bg-white border-[#E5E7EB] hover:border-[#D1D5DB] hover:bg-[#F8F9FC] text-[#111827]'
+                    }`}
+                  >
+                    <Mic className={`w-3.5 h-3.5 text-[#7C3AED] ${voiceListening ? 'animate-pulse' : ''}`} />
+                    {voiceListening ? 'Listening… speak for 6 seconds' : 'Sign in with Voice ID'}
                   </button>
                 )}
 

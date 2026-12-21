@@ -14,8 +14,12 @@ from django.urls import path
 
 import speaker_model
 from django.utils import timezone
+from django.contrib.auth import get_user_model, login
+from django.middleware.csrf import get_token
 from rest_framework import serializers
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.permissions import AllowAny
+from rest_framework.throttling import SimpleRateThrottle
 from apps.analytics.admin_views import IsVerifiedAdmin
 from rest_framework.response import Response
 
@@ -281,13 +285,13 @@ def resolve_with_gemini(text, key):
     with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=20000)) as client:
         config = types.GenerateContentConfig(system_instruction=instruction,
             response_mime_type='application/json', temperature=0.1, max_output_tokens=512)
-        # Some projects no longer expose the requested 2.5 endpoint.
-        for model in ('gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'):
+        # Prioritize verified working gemini-3.5-flash-lite (2.5-flash-lite returns 404 on this key).
+        for model in ('gemini-3.5-flash-lite', 'gemini-2.5-flash'):
             try:
                 result = client.models.generate_content(model=model, contents=text, config=config)
                 return json.loads(result.text)
             except genai.errors.ClientError as exc:
-                if exc.code != 404 or model != 'gemini-2.5-flash-lite':
+                if exc.code != 404 or model != 'gemini-3.5-flash-lite':
                     raise
 
 
@@ -314,7 +318,83 @@ def resolve(request):
     return Response({'error': 'Unrecognized assistant response.'}, status=502)
 
 
+class VoiceLoginThrottle(SimpleRateThrottle):
+    scope = 'auth'
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {'scope': self.scope, 'ident': f'vlogin:{self.get_ident(request)}'}
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([VoiceLoginThrottle])
+def voice_login(request):
+    """Authenticate an enrolled user using their email + 6s PCM voice sample."""
+    import numpy as np
+
+    email = str(request.data.get('email') or '').strip().lower()
+    pcm = request.data.get('pcm')
+    if not email or '@' not in email:
+        return Response({'error': 'Enter your registered email address first.'}, status=400)
+    if not isinstance(pcm, str) or not pcm:
+        return Response({'error': 'Voice sample is required.'}, status=400)
+
+    UserModel = get_user_model()
+    user = UserModel.objects.filter(email__iexact=email).first() or UserModel.objects.filter(username__iexact=email).first()
+    if not user or not user.is_active:
+        return Response({'error': 'No active account found for this email.'}, status=401)
+
+    try:
+        cipher = profile_cipher()
+        version = model_version()
+        row = VoiceProfile.objects.filter(user=user, model=version).first()
+        if not row:
+            return Response(
+                {'error': 'No voice profile enrolled for this account yet. Sign in normally, then enroll your voice in Nexus Voice settings.'},
+                status=404,
+            )
+        saved = json.loads(cipher.decrypt(row.protected.encode()))
+        if saved.get('uid') != user.pk:
+            raise ValueError('UID mismatch')
+        vec = embedding(pcm)
+        score = float(vec @ np.array(saved['vector']))
+        threshold = float(os.environ.get('VOICE_THRESHOLD', '.65'))
+        if score < threshold:
+            row.save(update_fields=['updated_at'])
+            return Response(
+                {'error': 'Voice did not match closely enough. Speak clearly in a quiet room or use password/OTP login.'},
+                status=401,
+            )
+
+        row.last_verified = timezone.now()
+        row.save(update_fields=['last_verified', 'updated_at'])
+        login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+        csrf = get_token(request)
+        try:
+            from apps.accounts.device_tracker import record_login_device_and_session
+            record_login_device_and_session(request, user, auth_method='voice')
+        except Exception:
+            pass
+        return Response({
+            'user': {
+                'id': user.pk,
+                'email': user.email or user.username,
+                'name': user.first_name or user.username,
+            },
+            'csrf': csrf,
+            'verified_by': 'voice',
+        })
+    except InvalidToken:
+        return Response({'error': 'Voice profile encryption key changed. Please sign in normally and re-enroll.'}, status=409)
+    except ValueError:
+        return Response({'error': 'Voice sample was unclear. Speak for at least 3 seconds in a quiet room and try again.'}, status=400)
+    except (KeyError, ImportError, OSError, RuntimeError):
+        logging.getLogger(__name__).exception('Voice login speaker inference failed')
+        return Response({'error': 'Speaker verification service is temporarily unavailable. Use password, OTP, or Face ID.'}, status=503)
+
+
 urlpatterns = [
+    path('auth/voice-login/', voice_login),
     path('voice/commands/resolve/', resolve),
     path('voice/preferences/', preferences),
     path('voice/profile/', profile),
