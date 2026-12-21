@@ -18,7 +18,7 @@ const local=!process.env.VOICE_TEST_ORIGIN;
       calls.push(key);
       const response={
         'auth/bootstrap/':{csrf:'test',user:{id:42,username:'tester',location_consent_status:'denied',preferences:{}}},
-        'voice/preferences/':{nickname:'Nova',language:'en-IN',spoken:true,continuous:true,wake:true,rate:1,pitch:1},
+        'voice/preferences/':{nickname:'Nova',language:'en-IN',spoken:true,continuous:false,wake:true,rate:1,pitch:1},
         'voice/profile/':{enrolled:false},
         'conversations/':[], 'notifications/':[], 'models/':{models:[],providers:[]},
         'voice/commands/resolve/':{type:'CONVERSATION',response:'A test response.'},
@@ -96,7 +96,7 @@ const local=!process.env.VOICE_TEST_ORIGIN;
     await check('Start a new chat.','/app/chat','textarea');
     await say('Dictate my unsent draft');
     await page.waitForFunction(()=>document.querySelector('textarea')?.value==='my unsent draft');
-    await page.getByText('Talk now',{exact:true}).click();
+    await ready();
     await check('New chat','/app/chat','textarea');
     await page.waitForFunction(()=>document.querySelector('textarea')?.value==='');
     await page.getByText('Listen for Hi Nova',{exact:true}).click();
@@ -124,6 +124,37 @@ const local=!process.env.VOICE_TEST_ORIGIN;
     });
     await say('Can you hear me?');
     await ready();
+    await page.waitForTimeout(31000);
+    await check('Open Interview Studio.','/interview','h2:has-text("Recent Interviews")');
+    await page.evaluate(()=>mic.onerror({error:'network'}));
+    await ready();
+    await check('Open Settings.','/app/settings','h1:has-text("Settings")');
+    await page.evaluate(()=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value:true});
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal(await page.evaluate(()=>!!window.mic),false);
+    await page.evaluate(()=>{
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await ready();
+    await say('Stop listening.');
+    await page.waitForTimeout(700);
+    assert.equal(await page.evaluate(()=>!!window.mic),false);
+    await page.getByText('Talk now',{exact:true}).click();
+    await ready();
+    await page.evaluate(()=>mic.onerror({error:'network'}));
+    await page.getByRole('button',{name:'Stop listening',exact:true}).click();
+    await page.waitForTimeout(1500);
+    assert.equal(await page.evaluate(()=>!!window.mic),false);
+    await page.getByText('Talk now',{exact:true}).click();
+    await ready();
+    await page.getByRole('button',{name:'Close',exact:true}).last().click();
+    await page.waitForTimeout(600);
+    assert.equal(await page.evaluate(()=>!!window.mic),false);
+    await page.getByRole('button',{name:'Voice assistant',exact:true}).click();
+    console.log('PASS 31s silence, network recovery, tab resume, stop command, cancelled retry and close');
     await page.getByText('Voice settings',{exact:true}).first().click();
     await page.locator('aside select').first().selectOption('15');
     await page.getByText('Talk now',{exact:true}).click();

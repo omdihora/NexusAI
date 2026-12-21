@@ -36,7 +36,7 @@ for (const [action,[, ...names]] of Object.entries(destinations)) {
 for (const [action,phrases] of Object.entries({
   NEW_CHAT:['new chat','start a new chat','start new chat','open new chat'],
   GO_BACK:['go back','previous page'],
-  STOP_SPEAKING:['stop speaking','stop talking','be quiet'],
+  STOP_SPEAKING:['stop listening','stop voice assistant','stop the assistant','turn off the microphone','mute microphone','stop speaking','stop talking','be quiet'],
   HELLO:['hi','hello','hey','can you hear me','are you there','are you listening'],
   SLOWER:['speak more slowly','speak slower'],
   HINDI:['speak in hindi'], GUJARATI:['speak in gujarati'], ENGLISH:['speak in english'],

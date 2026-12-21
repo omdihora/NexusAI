@@ -5,7 +5,7 @@ import {useAuth} from './context/AuthContext';
 import {api} from './services/api';
 import {createSpeechRecognition, isSpeechRecognitionSupported, microphonePermission} from './services/speechRecognition';
 import {sample, spokenCommand, wake} from './voice';
-import {createCommandQueue, processVoiceTranscript} from './services/voiceCommandRouter';
+import {createCommandQueue, detectCommand, processVoiceTranscript} from './services/voiceCommandRouter';
 import {useVoiceActions} from './hooks/useVoiceActions';
 import {playSpeech, cancelSpeech} from './services/assistantSpeech';
 
@@ -30,8 +30,11 @@ export function VoiceAssistantProvider({children}) {
 
 function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   const location=useLocation();
-  const storageKey='nexus.voice.activeSeconds.'+user.id;
-  const [seconds,setSeconds]=useState(()=>Number(localStorage.getItem(storageKey))||30);
+  const storageKey='nexus.voice.sessionSeconds.'+user.id;
+  const [seconds,setSeconds]=useState(()=>Number(localStorage.getItem(storageKey))||0);
+  const session=useRef(null);
+  const suspended=useRef(null);
+  const retries=useRef(0);
   const [debug,setDebug]=useState({state:'idle',mode:'OFF',restarts:0});
   const trace=patch=>{if(import.meta.env.DEV) setDebug(d=>({...d,...patch}))};
   const latest=useRef({});
@@ -58,6 +61,8 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   const timeout = useRef();
   const [answer, setAnswer] = useState('');
   function stop() {
+    session.current=null;
+    suspended.current=null;
     turn.current++;
     clearTimeout(timeout.current);
     rec.current?.abort();
@@ -70,9 +75,20 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     say('Microphone off');
   }
   useEffect(()=>{
-    const hide = ()=>{if(document.hidden) stop()};
-    document.addEventListener('visibilitychange',hide);
-    return ()=>document.removeEventListener('visibilitychange',hide);
+    function visibility(){
+      if(document.hidden){
+        const previous=session.current;
+        stop();
+        if(previous?.continuous){
+          suspended.current=previous;
+          say('Listening paused while the tab is hidden.');
+        }
+      } else if(suspended.current){
+        latest.current.start(suspended.current.standby);
+      }
+    }
+    document.addEventListener('visibilitychange',visibility);
+    return ()=>document.removeEventListener('visibilitychange',visibility);
   },[]);
   async function run(fn) {
     working(true);
@@ -112,8 +128,8 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       if(!current(id)) return;
       speaking.current=false;
       if(afterSpeech) afterSpeech();
-      else if(p.continuous) latest.current.start(false);
-      else say('Microphone off. Press Talk now to continue.');
+      else if(session.current?.continuous) latest.current.start(false);
+      else {session.current=null;say('Microphone off. Press Talk now to continue.')}
     };
     if(!p.spoken || !window.speechSynthesis) return resume();
     say('Speaking');
@@ -128,7 +144,9 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     listen(false);
     if(/^dictate\s+/i.test(command) && dictate.current){
       dictate.current(command.replace(/^dictate\s+/i,''));
-      say('Dictated into the chat draft.');
+      setAnswer('Dictated into the chat draft.');
+      if(session.current?.continuous) latest.current.start(false);
+      else stop();
       return;
     }
     say('Processing');
@@ -158,6 +176,8 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     const p=latest.current.prefs;
     if(!p || document.hidden) return;
     const id=turn.current;
+    const continuous=latest.current.seconds===0 || p.continuous;
+    session.current={continuous,standby};
     const waiting='Listening for Hi '+p.nickname;
     let handled=false;
     let active=!standby;
@@ -166,18 +186,37 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     const resetActive=()=>{
       clearTimeout(activeTimer.current);
       active=true;
+      session.current.standby=false;
       trace({mode:'ACTIVE'});
       say('Listening. Speak now.');
+      if(!latest.current.seconds) return;
       activeTimer.current=setTimeout(()=>{
         if(!current(id)||handled) return;
         if(!p.wake){ stop(); return; }
         active=false;
+        session.current.standby=true;
         trace({mode:'STANDBY'});
         say(waiting);
       },latest.current.seconds*1000);
     };
     const fail=code=>{
       if(id!==turn.current || handled) return;
+      if(continuous && ['network','aborted'].includes(code) && current(id)){
+        clearTimeout(activeTimer.current);
+        clearTimeout(timeout.current);
+        const delay=Math.min(30,2**Math.min(retries.current++,5));
+        trace({error:code,state:'reconnecting'});
+        say('Microphone interrupted. Retrying in '+delay+' seconds.');
+        timeout.current=setTimeout(async()=>{
+          const permission=await microphonePermission();
+          if(!current(id)) return;
+          if(permission==='denied' || permission==='prompt') return fail('not-allowed');
+          restarts.current++;
+          trace({restarts:restarts.current});
+          latest.current.start(!active);
+        },delay*1000);
+        return;
+      }
       stop();
       trace({error:code,state:'error'});
       const hints={
@@ -198,7 +237,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     trace({mode:standby?'STANDBY':'ACTIVE',phase:'READY',error:null});
     timeout.current=setTimeout(()=>fail('timeout'),12000);
     const engine=createSpeechRecognition({
-      language:p.language,continuous:p.continuous,
+      language:p.language,continuous,
       onPermission:permission=>trace({permission}),
       onRestart:()=>trace({restarts:++restarts.current}),
       onError:fail,
@@ -221,10 +260,18 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       },
       onFinal:value=>{
         if(!current(id)||handled||speaking.current) return;
+        retries.current=0;
         display(value);
         const command=spokenCommand(value,p.nickname,!active);
         trace({final:value,wake:wake(value,p.nickname)!==null,interim:''});
+        if(detectCommand(command ?? value).action==='STOP_SPEAKING'){
+          handled=true;
+          stop();
+          trace({intent:'STOP_SPEAKING',selected:'STOP_SPEAKING',result:true});
+          return;
+        }
         if(command===null){say(waiting);return}
+        session.current.standby=false;
         clearTimeout(timeout.current);
         if(!command){
           resetActive();
@@ -249,19 +296,21 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   useLayoutEffect(()=>{
     latest.current={prefs,seconds,start,execute,executeAction};
     controls.current={
-      toggle:()=>listening?stop():launch(true),
+      toggle:()=>session.current?stop():launch(true),
       settings:async()=>{stop();await launch(false);requestAnimationFrame(()=>{if(settingsRef.current)settingsRef.current.open=true})},
       stop,
       read:(message,options,done)=>{
-        const resume=listening;
+        const previous=session.current;
         stop();
+        session.current=previous;
         const id=turn.current;
         speaking.current=true;
         playSpeech(message,options,()=>{
           done();
           if(!current(id))return;
           speaking.current=false;
-          if(resume && latest.current.prefs?.continuous) latest.current.start(false);
+          if(previous?.continuous) latest.current.start(previous.standby);
+          else session.current=null;
         });
       },
     };
@@ -303,24 +352,26 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       {import.meta.env.DEV && <details><summary>Voice diagnostics</summary>
         <pre className="whitespace-pre-wrap break-all">{JSON.stringify({...debug,supported:isSpeechRecognitionSupported(),route:location.pathname+location.search},null,2)}</pre>
       </details>}
-      <button onClick={stop}>Mute / stop speech</button>
+      <button onClick={stop}>Stop listening</button>
       {prefs && <fieldset disabled={busy} className="space-y-3 disabled:opacity-70">
         <div className="flex flex-wrap gap-2">
           <button onClick={()=>{setAnswer('');start(false)}}><Mic className={listening?'animate-pulse inline':'inline'}/> Talk now</button>
           {prefs.wake && <button onClick={()=>{setAnswer('');start(true)}}>Listen for Hi {prefs.nickname}</button>}
         </div>
+        {seconds===0 && <p>Once started, listening continues until you say "Stop listening" or press Stop listening. It pauses when this tab is hidden.</p>}
         <p>Talk now accepts direct speech. Try "Can you hear me?" or "Open settings". No enrollment required. In chat, say "Dictate" before a draft.</p>
         <p className="text-xs text-slate-300">Keep this tab visible. Browser speech recognition may send audio to your browser provider. Unmatched requests use Gemini. Changes to personal records require confirmation.</p>
         <details ref={settingsRef} onToggle={e=>{if(e.currentTarget.open) stop()}}>
           <summary>Voice settings</summary>
-          <label className="block">Active window
+          <label className="block">Listening duration
             <select value={seconds} onChange={e=>{setSeconds(+e.target.value);localStorage.setItem(storageKey,e.target.value)}}>
+              <option value="0">Until I stop</option>
               {[15,30,45,60,90].map(n=><option key={n} value={n}>{n} seconds</option>)}
             </select>
           </label>
           <label>Nickname <input value={prefs.nickname} onChange={e=>update({nickname:e.target.value})}/></label>
           <label className="block">Language <select value={prefs.language} onChange={e=>update({language:e.target.value})}>{['en-IN','en-US','hi-IN','gu-IN'].map(l=><option key={l}>{l}</option>)}</select></label>
-          {Object.entries({wake:'Require greeting + nickname in standby',continuous:'Continuous listening and resume after replies',spoken:'Speak replies',history:'Save command categories'}).map(([k,v])=><label className="block" key={k}><input type="checkbox" checked={prefs[k]} onChange={e=>update({[k]:e.target.checked})}/> {v}</label>)}
+          {Object.entries({wake:'Require greeting + nickname in standby',...(seconds?{continuous:'Resume after replies in timed mode'}:{}),spoken:'Speak replies',history:'Save command categories'}).map(([k,v])=><label className="block" key={k}><input type="checkbox" checked={prefs[k]} onChange={e=>update({[k]:e.target.checked})}/> {v}</label>)}
           {['rate','pitch'].map(k=><label key={k} className="block">{k} <input type="range" min=".5" max="2" step=".1" value={prefs[k]} onChange={e=>update({[k]:+e.target.value})}/></label>)}
           <button onClick={()=>run(async()=>{stop();set(await api('voice/preferences/','PATCH',prefs));say('Saved')})}>Save</button>
           <button onClick={()=>run(async()=>{await api('voice/commands/history/','DELETE');say('History cleared')})}>Clear history</button>

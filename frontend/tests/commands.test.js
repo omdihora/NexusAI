@@ -9,6 +9,7 @@ test('exact normalized aliases and interview-only command vocabulary',()=>{
     assert.equal(detectCommand(phrase).action,'OPEN_SETTINGS');
   assert.equal(detectCommand('Do not open settings').matched,false);
   assert.equal(detectCommand('Start a new chat.').action,'NEW_CHAT');
+  assert.equal(detectCommand('Stop listening.').action,'STOP_SPEAKING');
   assert.equal(detectCommand('Create a goal to Read Books.').parameters.value,'Read Books');
   assert.equal(interviewAction('repeat the current question'),'repeat question');
   assert.equal(interviewAction('skip this question'),'skip question');
