@@ -297,6 +297,32 @@
   backdrop-filter: blur(12px);
 }
 
+/* Soft glowing NexusAI logo watermark in background */
+.auth-bg-logo {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.auth-bg-logo img {
+  width: min(72vw, 560px);
+  height: auto;
+  opacity: 0.14;
+  filter: drop-shadow(0 0 80px rgba(157, 92, 255, 0.55)) drop-shadow(0 0 120px rgba(66, 217, 255, 0.3));
+  animation: authLogoBreathe 9s ease-in-out infinite alternate;
+  user-select: none;
+}
+
+@keyframes authLogoBreathe {
+  0% { transform: scale(0.96); opacity: 0.11; }
+  100% { transform: scale(1.04); opacity: 0.18; }
+}
+
 /* Landscape 2-column grid for Login mode so the ENTIRE form fits inside 100dvh */
 @media (min-width: 768px) {
   .auth-login-landscape {

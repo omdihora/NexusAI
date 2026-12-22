@@ -535,6 +535,9 @@ export default function AuthPage() {
       </div>
       <div className="auth-perspective-grid" aria-hidden="true" />
       <div className="auth-stars" aria-hidden="true" />
+      <div className="auth-bg-logo" aria-hidden="true">
+        <img src="/nexus-mark.png" alt="" />
+      </div>
 
       {/* Top Glass Header Bar */}
       <header className="relative z-20 flex items-center justify-between px-5 sm:px-8 pt-3 sm:pt-4 shrink-0">
