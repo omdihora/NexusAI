@@ -469,8 +469,8 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
           {['rate','pitch'].map(k=><label key={k} className="block">{k} <input type="range" min=".5" max="2" step=".1" value={prefs[k]} onChange={e=>update({[k]:+e.target.value})}/></label>)}
           <button onClick={()=>run(async()=>{stop();set(await api('voice/preferences/','PATCH',prefs));say('Saved')})}>Save</button>
           <button onClick={()=>run(async()=>{await api('voice/commands/history/','DELETE');say('History cleared')})}>Clear history</button>
-        <details><summary>Speaker profile · {enrolled?'Enrolled':'Set up at sign-in'}</summary>
-          <p>Voice samples are collected only at sign-in, never from Voice settings. Only encrypted voice features are retained.</p>
+        <details><summary>Speaker profile · {enrolled?'Enrolled':'Set up in Settings'}</summary>
+          <p>Register or manage Voice ID strictly inside Settings → Security. Unrecognized voices are blocked from Voice ID login and owner-only commands.</p>
           {enrolled && <button onClick={()=>run(async()=>{if(confirm('Delete voice profile?')){stop();await api('voice/profile/','DELETE');enroll(false);say('Deleted')}})}>Delete profile</button>}
         </details>
         {staff && <details><summary>Voice administration</summary>

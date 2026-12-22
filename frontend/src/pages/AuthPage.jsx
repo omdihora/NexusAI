@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import { AIOrb, NexusLogo } from '../components/Brand';
 import FaceCamera, { preloadFaceLandmarker } from '../components/FaceCamera';
-import VoiceEnrollmentModal from '../components/VoiceEnrollmentModal';
 import { sample as recordVoiceSample } from '../voice';
 import GoogleSignInButton from '../components/GoogleSignInButton';
 import LanguageSelector from '../components/LanguageSelector';
@@ -73,8 +72,6 @@ export default function AuthPage() {
   const [resetCode, setResetCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
-  const [voiceEnrollOpen, setVoiceEnrollOpen] = useState(false);
-  const [postVoiceUser, setPostVoiceUser] = useState(null);
   const voiceAbortRef = useRef(null);
   const faceReqLockRef = useRef(false);
   const faceAbortRef = useRef(null);
@@ -102,30 +99,14 @@ export default function AuthPage() {
   }, [showLoginCam, mode]);
 
   useEffect(() => {
-    if (user && mode !== 'enroll_face' && !voiceEnrollOpen) navigate('/dashboard', { replace: true });
-  }, [user, mode, voiceEnrollOpen, navigate]);
-
-  const enterWorkspace = (nextU) => {
-    setVoiceEnrollOpen(false);
-    setPostVoiceUser(null);
-    triggerLoginSplash();
-    if (nextU) setUser(nextU);
-    navigate('/dashboard', { replace: true });
-  };
+    if (user && mode !== 'enroll_face') navigate('/dashboard', { replace: true });
+  }, [user, mode, navigate]);
 
   const finishSignInWithVoiceCheck = async (nextU, method) => {
     if (method) markFreshLoginLocationPending(method, nextU?.id);
-    try {
-      const profile = await api('voice/profile/');
-      if (!profile?.enrolled) {
-        setPostVoiceUser(nextU);
-        setVoiceEnrollOpen(true);
-        return;
-      }
-    } catch {
-      // If voice status check fails, allow login to proceed without locking user out
-    }
-    enterWorkspace(nextU);
+    triggerLoginSplash();
+    if (nextU) setUser(nextU);
+    navigate('/dashboard', { replace: true });
   };
 
   useEffect(() => {
@@ -1019,11 +1000,6 @@ export default function AuthPage() {
           </div>
         </motion.div>
       </div>
-      <VoiceEnrollmentModal
-        open={voiceEnrollOpen}
-        onClose={() => enterWorkspace(postVoiceUser)}
-        onComplete={() => enterWorkspace(postVoiceUser)}
-      />
     </div>
   );
 }

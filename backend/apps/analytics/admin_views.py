@@ -2852,3 +2852,85 @@ def admin_live_session_detail(r, session_id):
         },
         'messages': msgs,
     })
+
+
+# ============================================================
+# Admin Portal — Voice ID Profiles & Verification Audit Logs
+# ============================================================
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_voice_profiles_list(r):
+    """Lists enrolled Voice ID metadata & verification logs. NEVER exposes encrypted embeddings."""
+    from apps.accounts.models import VoiceProfile, VoiceSettings, VoiceVerificationLog
+
+    q = (r.query_params.get('q') or '').strip()
+    profiles_qs = VoiceProfile.objects.select_related('user').order_by('-updated_at')
+    logs_qs = VoiceVerificationLog.objects.select_related('user').order_by('-created_at')
+
+    if q:
+        profiles_qs = profiles_qs.filter(
+            Q(user__email__icontains=q)
+            | Q(user__username__icontains=q)
+            | Q(user__first_name__icontains=q)
+        )
+        logs_qs = logs_qs.filter(
+            Q(user__email__icontains=q)
+            | Q(user__username__icontains=q)
+            | Q(user__first_name__icontains=q)
+        )
+
+    settings_map = {
+        vs.user_id: vs
+        for vs in VoiceSettings.objects.filter(user_id__in=profiles_qs.values_list('user_id', flat=True))
+    }
+
+    profiles = []
+    for vp in profiles_qs[:100]:
+        vs = settings_map.get(vp.user_id)
+        profiles.append({
+            'id': vp.id,
+            'user_id': vp.user_id,
+            'user_email': vp.user.email or vp.user.username,
+            'user_name': (vp.user.first_name or vp.user.username).strip(),
+            'is_enrolled': bool(vp.is_enrolled),
+            'is_enabled': bool(vp.is_enabled),
+            'samples': vp.samples,
+            'dimensions': vp.dimensions,
+            'model': vp.model,
+            'enrollment_quality': round(float(vp.enrollment_quality or 0.0), 3),
+            'voice_login_enabled': bool(vs.voice_login_enabled) if vs else True,
+            'owner_only_commands': bool(vs.owner_only_commands) if vs else True,
+            'consent_at': vp.consent_at.isoformat() if vp.consent_at else None,
+            'last_verified': vp.last_verified.isoformat() if vp.last_verified else None,
+            'updated_at': vp.updated_at.isoformat() if vp.updated_at else None,
+        })
+
+    logs = [
+        {
+            'id': str(lg.id),
+            'user_id': lg.user_id,
+            'user_email': lg.user.email or lg.user.username,
+            'verification_type': lg.verification_type,
+            'verification_result': lg.verification_result,
+            'similarity_score': round(float(lg.similarity_score), 3) if lg.similarity_score is not None else None,
+            'spoof_detection_result': lg.spoof_detection_result,
+            'failure_reason': lg.failure_reason,
+            'created_at': lg.created_at.isoformat() if lg.created_at else None,
+        }
+        for lg in logs_qs[:120]
+    ]
+
+    all_profiles = VoiceProfile.objects.all()
+    all_logs = VoiceVerificationLog.objects.all()
+    return Response({
+        'kpis': {
+            'total_enrolled': all_profiles.filter(is_enrolled=True).count(),
+            'enabled_count': all_profiles.filter(is_enrolled=True, is_enabled=True).count(),
+            'recent_success': all_logs.filter(verification_result='success').count(),
+            'recent_failed': all_logs.filter(verification_result='failed').count(),
+            'recent_blocked': all_logs.filter(verification_result='blocked').count(),
+        },
+        'profiles': profiles,
+        'logs': logs,
+    })
+

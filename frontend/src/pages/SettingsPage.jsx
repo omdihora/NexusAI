@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Camera, Check, Download, Edit3, KeyRound, Laptop, MapPin, Monitor, Palette, ScanFace, Settings, Shield, Sliders, Smartphone, Tablet, Trash2, User } from 'lucide-react';
 import BrowserControlSettings from '../components/BrowserControlSettings';
 import FaceCamera from '../components/FaceCamera';
+import VoiceSecuritySettings from '../components/VoiceSecuritySettings';
 import LanguageSelector from '../components/LanguageSelector';
 import ProtectedImage from '../components/ProtectedImage';
 import { useAuth } from '../context/AuthContext';
@@ -609,6 +610,11 @@ export default function SettingsPage({ onConversationsRefresh }) {
                 </div>
               )}
             </div>
+
+            <VoiceSecuritySettings
+              onNotice={(msg) => setNotice(msg)}
+              onError={(msg) => setError(msg)}
+            />
 
             <form onSubmit={handleEnrollPasskey} className="p-6 rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs space-y-4">
               <h2 className="font-semibold text-base flex items-center gap-2 text-[#111827]">

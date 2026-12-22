@@ -19,6 +19,7 @@ import {
   LogOut,
   MapPin,
   Menu,
+  Mic,
   Monitor,
   Radio,
   RefreshCw,
@@ -57,6 +58,7 @@ import { getUiLanguageMode, setUiLanguagePreference } from '../i18n';
 import { api, rootHttp } from '../services/api';
 import AdminAuthGate from './admin/AdminAuthGate';
 import AdminInterviewsSection from './admin/AdminInterviewsSection';
+import AdminVoiceSection from './admin/AdminVoiceSection';
 import AdminUserDrawer from './admin/AdminUserDrawer';
 
 const NAV = [
@@ -70,6 +72,7 @@ const NAV = [
   { id: 'devices', labelKey: 'admin.nav.devices', defaultLabel: 'Devices & Login Activity', icon: Smartphone },
   { id: 'locations', labelKey: 'admin.nav.locations', defaultLabel: 'Login Locations', icon: MapPin },
   { id: 'interviews', labelKey: 'admin.nav.interviews', defaultLabel: 'Interviews & Live', icon: Video },
+  { id: 'voice', labelKey: 'admin.nav.voice', defaultLabel: 'Voice ID', icon: Mic },
   { id: 'sessions', labelKey: 'admin.nav.sessions', defaultLabel: 'Active Sessions', icon: Laptop },
   { id: 'audit', labelKey: 'admin.nav.audit', defaultLabel: 'System & Audit Trail', icon: ShieldCheck },
   { id: 'settings', labelKey: 'admin.nav.settings', defaultLabel: 'Platform Settings & 2FA', icon: Settings },
@@ -2312,6 +2315,10 @@ export default function AdminPortal() {
 
           {section === 'interviews' && (
             <AdminInterviewsSection onSelectUser={(uid) => setSelectedUserId(uid)} />
+          )}
+
+          {section === 'voice' && (
+            <AdminVoiceSection onSelectUser={(uid) => setSelectedUserId(uid)} />
           )}
 
           {section === 'sessions' && (

@@ -157,6 +157,7 @@ urlpatterns = [
     path('api/v1/admin/interviews/<uuid:session_id>/', admv.admin_interview_detail),
     path('api/v1/admin/live-sessions/', admv.admin_live_sessions_list),
     path('api/v1/admin/live-sessions/<uuid:session_id>/', admv.admin_live_session_detail),
+    path('api/v1/admin/voice-profiles/', admv.admin_voice_profiles_list),
     path('api/v1/admin/audit-trail/', admv.admin_audit_trail),
     path('api/v1/admin/audit-trail/verify/', admv.admin_audit_verify),
     path('api/v1/admin/settings/', admv.admin_settings_view),
