@@ -154,22 +154,28 @@ if any('.vercel.app' in o for o in CORS_ALLOWED_ORIGINS) or RENDER_EXTERNAL_HOST
     vercel_regex = r'^https://nexus-[a-z0-9-]+\.vercel\.app$'
     if vercel_regex not in CORS_ALLOWED_ORIGIN_REGEXES:
         CORS_ALLOWED_ORIGIN_REGEXES.append(vercel_regex)
-    if 'https://*.vercel.app' not in CSRF_TRUSTED_ORIGINS:
-        CSRF_TRUSTED_ORIGINS.append('https://*.vercel.app')
+    if 'https://nexus-*.vercel.app' not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append('https://nexus-*.vercel.app')
 if any('.onrender.com' in o for o in CORS_ALLOWED_ORIGINS) or RENDER_EXTERNAL_HOSTNAME:
     render_regex = r'^https://nexus-[a-z0-9-]+\.onrender\.com$'
     if render_regex not in CORS_ALLOWED_ORIGIN_REGEXES:
         CORS_ALLOWED_ORIGIN_REGEXES.append(render_regex)
-    if 'https://*.onrender.com' not in CSRF_TRUSTED_ORIGINS:
-        CSRF_TRUSTED_ORIGINS.append('https://*.onrender.com')
+    if 'https://nexus-*.onrender.com' not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append('https://nexus-*.onrender.com')
 if RENDER_EXTERNAL_HOSTNAME:
     render_origin = f'https://{RENDER_EXTERNAL_HOSTNAME}'
     if render_origin not in CSRF_TRUSTED_ORIGINS:
         CSRF_TRUSTED_ORIGINS.append(render_origin)
 
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = 'DENY'
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     USE_X_FORWARDED_HOST = True
+    SECURE_SSL_REDIRECT = os.getenv('SECURE_SSL_REDIRECT', 'true').lower() == 'true'
+    SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', '31536000'))
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
 SECURE_CROSS_ORIGIN_OPENER_POLICY = 'same-origin-allow-popups'
 
 CROSS_SITE_COOKIES = os.getenv('CROSS_SITE_COOKIES', 'false' if DEBUG else 'true').lower() == 'true'

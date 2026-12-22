@@ -13,14 +13,14 @@
   "host_permissions": [
     "https://www.youtube.com/*",
     "https://youtube.com/*",
-    "https://*.onrender.com/*",
+    "https://nexus-*.onrender.com/*",
     "http://localhost/*",
     "http://127.0.0.1/*"
   ],
   "externally_connectable": {
     "matches": [
-      "https://*.onrender.com/*",
-      "https://*.vercel.app/*",
+      "https://nexus-*.onrender.com/*",
+      "https://nexus-*.vercel.app/*",
       "http://localhost/*",
       "http://127.0.0.1/*"
     ]

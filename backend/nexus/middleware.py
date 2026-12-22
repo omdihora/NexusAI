@@ -12,4 +12,8 @@ class NexusPermissionsHeaderMiddleware:
             response['Permissions-Policy'] = 'geolocation=(self), camera=(self), microphone=(self)'
         if 'Referrer-Policy' not in response:
             response['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+        if 'X-Content-Type-Options' not in response:
+            response['X-Content-Type-Options'] = 'nosniff'
+        if 'X-XSS-Protection' not in response:
+            response['X-XSS-Protection'] = '0'
         return response

@@ -284,12 +284,12 @@ def issue_challenge(request):
     UserModel = get_user_model()
     user = UserModel.objects.filter(email__iexact=email).first() or UserModel.objects.filter(username__iexact=email).first()
     if not user or not user.is_active:
-        return Response({'error': 'Account not found or inactive.'}, status=404)
+        return Response({'error': 'Unable to issue a voice challenge for this account.'}, status=400)
     vs = _get_or_create_settings(user)
     if not vs.voice_login_enabled:
-        return Response({'error': 'Voice login is disabled for this account.'}, status=403)
+        return Response({'error': 'Unable to issue a voice challenge for this account.'}, status=400)
     if not VoiceProfile.objects.filter(user=user, is_enrolled=True, is_enabled=True).exists():
-        return Response({'error': 'No active voice profile enrolled for this account.'}, status=404)
+        return Response({'error': 'Unable to issue a voice challenge for this account.'}, status=400)
 
     phrase = _generate_challenge_phrase()
     ch = VoiceChallenge.objects.create(
@@ -323,20 +323,24 @@ def voice_challenge_login(request):
     if not user or not user.is_active:
         return Response({'error': 'Voice verification failed.'}, status=401)
 
-    ch = VoiceChallenge.objects.filter(id=challenge_id, user=user).first()
-    if not ch:
-        _log_verification(user, 'login', 'blocked', reason='invalid_challenge')
-        return Response({'error': 'Invalid voice challenge.'}, status=400)
-    if ch.used_at is not None:
-        _log_verification(user, 'login', 'blocked', reason='reused_challenge')
-        return Response({'error': 'This challenge has already been used. Request a new challenge.'}, status=409)
-    if ch.expires_at <= timezone.now():
+    now = timezone.now()
+    # Atomic single-use claim prevents concurrent replay races
+    claimed = VoiceChallenge.objects.filter(
+        id=challenge_id,
+        user=user,
+        used_at__isnull=True,
+        expires_at__gt=now,
+    ).update(used_at=now)
+    if not claimed:
+        ch = VoiceChallenge.objects.filter(id=challenge_id, user=user).first()
+        if not ch:
+            _log_verification(user, 'login', 'blocked', reason='invalid_challenge')
+            return Response({'error': 'Invalid voice challenge.'}, status=400)
+        if ch.used_at is not None:
+            _log_verification(user, 'login', 'blocked', reason='reused_challenge')
+            return Response({'error': 'This challenge has already been used. Request a new challenge.'}, status=409)
         _log_verification(user, 'login', 'blocked', reason='expired_challenge')
         return Response({'error': 'Challenge expired. Please request a new spoken phrase.'}, status=410)
-
-    # Mark challenge single-use immediately to prevent replay races
-    ch.used_at = timezone.now()
-    ch.save(update_fields=['used_at'])
 
     if not enrollment_ready():
         _log_verification(user, 'login', 'unavailable', reason='model_unavailable')

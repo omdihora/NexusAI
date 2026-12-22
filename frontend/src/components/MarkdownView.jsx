@@ -192,9 +192,18 @@ export default function MarkdownView({ content, dir: explicitDir = '', lang = ''
         rehypePlugins={[rehypeKatex, rehypeHighlight]}
         components={{
           a({ href, children, ...props }) {
+            const raw = String(href || '').trim();
+            const safe =
+              raw.startsWith('#') ||
+              raw.startsWith('/') ||
+              /^https?:\/\//i.test(raw) ||
+              /^mailto:/i.test(raw);
+            if (!safe) {
+              return <span className="font-medium break-words">{children}</span>;
+            }
             return (
               <a
-                href={href}
+                href={raw}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-[#7C3AED] hover:text-[#6D28D9] underline underline-offset-2 font-medium break-words"

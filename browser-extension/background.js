@@ -271,7 +271,28 @@ async function handleBatch(msg) {
   return { ok: allOk, results, message: results.map((r) => r.message || r.error).filter(Boolean).join(' ') };
 }
 
-chrome.runtime.onMessageExternal.addListener((msg, _sender, sendResponse) => {
+function isAllowedExternalSender(sender) {
+  try {
+    const raw = sender?.origin || sender?.url || '';
+    if (!raw) return false;
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    if (u.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1')) return true;
+    if (u.protocol === 'https:') {
+      if (/^nexus-[a-z0-9-]+\.onrender\.com$/.test(host)) return true;
+      if (/^nexus-[a-z0-9-]+\.vercel\.app$/.test(host)) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
+  if (!isAllowedExternalSender(sender)) {
+    sendResponse({ ok: false, error: 'Unauthorized origin.' });
+    return false;
+  }
   handleBatch(msg).then(sendResponse);
   return true;
 });
