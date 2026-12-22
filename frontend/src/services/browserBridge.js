@@ -125,8 +125,114 @@ function resolveSiteUrl(name, userId) {
   return null;
 }
 
+function buildSearchResult(engine, query) {
+  const clean = String(query || '')
+    .trim()
+    .replace(/^(?:for|about)\s+/i, '')
+    .replace(/\s+(?:please|for me|right now|now)$/i, '')
+    .replace(/[.?!]+$/, '')
+    .trim();
+  if (!clean) return null;
+  const enc = encodeURIComponent(clean);
+  if (engine === 'youtube') {
+    return {
+      category: 'WEB_SEARCH',
+      action: { type: 'SEARCH_YOUTUBE', query: clean, newTab: true },
+      label: `Searching YouTube for ${clean}.`,
+      fallbackUrl: `https://www.youtube.com/results?search_query=${enc}`,
+    };
+  }
+  if (engine === 'github') {
+    return {
+      category: 'WEB_SEARCH',
+      action: { type: 'SEARCH_GITHUB', query: clean, newTab: true },
+      label: `Searching GitHub for ${clean}.`,
+      fallbackUrl: `https://github.com/search?q=${enc}`,
+    };
+  }
+  if (engine === 'maps') {
+    return {
+      category: 'WEB_SEARCH',
+      action: { type: 'SEARCH_MAPS', query: clean, newTab: true },
+      label: `Searching Google Maps for ${clean}.`,
+      fallbackUrl: `https://www.google.com/maps/search/${enc}`,
+    };
+  }
+  return {
+    category: 'WEB_SEARCH',
+    action: { type: 'SEARCH_GOOGLE', query: clean, newTab: true },
+    label: `Searching Google for ${clean}.`,
+    fallbackUrl: `https://www.google.com/search?q=${enc}`,
+  };
+}
+
+function stripPolitePrefix(text) {
+  return String(text || '')
+    .trim()
+    .replace(/^(?:hey\s+nexus|hi\s+nexus|nexus|ok\s+nexus|okay\s+nexus)[,\s]+/i, '')
+    .replace(/^(?:can\s+you|could\s+you|would\s+you|please|kindly|go\s+ahead\s+and)\s+(?:please\s+)?/i, '')
+    .replace(/^(?:please|kindly)\s+/i, '')
+    .replace(/[.?!]+$/, '')
+    .trim();
+}
+
+function parseSearchCommand(raw) {
+  const text = stripPolitePrefix(raw);
+  if (!text) return null;
+
+  // Multi-step combos: "open YouTube and search (for) X", "open Google and search X", etc.
+  const combo = text.match(/^(?:open|go\s+to|launch|visit)\s+(?:a\s+new\s+tab\s+(?:and\s+)?open\s+)?(youtube|google\s+maps|maps|github|google)\s+(?:and\s+)?(?:search|find|look\s+up|play)\s+(?:for\s+)?(.+)$/i);
+  if (combo) {
+    const site = combo[1].toLowerCase().includes('youtube') ? 'youtube'
+      : combo[1].toLowerCase().includes('github') ? 'github'
+      : combo[1].toLowerCase().includes('maps') ? 'maps'
+      : 'google';
+    return buildSearchResult(site, combo[2]);
+  }
+
+  // YouTube: "search youtube (for) X", "search on/in youtube (for) X", "search X on/in youtube",
+  // "youtube search (for) X", "find X on youtube", "play X on youtube", "look up X on youtube"
+  const ytPrefix = text.match(/^(?:search|find|look\s+up|lookup|play|watch)\s+(?:on\s+|in\s+)?youtube\s+(?:for\s+)?(.+)$/i)
+    || text.match(/^youtube\s+(?:search|find|play)\s+(?:for\s+)?(.+)$/i)
+    || text.match(/^youtube\s*[:\-]\s*(.+)$/i);
+  if (ytPrefix) return buildSearchResult('youtube', ytPrefix[1]);
+
+  const ytSuffix = text.match(/^(?:search|find|look\s+up|lookup|play|watch)\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+youtube$/i);
+  if (ytSuffix) return buildSearchResult('youtube', ytSuffix[1]);
+
+  // GitHub
+  const ghPrefix = text.match(/^(?:search|find|look\s+up|lookup)\s+(?:on\s+|in\s+)?github\s+(?:for\s+)?(.+)$/i)
+    || text.match(/^github\s+search\s+(?:for\s+)?(.+)$/i);
+  if (ghPrefix) return buildSearchResult('github', ghPrefix[1]);
+
+  const ghSuffix = text.match(/^(?:search|find|look\s+up|lookup)\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+github$/i);
+  if (ghSuffix) return buildSearchResult('github', ghSuffix[1]);
+
+  // Google Maps
+  const mapsPrefix = text.match(/^(?:search|find|look\s+up|lookup|locate)\s+(?:on\s+|in\s+)?(?:google\s+)?maps\s+(?:for\s+)?(.+)$/i)
+    || text.match(/^(?:google\s+)?maps\s+search\s+(?:for\s+)?(.+)$/i);
+  if (mapsPrefix) return buildSearchResult('maps', mapsPrefix[1]);
+
+  const mapsSuffix = text.match(/^(?:search|find|look\s+up|lookup|locate)\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+(?:google\s+)?maps$/i);
+  if (mapsSuffix) return buildSearchResult('maps', mapsSuffix[1]);
+
+  // Google: "google X", "search google (for) X", "search on/in google (for) X", "search X on/in google", "search web for X"
+  const gPrefix = text.match(/^google\s+(?:for\s+)?(.+)$/i)
+    || text.match(/^(?:search|find|look\s+up|lookup)\s+(?:on\s+|in\s+)?(?:google|the\s+web|web|internet)\s+(?:for\s+)?(.+)$/i);
+  if (gPrefix) return buildSearchResult('google', gPrefix[1]);
+
+  const gSuffix = text.match(/^(?:search|find|look\s+up|lookup)\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+(?:google|the\s+web|web|internet)$/i);
+  if (gSuffix) return buildSearchResult('google', gSuffix[1]);
+
+  // Generic explicit search intent: "search for X" (defaults to Google)
+  const genericSearch = text.match(/^search\s+(?:for\s+)(.+)$/i);
+  if (genericSearch) return buildSearchResult('google', genericSearch[1]);
+
+  return null;
+}
+
 function parseSingleClause(clause, userId) {
-  const raw = String(clause || '').trim().replace(/[.?!]+$/, '');
+  const raw = stripPolitePrefix(clause);
   const low = raw.toLowerCase();
   if (!low) return null;
 
@@ -135,11 +241,15 @@ function parseSingleClause(clause, userId) {
     return { category: 'BROWSER_CONTROL', action: { type: 'RETURN_TO_NEXUS' }, label: 'Returning to NexusAI.' };
   }
 
+  // Search commands first (before generic "open X" so "search youtube for X" never falls through)
+  const searchMatch = parseSearchCommand(raw);
+  if (searchMatch) return searchMatch;
+
   // Browser navigation / scroll / zoom / tabs
   if (/\bopen\s+(?:a\s+)?new\s+(?:browser\s+)?window\b/.test(low)) {
     return { category: 'BROWSER_CONTROL', action: { type: 'OPEN_WINDOW' }, label: 'Opening a new browser window.' };
   }
-  if (/\b(?:open\s+(?:a\s+)?new\s+tab|open\s+another\s+tab)\b/.test(low) && !/\byoutube|gmail|github|google\b/.test(low)) {
+  if (/\b(?:open\s+(?:a\s+)?new\s+tab|open\s+another\s+tab)\b/.test(low) && !/\byoutube|gmail|github|google|maps\b/.test(low)) {
     return { category: 'BROWSER_CONTROL', action: { type: 'OPEN_NEW_TAB' }, label: 'Opening a new tab.' };
   }
   if (/\breopen\s+(?:the\s+)?(?:last|recently)?\s*closed\s+tab\b/.test(low)) {
@@ -192,30 +302,6 @@ function parseSingleClause(clause, userId) {
     return { category: 'MEDIA_CONTROL', action: { type: 'MEDIA_CONTROL', command: 'backward_10' }, label: 'Rewinding 10 seconds.' };
   }
 
-  // Search YouTube / GitHub / Maps / Google
-  const mYt = raw.match(/(?:search\s+(?:for\s+)?(.+?)\s+on\s+youtube|youtube\s+search\s+(.+))/i);
-  if (mYt) {
-    const q = (mYt[1] || mYt[2] || '').trim();
-    if (q) return { category: 'WEB_SEARCH', action: { type: 'SEARCH_YOUTUBE', query: q, newTab: true }, label: `Searching YouTube for ${q}.` };
-  }
-  const mGh = raw.match(/search\s+(?:for\s+)?(.+?)\s+on\s+github/i);
-  if (mGh) {
-    const q = mGh[1].trim();
-    return { category: 'WEB_SEARCH', action: { type: 'SEARCH_GITHUB', query: q, newTab: true }, label: `Searching GitHub for ${q}.` };
-  }
-  const mMaps = raw.match(/search\s+(?:for\s+)?(.+?)\s+on\s+(?:google\s+)?maps/i);
-  if (mMaps) {
-    const q = mMaps[1].trim();
-    return { category: 'WEB_SEARCH', action: { type: 'SEARCH_MAPS', query: q, newTab: true }, label: `Searching Google Maps for ${q}.` };
-  }
-  const mGoogle = raw.match(/^(?:please\s+)?(?:google|search\s+google\s+for|search\s+(?:for\s+)?(.+?)\s+on\s+google)\s*(.*)$/i);
-  if (mGoogle && !/\bon\s+(?:youtube|github|maps)\b/i.test(low)) {
-    const q = (mGoogle[1] || mGoogle[2] || '').trim();
-    if (q && (low.startsWith('google ') || low.includes('on google') || low.includes('search google'))) {
-      return { category: 'WEB_SEARCH', action: { type: 'SEARCH_GOOGLE', query: q, newTab: true }, label: `Searching Google for ${q}.` };
-    }
-  }
-
   // Open website (from registry or custom shortcuts)
   const mOpen = raw.match(/(?:open|go\s+to|take\s+me\s+to|launch|visit)\s+(?:a\s+new\s+tab\s+(?:and\s+open|with)\s+)?(.+?)(?:\s+in\s+(?:a\s+)?(?:new|another)\s+tab)?$/i);
   if (mOpen) {
@@ -240,28 +326,17 @@ function parseSingleClause(clause, userId) {
 }
 
 export function parseBrowserCommand(transcript, userId) {
-  const raw = String(transcript || '').trim();
+  const raw = stripPolitePrefix(transcript);
   if (!raw) return null;
 
-  // Handle "open YouTube and search for ..." cleanly as one SEARCH_YOUTUBE action
-  const ytCombo = raw.match(/open\s+youtube\s+(?:and\s+)?search\s+(?:for\s+)?(.+)/i);
-  if (ytCombo) {
-    const q = ytCombo[1].trim().replace(/[.?!]+$/, '');
+  // Match whole search commands first so "search youtube for tom and jerry" doesn't split on "and"
+  const wholeSearch = parseSearchCommand(raw);
+  if (wholeSearch) {
     return {
-      category: 'MULTI_STEP_ACTION',
-      actions: [{ type: 'SEARCH_YOUTUBE', query: q, newTab: true }],
-      label: `Opening YouTube and searching for ${q}.`,
-      fallbackUrl: `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
-    };
-  }
-  const gCombo = raw.match(/open\s+google\s+(?:and\s+)?search\s+(?:for\s+)?(.+)/i);
-  if (gCombo) {
-    const q = gCombo[1].trim().replace(/[.?!]+$/, '');
-    return {
-      category: 'MULTI_STEP_ACTION',
-      actions: [{ type: 'SEARCH_GOOGLE', query: q, newTab: true }],
-      label: `Opening Google and searching for ${q}.`,
-      fallbackUrl: `https://www.google.com/search?q=${encodeURIComponent(q)}`,
+      category: wholeSearch.category,
+      actions: [wholeSearch.action],
+      label: wholeSearch.label,
+      fallbackUrl: wholeSearch.fallbackUrl || null,
     };
   }
 

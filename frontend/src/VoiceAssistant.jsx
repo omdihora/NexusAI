@@ -215,9 +215,18 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
         if (res.ok) {
           if (latest.current.prefs?.history) api('voice/commands/history/', 'POST', { intent: browserCmd.category }).catch(() => {});
           reply(browserCmd.label, id);
+        } else if (res.missingExtension && browserCmd.fallbackUrl) {
+          const popup = window.open(browserCmd.fallbackUrl, '_blank', 'noopener,noreferrer');
+          setFallbackLink(browserCmd.fallbackUrl);
+          reply(
+            popup
+              ? `${browserCmd.label} (Opened directly; connect the NexusAI extension in Settings for full tab control.)`
+              : `${browserCmd.label} Popup was blocked — tap the link below to open it.`,
+            id
+          );
         } else if (res.missingExtension) {
-          setFallbackLink(browserCmd.fallbackUrl || null);
-          reply('Browser extension not connected. Connect it in Settings, or use the link below.', id);
+          setFallbackLink(null);
+          reply('Browser extension not connected. Connect it in Settings to run browser actions.', id);
         } else {
           reply(res.error || 'Could not execute that browser command.', id);
         }
