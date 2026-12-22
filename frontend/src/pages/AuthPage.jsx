@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AIOrb, NexusLogo } from '../components/Brand';
 import FaceCamera, { preloadFaceLandmarker } from '../components/FaceCamera';
+import VoiceEnrollmentModal from '../components/VoiceEnrollmentModal';
 import { sample as recordVoiceSample } from '../voice';
 import GoogleSignInButton from '../components/GoogleSignInButton';
 import LanguageSelector from '../components/LanguageSelector';
@@ -72,6 +73,8 @@ export default function AuthPage() {
   const [resetCode, setResetCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceEnrollOpen, setVoiceEnrollOpen] = useState(false);
+  const [postVoiceUser, setPostVoiceUser] = useState(null);
   const voiceAbortRef = useRef(null);
   const faceReqLockRef = useRef(false);
   const faceAbortRef = useRef(null);
@@ -99,8 +102,31 @@ export default function AuthPage() {
   }, [showLoginCam, mode]);
 
   useEffect(() => {
-    if (user && mode !== 'enroll_face') navigate('/dashboard', { replace: true });
-  }, [user, mode, navigate]);
+    if (user && mode !== 'enroll_face' && !voiceEnrollOpen) navigate('/dashboard', { replace: true });
+  }, [user, mode, voiceEnrollOpen, navigate]);
+
+  const enterWorkspace = (nextU) => {
+    setVoiceEnrollOpen(false);
+    setPostVoiceUser(null);
+    triggerLoginSplash();
+    if (nextU) setUser(nextU);
+    navigate('/dashboard', { replace: true });
+  };
+
+  const finishSignInWithVoiceCheck = async (nextU, method) => {
+    if (method) markFreshLoginLocationPending(method, nextU?.id);
+    try {
+      const profile = await api('voice/profile/');
+      if (!profile?.enrolled) {
+        setPostVoiceUser(nextU);
+        setVoiceEnrollOpen(true);
+        return;
+      }
+    } catch {
+      // If voice status check fails, allow login to proceed without locking user out
+    }
+    enterWorkspace(nextU);
+  };
 
   useEffect(() => {
     const m = params.get('mode');
@@ -142,11 +168,8 @@ export default function AuthPage() {
         setMode('enroll_face');
         setNotice('Email verified! Complete the compulsory camera Face ID scan to activate your workspace.');
       } else {
-        markFreshLoginLocationPending('email_otp', res.user?.id);
         setNotice(res.message || 'Signed in! Opening your Nexus AI dashboard…');
-        triggerLoginSplash();
-        setUser(res.user);
-        navigate('/dashboard', { replace: true });
+        await finishSignInWithVoiceCheck(res.user, 'email_otp');
       }
     } catch (err) {
       setError(typeof err?.message === 'string' && err.message ? err.message : 'OTP verification failed.');
@@ -362,10 +385,7 @@ export default function AuthPage() {
         setMode('enroll_face');
         setNotice('Complete the compulsory camera Face ID scan to finish setup.');
       } else {
-        markFreshLoginLocationPending('google', res.user?.id);
-        triggerLoginSplash();
-        setUser(res.user);
-        navigate('/dashboard');
+        await finishSignInWithVoiceCheck(res.user, 'google');
       }
     } catch (err) {
       setError(typeof err?.message === 'string' && err.message ? err.message : 'Google authentication failed.');
@@ -398,10 +418,7 @@ export default function AuthPage() {
       const verifiedUser = await refreshMe();
       setTimeout(() => {
         const nextU = verifiedUser || pendingUser;
-        markFreshLoginLocationPending('face_recognition', nextU?.id);
-        triggerLoginSplash();
-        setUser(nextU);
-        navigate('/dashboard');
+        finishSignInWithVoiceCheck(nextU, 'face_recognition');
       }, 150);
       return true;
     } catch (err) {
@@ -452,10 +469,7 @@ export default function AuthPage() {
       const nextUser = data?.user || (await refreshMe());
       setTimeout(() => {
         setShowLoginCam(false);
-        markFreshLoginLocationPending('face_recognition', nextUser?.id);
-        triggerLoginSplash();
-        if (nextUser) setUser(nextUser);
-        navigate('/dashboard');
+        finishSignInWithVoiceCheck(nextUser, 'face_recognition');
       }, 150);
       return true;
     } catch (err) {
@@ -1005,6 +1019,11 @@ export default function AuthPage() {
           </div>
         </motion.div>
       </div>
+      <VoiceEnrollmentModal
+        open={voiceEnrollOpen}
+        onClose={() => enterWorkspace(postVoiceUser)}
+        onComplete={() => enterWorkspace(postVoiceUser)}
+      />
     </div>
   );
 }

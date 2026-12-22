@@ -1,5 +1,4 @@
 import {useWorkflow} from './features/voice-agent/useWorkflow';
-import VoiceEnrollmentModal from './components/VoiceEnrollmentModal';
 import React, {createContext, useContext, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {useLocation} from 'react-router-dom';
 import {Mic, Square, X, SlidersHorizontal, AudioLines} from 'lucide-react';
@@ -7,7 +6,7 @@ import './voiceDock.css';
 import {useAuth} from './context/AuthContext';
 import {api} from './services/api';
 import {createSpeechRecognition, isSpeechRecognitionSupported, microphonePermission} from './services/speechRecognition';
-import {sample, spokenCommand, wake} from './voice';
+import {spokenCommand, wake} from './voice';
 import {createCommandQueue, detectCommand, processVoiceTranscript} from './services/voiceCommandRouter';
 import {useVoiceActions} from './hooks/useVoiceActions';
 import {playSpeech, cancelSpeech} from './services/assistantSpeech';
@@ -53,16 +52,11 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   const [text, display] = useState('');
   const [listening, listen] = useState(false);
   const [enrolled, enroll] = useState(false);
-  const [pending, prompt] = useState(null);
   const [busy, working] = useState(false);
-  const [devices, list] = useState([]);
-  const [device, select] = useState('');
   const [profiles, showProfiles] = useState(null);
-  const [enrollModalOpen, setEnrollModalOpen] = useState(false);
   const rec = useRef();
   const bargeRef = useRef();
   const turn = useRef(0);
-  const capture = useRef();
   const speaking = useRef(false);
   const timeout = useRef();
   const [answer, setAnswer] = useState('');
@@ -76,7 +70,6 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     rec.current?.abort();
     bargeRef.current?.abort();
     bargeRef.current=null;
-    capture.current?.abort();
     clearTimeout(activeTimer.current);
     if (speaking.current) cancelSpeech();
     trace({state:'idle',mode:'OFF',phase:'READY'});
@@ -127,8 +120,6 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       latest.current.prefs=saved;
       if(direct) start(false);
       api('voice/profile/').then(profile=>enroll(profile.enrolled)).catch(()=>{});
-      navigator.mediaDevices?.enumerateDevices?.()
-        .then(items=>list(items.filter(d=>d.kind==='audioinput'))).catch(()=>{});
     });
   }
   function stopBargeIn() {
@@ -416,27 +407,6 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   useEffect(()=>{setRecording(listening)},[listening,setRecording]);
   useEffect(()=>()=>setRecording(false),[setRecording]);
   useEffect(()=>{if(import.meta.env.DEV) microphonePermission().then(permission=>trace({permission}))},[]);
-  async function finishEnrollment() {
-    await api('voice/enrollment/complete/','POST',{});
-    enroll(true);
-    prompt(null);
-    say('Voice enrolled. Press Talk now to ask a question.');
-  }
-  function record() {
-    stop();
-    run(async()=>{
-      capture.current=new AbortController();
-      say('Waiting for microphone access');
-      const pcm=await sample(capture.current.signal,device,()=>say('Recording now. Read the phrase aloud for six seconds.'));
-      say('Checking sample');
-      if(!pending) return say((await api('voice/verify/','POST',{pcm})).status);
-      const next=await api('voice/enrollment/sample/','POST',{pcm});
-      if(next.samples===3){
-        prompt(next);
-        await finishEnrollment();
-      } else {prompt(next);say('Sample '+next.samples+' of 3 accepted. Microphone off. Record the next sample below or press Talk now to chat.')}
-    });
-  }
   const update = patch => {stop();set({...prefs,...patch})};
   const phase=status==='Speaking'?'speaking':status==='Processing'?'thinking':listening?'listening':session.current?'connecting':'idle';
   const active=phase!=='idle';
@@ -499,17 +469,9 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
           {['rate','pitch'].map(k=><label key={k} className="block">{k} <input type="range" min=".5" max="2" step=".1" value={prefs[k]} onChange={e=>update({[k]:+e.target.value})}/></label>)}
           <button onClick={()=>run(async()=>{stop();set(await api('voice/preferences/','PATCH',prefs));say('Saved')})}>Save</button>
           <button onClick={()=>run(async()=>{await api('voice/commands/history/','DELETE');say('History cleared')})}>Clear history</button>
-        <details><summary>Speaker profile · {enrolled?'Enrolled':'Optional'}</summary>
-          <p>Three samples go to the server for processing. Only encrypted voice features are retained. This check can be fooled by replay or synthesized speech.</p>
-          <select aria-label="Sample microphone" value={device} onChange={e=>select(e.target.value)}><option value="">Default microphone</option>{devices.map((d,i)=><option key={i} value={d.deviceId}>{d.label || 'Mic '+(i+1)}</option>)}</select>
-          <button onClick={()=>run(async()=>{stop();setEnrollModalOpen(true)})}>Enroll Voice ID (5 samples)</button>
-          <button onClick={()=>run(async()=>{stop();say('Preparing voice enrollment');prompt(await api('voice/enrollment/start/','POST',{consent:true}));say('Read the phrase aloud after pressing Record')})}>{pending?'Restart enrollment':'I consent to voice enrollment'}</button>
-          <p aria-live="polite" className="my-2 text-indigo-200">{status}</p>
-          {pending && pending.samples < 3 && <p>{pending.phrase}</p>}
-          {pending?.samples===3
-            ? <button onClick={()=>run(finishEnrollment)}>Retry saving voice profile</button>
-            : (pending || enrolled) && <button onClick={record}>{pending?'Record '+(pending.samples+1)+'/3':'Verify voice'}</button>}
-          <button onClick={()=>run(async()=>{if(confirm('Delete voice profile?')){stop();await api('voice/profile/','DELETE');prompt(null);enroll(false);say('Deleted')}})}>Delete profile</button>
+        <details><summary>Speaker profile · {enrolled?'Enrolled':'Set up at sign-in'}</summary>
+          <p>Voice samples are collected only at sign-in, never from Voice settings. Only encrypted voice features are retained.</p>
+          {enrolled && <button onClick={()=>run(async()=>{if(confirm('Delete voice profile?')){stop();await api('voice/profile/','DELETE');enroll(false);say('Deleted')}})}>Delete profile</button>}
         </details>
         {staff && <details><summary>Voice administration</summary>
           <button onClick={()=>run(async()=>{
@@ -528,11 +490,6 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
         </details>
       </fieldset>}
     </section>
-    <VoiceEnrollmentModal
-      open={enrollModalOpen}
-      onClose={()=>setEnrollModalOpen(false)}
-      onComplete={()=>{enroll(true);say('Voice ID enrolled')}}
-    />
     </>}
   </aside>;
 }
