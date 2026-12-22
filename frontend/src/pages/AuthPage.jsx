@@ -538,10 +538,10 @@ export default function AuthPage() {
       <div className="auth-stars" aria-hidden="true" />
 
       {/* Top Glass Header Bar */}
-      <header className="relative z-20 flex items-center justify-between px-5 sm:px-10 pt-5 sm:pt-6">
-        <div className="flex items-center gap-4">
+      <header className="relative z-20 flex items-center justify-between px-5 sm:px-8 pt-3 sm:pt-4 shrink-0">
+        <div className="flex items-center gap-3">
           <Link to="/" aria-label="NexusAI Home" className="inline-flex items-center hover:opacity-90 transition">
-            <NexusLogo size={28} />
+            <NexusLogo size={24} />
           </Link>
           <Link
             to="/"
@@ -563,38 +563,41 @@ export default function AuthPage() {
         />
       </header>
 
-      {/* Centered Cinematic Auth Stage */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 py-8 sm:py-10">
+      {/* Centered Cinematic Auth Stage — fits cleanly inside 100dvh */}
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 py-3 sm:py-4 min-h-0">
         <motion.div
-          initial={{ opacity: 0, y: 18 }}
+          initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="w-full max-w-[460px] space-y-5"
+          transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+          className="w-full max-w-[440px] space-y-3"
         >
-          {/* Animated Hero Header above the portal */}
-          <div className="flex flex-col items-center text-center space-y-2.5">
+          {/* Compact Inline Hero Header (saves ~120px height) */}
+          <div className="flex items-center justify-center gap-3 text-left">
             <motion.div
-              animate={{ y: [0, -6, 0] }}
+              animate={{ y: [0, -3, 0] }}
               transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
+              className="shrink-0"
             >
-              <AIOrb size={86} />
+              <AIOrb size={50} />
             </motion.div>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-semibold uppercase tracking-widest text-[#C4B5FD] bg-[#7C3AED]/15 border border-[#9D5CFF]/35">
-              <Sparkles className="w-3 h-3 text-[#42D9FF]" /> Obsidian Aurora · Next-Gen AI
-            </span>
-            <h1 className="text-3xl sm:text-4xl font-bold tracking-tight auth-hero-title">
-              NexusAI Portal
-            </h1>
+            <div className="leading-tight">
+              <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight auth-hero-title">
+                NexusAI Portal
+              </h1>
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-widest text-[#C4B5FD]/90">
+                <Sparkles className="w-2.5 h-2.5 text-[#42D9FF]" /> Obsidian Aurora
+              </span>
+            </div>
           </div>
 
           {/* Spinning Conic-Border Glass Portal */}
           <div className="auth-portal-frame">
             <motion.div
               key={mode}
-              initial={{ opacity: 0, y: 8 }}
+              initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
-              className="auth-portal-card p-6 sm:p-8 space-y-5"
+              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+              className="auth-portal-card p-5 sm:p-6 space-y-3.5"
             >
               {(mode === 'login' || mode === 'register') && (
                 <div className="auth-tab-rail">
@@ -1049,7 +1052,7 @@ export default function AuthPage() {
           </div>
 
           {/* Floating Security & Feature Ribbon */}
-          <div className="flex flex-wrap justify-center gap-2 pt-1">
+          <div className="auth-ribbon flex flex-wrap justify-center gap-2 pt-0.5">
             {[
               [ScanFace, 'Face ID'],
               [Mic, 'Voice ID'],

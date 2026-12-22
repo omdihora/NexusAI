@@ -297,6 +297,22 @@
   backdrop-filter: blur(12px);
 }
 
+@media (max-height: 760px) {
+  .auth-ribbon {
+    display: none;
+  }
+  .auth-portal-card {
+    padding: 16px 20px !important;
+  }
+}
+
+@media (min-width: 1024px) {
+  .auth-stage {
+    height: 100dvh;
+    overflow-y: auto;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .auth-beam,
   .auth-orb,
