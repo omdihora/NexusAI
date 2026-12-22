@@ -297,6 +297,48 @@
   backdrop-filter: blur(12px);
 }
 
+/* Landscape 2-column grid for Login mode so the ENTIRE form fits inside 100dvh */
+@media (min-width: 768px) {
+  .auth-login-landscape {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 24px;
+    row-gap: 10px;
+    align-items: start;
+  }
+  .auth-login-landscape > .auth-tab-rail,
+  .auth-login-landscape > .bg-rose-50,
+  .auth-login-landscape > .bg-emerald-50,
+  .auth-login-landscape > .border-t {
+    grid-column: 1 / -1;
+  }
+  .auth-login-landscape > .border-t {
+    padding-top: 10px !important;
+  }
+  .auth-login-landscape > form {
+    grid-column: 2;
+    grid-row: 2 / span 6;
+    padding-left: 20px;
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    height: 100%;
+  }
+}
+
+.auth-login-landscape .p-4.rounded-2xl {
+  padding: 12px !important;
+}
+
+.auth-login-landscape .space-y-4 {
+  gap: 0;
+}
+
+.auth-login-landscape .space-y-4 > * + * {
+  margin-top: 10px !important;
+}
+
 @media (max-height: 760px) {
   .auth-ribbon {
     display: none;

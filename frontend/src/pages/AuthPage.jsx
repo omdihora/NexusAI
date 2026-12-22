@@ -563,28 +563,28 @@ export default function AuthPage() {
         />
       </header>
 
-      {/* Centered Cinematic Auth Stage — fits cleanly inside 100dvh */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 py-3 sm:py-4 min-h-0">
+      {/* Centered Cinematic Auth Stage — fits entire login form inside 100dvh */}
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 py-2 sm:py-3 min-h-0">
         <motion.div
-          initial={{ opacity: 0, y: 14 }}
+          initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-          className="w-full max-w-[440px] space-y-3"
+          transition={{ duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
+          className={`w-full ${mode === 'login' ? 'max-w-[820px]' : 'max-w-[460px]'} space-y-2.5 transition-all`}
         >
-          {/* Compact Inline Hero Header (saves ~120px height) */}
+          {/* Compact Inline Hero Header */}
           <div className="flex items-center justify-center gap-3 text-left">
             <motion.div
               animate={{ y: [0, -3, 0] }}
               transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
               className="shrink-0"
             >
-              <AIOrb size={50} />
+              <AIOrb size={44} />
             </motion.div>
             <div className="leading-tight">
-              <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight auth-hero-title">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight auth-hero-title">
                 NexusAI Portal
               </h1>
-              <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-widest text-[#C4B5FD]/90">
+              <span className="inline-flex items-center gap-1 text-[9.5px] font-semibold uppercase tracking-widest text-[#C4B5FD]/90">
                 <Sparkles className="w-2.5 h-2.5 text-[#42D9FF]" /> Obsidian Aurora
               </span>
             </div>
@@ -597,7 +597,7 @@ export default function AuthPage() {
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-              className="auth-portal-card p-5 sm:p-6 space-y-3.5"
+              className={`auth-portal-card p-5 sm:p-6 ${mode === 'login' ? 'auth-login-landscape' : 'space-y-3.5'}`}
             >
               {(mode === 'login' || mode === 'register') && (
                 <div className="auth-tab-rail">
