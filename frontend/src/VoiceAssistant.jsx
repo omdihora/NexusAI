@@ -11,6 +11,7 @@ import {createCommandQueue, detectCommand, processVoiceTranscript} from './servi
 import {useVoiceActions} from './hooks/useVoiceActions';
 import {playSpeech, cancelSpeech} from './services/assistantSpeech';
 import {getBrowserPrefs, parseBrowserCommand, sendToExtension} from './services/browserBridge';
+import {createSpeakerGate} from './services/speakerGate';
 
 const VoiceContext=createContext(null);
 export const useVoiceAssistant=()=>useContext(VoiceContext);
@@ -52,10 +53,13 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   const [text, display] = useState('');
   const [listening, listen] = useState(false);
   const [enrolled, enroll] = useState(false);
+  const [ownerOnly, setOwnerOnly] = useState(true);
+  const [voiceModelReady, setVoiceModelReady] = useState(false);
   const [busy, working] = useState(false);
   const [profiles, showProfiles] = useState(null);
   const rec = useRef();
   const bargeRef = useRef();
+  const gateRef = useRef(null);
   const turn = useRef(0);
   const speaking = useRef(false);
   const timeout = useRef();
@@ -70,6 +74,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     rec.current?.abort();
     bargeRef.current?.abort();
     bargeRef.current=null;
+    gateRef.current?.stop();
     clearTimeout(activeTimer.current);
     if (speaking.current) cancelSpeech();
     trace({state:'idle',mode:'OFF',phase:'READY'});
@@ -119,7 +124,13 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       set(saved);
       latest.current.prefs=saved;
       if(direct) start(false);
-      api('voice/profile/').then(profile=>enroll(profile.enrolled)).catch(()=>{});
+      api('voice/status/').then(st=>{
+        enroll(Boolean(st.enrolled));
+        setOwnerOnly(st.settings?.owner_only_commands !== false);
+        setVoiceModelReady(Boolean(st.model_available));
+      }).catch(()=>{
+        api('voice/profile/').then(profile=>enroll(profile.enrolled)).catch(()=>{});
+      });
     });
   }
   function stopBargeIn() {
@@ -184,9 +195,41 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     onPreferences:saved=>{set(saved);latest.current.prefs=saved}});
   const workflow=useWorkflow({open,user,isAdmin,stop,executeAction});
   async function execute(command,id){
+    const pcmSnapshot = gateRef.current?.isActive?.() ? gateRef.current.snapshotBase64() : null;
     rec.current?.abort();
     clearTimeout(activeTimer.current);
     listen(false);
+
+    // STRICT OWNER-ONLY SPEAKER VALIDATION: block unrecognized voices before ANY command runs
+    if (latest.current.enrolled && latest.current.ownerOnly) {
+      if (!latest.current.voiceModelReady) {
+        trace({ intent: 'OWNER_VERIFY_UNAVAILABLE', result: false });
+        reply('Voice verification model is unavailable on the server. Owner-only command blocked for security.', id);
+        return;
+      }
+      if (!pcmSnapshot) {
+        trace({ intent: 'OWNER_VERIFY_NO_AUDIO', result: false });
+        reply('Could not capture voice audio for verification. Please speak your command again.', id);
+        return;
+      }
+      say('Verifying your voice…');
+      try {
+        const vRes = await api('voice/verify-command/', 'POST', { pcm: pcmSnapshot });
+        if (!current(id)) return;
+        if (!vRes?.verified) {
+          trace({ intent: 'OWNER_VERIFY_REJECTED', result: false });
+          reply('Voice not recognized. Only the registered owner can give commands.', id);
+          return;
+        }
+        trace({ intent: 'OWNER_VERIFY_OK', result: true });
+      } catch (err) {
+        if (!current(id)) return;
+        trace({ intent: 'OWNER_VERIFY_BLOCKED', error: err?.message, result: false });
+        reply('Voice not recognized. Only the registered owner can give commands.', id);
+        return;
+      }
+    }
+
     if(/^dictate\s+/i.test(command) && dictate.current){
       dictate.current(command.replace(/^dictate\s+/i,''));
       setAnswer('Dictated into the chat draft.');
@@ -377,11 +420,18 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
         latest.current.execute(command,id);
       }
     });
-    if(engine){rec.current=engine;engine.start()}
+    if(engine){
+      rec.current=engine;
+      engine.start();
+      if(latest.current.enrolled && latest.current.ownerOnly){
+        if(!gateRef.current) gateRef.current = createSpeakerGate();
+        gateRef.current.start().catch(()=>{});
+      }
+    }
   }
 
   useLayoutEffect(()=>{
-    latest.current={prefs,seconds,start,execute,executeAction};
+    latest.current={prefs,seconds,start,execute,executeAction,enrolled,ownerOnly,voiceModelReady};
     controls.current={
       manualStart:workflow.manualStart,
       toggle:()=>session.current?stop():launch(true),
