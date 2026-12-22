@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>NexusAI Browser Control</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="card">
+      <div class="hdr">
+        <div class="orb"></div>
+        <div>
+          <h1>NexusAI Bridge</h1>
+          <p id="status">Checking extension…</p>
+        </div>
+      </div>
+      <div class="id-box">
+        <span class="lbl">Extension ID (paste in NexusAI Settings)</span>
+        <div class="row">
+          <code id="extId">—</code>
+          <button id="copyBtn" type="button">Copy</button>
+        </div>
+      </div>
+      <button id="openNexus" class="primary" type="button">Return to NexusAI Tab</button>
+      <p class="note">Only allowlisted browser actions are accepted from authorized NexusAI origins.</p>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

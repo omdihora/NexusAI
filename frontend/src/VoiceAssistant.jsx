@@ -11,6 +11,7 @@ import {sample, spokenCommand, wake} from './voice';
 import {createCommandQueue, detectCommand, processVoiceTranscript} from './services/voiceCommandRouter';
 import {useVoiceActions} from './hooks/useVoiceActions';
 import {playSpeech, cancelSpeech} from './services/assistantSpeech';
+import {getBrowserPrefs, parseBrowserCommand, sendToExtension} from './services/browserBridge';
 
 const VoiceContext=createContext(null);
 export const useVoiceAssistant=()=>useContext(VoiceContext);
@@ -65,6 +66,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   const speaking = useRef(false);
   const timeout = useRef();
   const [answer, setAnswer] = useState('');
+  const [fallbackLink, setFallbackLink] = useState(null);
   function stop() {
     workflow.abort();
     session.current=null;
@@ -201,6 +203,30 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       else stop();
       return;
     }
+    const browserCmd = parseBrowserCommand(command, user.id);
+    const bPrefs = getBrowserPrefs();
+    if (browserCmd && bPrefs.externalEnabled && (browserCmd.category !== 'MEDIA_CONTROL' || bPrefs.mediaEnabled)) {
+      setFallbackLink(null);
+      say('Processing');
+      try {
+        const res = await sendToExtension({ actions: browserCmd.actions });
+        if (!current(id)) return;
+        trace({ intent: browserCmd.category, selected: browserCmd.actions.map((a) => a.type).join(','), result: res.ok });
+        if (res.ok) {
+          if (latest.current.prefs?.history) api('voice/commands/history/', 'POST', { intent: browserCmd.category }).catch(() => {});
+          reply(browserCmd.label, id);
+        } else if (res.missingExtension) {
+          setFallbackLink(browserCmd.fallbackUrl || null);
+          reply('Browser extension not connected. Connect it in Settings, or use the link below.', id);
+        } else {
+          reply(res.error || 'Could not execute that browser command.', id);
+        }
+      } catch (err) {
+        if (current(id)) reply(err?.message || 'Could not execute that browser command.', id);
+      }
+      return;
+    }
+    setFallbackLink(null);
     say('Processing');
     try {
       const result=await queue.current(command,async()=>{
@@ -417,7 +443,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
           className="voice-orb"
           aria-label={active ? 'Restart listening' : 'Start listening'}
           title={active ? 'Listening — click to stop' : 'Click to talk'}
-          onClick={() => { if (active) { stop(); setAnswer(''); } else { setAnswer(''); start(false); } }}
+          onClick={() => { if (active) { stop(); setAnswer(''); setFallbackLink(null); } else { setAnswer(''); setFallbackLink(null); start(false); } }}
         ><AudioLines size={24}/></button>
         <div className="voice-title">
           <h2>{prefs?.nickname || 'Voice assistant'}</h2>
@@ -426,7 +452,19 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
         {active && <button className="voice-stop" aria-label="Stop listening" title="Stop listening" onClick={()=>{stop();setAnswer('')}}><Square size={14} fill="currentColor"/></button>}
         <button aria-label="Close" title="Close" onClick={()=>{stop();setAnswer('');show(false)}}><X size={18}/></button>
       </header>
-      {caption && <div className="voice-caption">{caption}</div>}
+      {caption && <div className="voice-caption">
+        <div>{caption}</div>
+        {fallbackLink && (
+          <a
+            href={fallbackLink}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-block mt-1.5 text-xs underline text-indigo-300 hover:text-indigo-200"
+          >
+            Open link directly
+          </a>
+        )}
+      </div>}
       {workflow.panel}
       {import.meta.env.DEV && <details><summary>Voice diagnostics</summary>
         <pre className="whitespace-pre-wrap break-all">{JSON.stringify({...debug,supported:isSpeechRecognitionSupported(),route:location.pathname+location.search},null,2)}</pre>

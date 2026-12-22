@@ -2,6 +2,7 @@ import {useAgentPage,field,choice,toggle,button,text} from '../features/voice-ag
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Camera, Check, Download, Edit3, KeyRound, Laptop, MapPin, Monitor, Palette, ScanFace, Settings, Shield, Sliders, Smartphone, Tablet, Trash2, User } from 'lucide-react';
+import BrowserControlSettings from '../components/BrowserControlSettings';
 import FaceCamera from '../components/FaceCamera';
 import LanguageSelector from '../components/LanguageSelector';
 import ProtectedImage from '../components/ProtectedImage';
@@ -965,6 +966,8 @@ export default function SettingsPage({ onConversationsRefresh }) {
                 </div>
               )}
             </div>
+
+            <BrowserControlSettings user={user} />
 
             <div className="p-6 rounded-2xl bg-white border border-[#E5E7EB] shadow-nexus-xs space-y-3">
               <h2 className="font-semibold text-base text-[#111827]">Export &amp; History Controls</h2>

@@ -1,0 +1,80 @@
+body {
+  margin: 0;
+  width: 280px;
+  font-family: Inter, system-ui, sans-serif;
+  background: #050507;
+  color: #f4f4f8;
+}
+.card {
+  padding: 16px;
+  background: radial-gradient(circle at top right, rgba(157, 92, 255, 0.2), transparent 60%), #0d0d14;
+}
+.hdr {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.orb {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: conic-gradient(#42d9ff, #7c3aed, #ee6aff, #42d9ff);
+  box-shadow: 0 0 18px rgba(124, 58, 237, 0.65);
+  flex-shrink: 0;
+}
+h1 {
+  font-size: 14px;
+  margin: 0;
+}
+p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #9393a8;
+}
+.id-box {
+  background: #171722;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 9px 10px;
+  margin-bottom: 12px;
+}
+.lbl {
+  display: block;
+  font-size: 10px;
+  color: #9393a8;
+  margin-bottom: 5px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+code {
+  flex: 1;
+  font-size: 10px;
+  color: #42d9ff;
+  word-break: break-all;
+}
+button {
+  cursor: pointer;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f8;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 9px;
+}
+button.primary {
+  width: 100%;
+  border: none;
+  padding: 10px;
+  background: linear-gradient(135deg, #7c3aed, #2563eb);
+  font-size: 12px;
+}
+.note {
+  margin-top: 10px;
+  font-size: 10px;
+  line-height: 1.4;
+}
