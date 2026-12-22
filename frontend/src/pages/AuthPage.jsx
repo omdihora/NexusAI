@@ -13,10 +13,9 @@ import {
   RefreshCw,
   ScanFace,
   ShieldCheck,
-  Sparkles,
   Zap,
 } from 'lucide-react';
-import { AIOrb, NexusLogo } from '../components/Brand';
+import { NexusLogo } from '../components/Brand';
 import FaceCamera, { preloadFaceLandmarker } from '../components/FaceCamera';
 import { sample as recordVoiceSample } from '../voice';
 import GoogleSignInButton from '../components/GoogleSignInButton';
@@ -571,23 +570,11 @@ export default function AuthPage() {
           transition={{ duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
           className={`w-full ${mode === 'login' ? 'max-w-[820px]' : 'max-w-[460px]'} space-y-2.5 transition-all`}
         >
-          {/* Compact Inline Hero Header */}
-          <div className="flex items-center justify-center gap-3 text-left">
-            <motion.div
-              animate={{ y: [0, -3, 0] }}
-              transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
-              className="shrink-0"
-            >
-              <AIOrb size={44} />
-            </motion.div>
-            <div className="leading-tight">
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight auth-hero-title">
-                NexusAI Portal
-              </h1>
-              <span className="inline-flex items-center gap-1 text-[9.5px] font-semibold uppercase tracking-widest text-[#C4B5FD]/90">
-                <Sparkles className="w-2.5 h-2.5 text-[#42D9FF]" /> Obsidian Aurora
-              </span>
-            </div>
+          {/* Clean Minimal Hero Title */}
+          <div className="flex items-center justify-center text-center">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight auth-hero-title">
+              NexusAI Portal
+            </h1>
           </div>
 
           {/* Spinning Conic-Border Glass Portal */}
