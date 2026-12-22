@@ -11,6 +11,7 @@ from apps.knowledge_base import views as kbv
 from apps.notifications import views as nv
 from apps.prompts import views as pv
 from core import views as v
+from core import views_documents as docv
 
 def health_check(_request):
     data = {'status': 'ok', 'service': 'nexus-ai-backend'}
@@ -89,6 +90,9 @@ urlpatterns = [
     path('api/v1/images/proxy/', v.image_proxy_view),
     path('api/v1/languages/', v.languages_catalog_view),
     path('api/v1/translate/', v.translate_text_view),
+    # Document Generation (PDF, Word, Excel, PowerPoint, CSV, HTML, MD, JSON, TXT)
+    path('api/v1/documents/formats/', docv.list_document_formats),
+    path('api/v1/documents/generate/', docv.generate_document_view),
     # Conversations & Chat
     path('api/v1/conversations/', v.conversations),
     path('api/v1/conversations/export/', v.export_conversations),

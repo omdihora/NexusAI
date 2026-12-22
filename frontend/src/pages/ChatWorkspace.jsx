@@ -51,6 +51,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import DocumentExportMenu, { detectRequestedDocFormat } from '../components/DocumentExportMenu';
 import LanguageSelector from '../components/LanguageSelector';
 import { NexusMark } from '../components/Brand';
 import ChatAntigravityBackground from '../components/antigravity/ChatAntigravityBackground';
@@ -1385,6 +1386,18 @@ export default function ChatWorkspace({
                             </div>
                           )}
                         </div>
+                        <DocumentExportMenu
+                          content={translationsByMsg[m.id]?.active ? translationsByMsg[m.id].text : m.content}
+                          suggestedFormat={(() => {
+                            const idx = messages.findIndex((x) => x.id === m.id);
+                            for (let k = idx - 1; k >= 0; k--) {
+                              if (messages[k].role === 'user') return detectRequestedDocFormat(messages[k].content);
+                            }
+                            return null;
+                          })()}
+                          onNotice={(msg) => setNotice(msg)}
+                          onError={(err) => setError(err)}
+                        />
                       </>
                     )}
                   </div>
