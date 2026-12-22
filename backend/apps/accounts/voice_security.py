@@ -412,9 +412,9 @@ def verify_command(request):
         saved = json.loads(cipher.decrypt(row.protected.encode()))
         if saved.get('uid') != request.user.pk:
             raise ValueError('UID mismatch')
-        vec = embedding(request.data.get('pcm'))
+        vec = embedding(request.data.get('pcm'), command=True)
         score = float(vec @ np.array(saved['vector']))
-        threshold = float(os.environ.get('VOICE_THRESHOLD', '.65'))
+        threshold = float(os.environ.get('VOICE_COMMAND_THRESHOLD', '.50'))
         matched = score >= threshold
         _log_verification(
             request.user,
@@ -422,16 +422,16 @@ def verify_command(request):
             'success' if matched else 'failed',
             score=score,
             spoof=_anti_spoof_status(),
-            reason='' if matched else 'speaker_mismatch',
+            reason='' if matched else f'speaker_mismatch:{score:.2f}<{threshold:.2f}',
         )
         if not matched:
-            return Response({'verified': False, 'error': 'Voice not recognized.'}, status=403)
+            return Response({'verified': False, 'error': 'Voice not recognized. Only the registered owner can give commands.'}, status=403)
         row.last_verified = timezone.now()
         row.save(update_fields=['last_verified', 'updated_at'])
-        return Response({'verified': True, 'status': 'Voice recognized.'})
+        return Response({'verified': True, 'score': round(score, 3), 'status': 'Voice recognized.'})
     except ValueError:
         _log_verification(request.user, 'command', 'failed', reason='invalid_audio')
-        return Response({'verified': False, 'error': 'Please repeat the sentence.'}, status=400)
+        return Response({'verified': False, 'error': 'Speak a little louder or clearer so I can verify your voice.'}, status=400)
 
 
 @api_view(['POST'])

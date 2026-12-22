@@ -98,17 +98,14 @@ export function createSpeakerGate() {
 
   function snapshotBase64() {
     if (!active || totalSamples < 16000) return null;
-    // Always emit a valid 5s (80,000 sample) array so backend embedding() accepts it
-    const out = new Float32Array(BUFFER_LEN);
     if (filled) {
+      const out = new Float32Array(BUFFER_LEN);
       out.set(ring.subarray(writePos), 0);
       out.set(ring.subarray(0, writePos), BUFFER_LEN - writePos);
-    } else {
-      // Align collected audio at the tail of the 5s window
-      const offset = Math.max(0, BUFFER_LEN - writePos);
-      out.set(ring.subarray(0, writePos), offset);
+      return floatToInt16Base64(out);
     }
-    return floatToInt16Base64(out);
+    // Emit only the real captured audio (1s to 5s) without leading zeros
+    return floatToInt16Base64(ring.subarray(0, writePos));
   }
 
   function stop() {

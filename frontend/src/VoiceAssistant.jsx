@@ -225,7 +225,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       } catch (err) {
         if (!current(id)) return;
         trace({ intent: 'OWNER_VERIFY_BLOCKED', error: err?.message, result: false });
-        reply('Voice not recognized. Only the registered owner can give commands.', id);
+        reply(err?.message || 'Voice not recognized. Only the registered owner can give commands.', id);
         return;
       }
     }

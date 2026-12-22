@@ -151,16 +151,27 @@ def normalize(x):
     return x / norm
 
 
-def embedding(data):
+def embedding(data, command=False):
     import numpy as np
     if not isinstance(data, str) or len(data) > 350000:
         raise ValueError
     audio = np.frombuffer(base64.b64decode(data, validate=True), dtype='<i2').astype('float32') / 32768
-    if not 48000 <= len(audio) <= 160000 or np.mean(abs(audio) > .99) > .01:
+    min_samples = 16000 if command else 48000
+    if not min_samples <= len(audio) <= 160000 or np.mean(abs(audio) > .99) > .02:
         raise ValueError
-    levels = np.sqrt(np.mean(audio[:len(audio)//320*320].reshape(-1, 320)**2, axis=1))
-    if sum(levels > .015) < 60 or np.percentile(levels, 90) < 3*np.percentile(levels, 10):
-        raise ValueError
+    frames = audio[:len(audio)//320*320].reshape(-1, 320)
+    levels = np.sqrt(np.mean(frames**2, axis=1))
+    if command:
+        active = levels > .008
+        if int(np.sum(active)) < 15:
+            raise ValueError
+        # Keep only voiced segments so short commands ("open YouTube") aren't diluted by silence
+        voiced = frames[active].reshape(-1)
+        if len(voiced) >= 8000:
+            audio = voiced
+    else:
+        if sum(levels > .015) < 60 or np.percentile(levels, 90) < 3*np.percentile(levels, 10):
+            raise ValueError
     if not os.getenv('VOICE_MODEL_DIR'):
         extractor = encoder()
         stream = extractor.create_stream()
