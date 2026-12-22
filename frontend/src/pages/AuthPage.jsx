@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
+import './authAurora.css';
 import {
   ArrowLeft,
   Camera,
@@ -12,6 +13,8 @@ import {
   RefreshCw,
   ScanFace,
   ShieldCheck,
+  Sparkles,
+  Zap,
 } from 'lucide-react';
 import { AIOrb, NexusLogo } from '../components/Brand';
 import FaceCamera, { preloadFaceLandmarker } from '../components/FaceCamera';
@@ -523,39 +526,107 @@ export default function AuthPage() {
   };
 
   return (
-    <div className="min-h-screen grid lg:grid-cols-2 bg-white text-[#111827]">
-      {/* Left Brand Showcase */}
-      <div className="hidden lg:flex flex-col justify-between p-12 relative overflow-hidden bg-[#F8F9FC] border-r border-[#E5E7EB]">
-        <Link to="/" aria-label="NexusAI Home">
-          <NexusLogo size={30} />
-        </Link>
-        <div className="flex flex-col items-center text-center space-y-6 my-auto">
-          <AIOrb size={210} />
-          <div className="space-y-2.5 max-w-md">
-            <h1 className="text-3xl xl:text-4xl font-bold tracking-tight text-[#111827]">
+    <div className="auth-aurora-shell grid lg:grid-cols-2">
+      {/* Animated Aurora Backdrop & Grid */}
+      <div className="auth-aurora-bg" aria-hidden="true">
+        <div className="auth-aurora-orb auth-aurora-orb-1" />
+        <div className="auth-aurora-orb auth-aurora-orb-2" />
+        <div className="auth-aurora-orb auth-aurora-orb-3" />
+      </div>
+      <div className="auth-aurora-grid" aria-hidden="true" />
+
+      {/* Left Animated Showcase Panel */}
+      <div className="hidden lg:flex flex-col justify-between p-12 relative z-10 border-r border-white/10">
+        <motion.div
+          initial={{ opacity: 0, x: -12 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+        >
+          <Link to="/" aria-label="NexusAI Home" className="inline-flex items-center">
+            <NexusLogo size={32} />
+          </Link>
+        </motion.div>
+
+        <div className="flex flex-col items-center text-center space-y-7 my-auto">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.9 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
+            className="auth-orbit-wrap"
+          >
+            <div className="auth-orbit-ring" />
+            <div className="auth-orbit-ring-inner" />
+            <motion.div
+              animate={{ y: [0, -8, 0] }}
+              transition={{ duration: 5, repeat: Infinity, ease: 'easeInOut' }}
+            >
+              <AIOrb size={200} />
+            </motion.div>
+          </motion.div>
+
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.55, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
+            className="space-y-3 max-w-md"
+          >
+            <h1 className="text-4xl xl:text-5xl font-bold tracking-tight auth-gradient-title">
               Think beyond the ordinary.
             </h1>
-            <p className="text-sm text-[#6B7280] leading-relaxed">
-              Enroll your face with your camera during registration and unlock instant, hands-free Face ID workspace login.
+            <p className="text-sm text-[#A5A6BA] leading-relaxed">
+              Multi-model AI chat, live web grounding, 9-format Document Studio, biometric Face &amp; Voice ID, and real-time voice automation in one obsidian workspace.
             </p>
-          </div>
+          </motion.div>
+
+          <motion.div
+            initial={{ opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.55, delay: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="flex flex-wrap justify-center gap-2.5 max-w-md pt-1"
+          >
+            {[
+              { icon: ScanFace, label: 'Face ID Liveness' },
+              { icon: Mic, label: 'Voice ID v2' },
+              { icon: Zap, label: 'Live Grounding' },
+              { icon: Sparkles, label: 'Document Studio' },
+            ].map((item, i) => {
+              const Icon = item.icon;
+              return (
+                <motion.div
+                  key={item.label}
+                  animate={{ y: [0, i % 2 === 0 ? -4 : 4, 0] }}
+                  transition={{ duration: 4.5 + i * 0.6, repeat: Infinity, ease: 'easeInOut' }}
+                  className="auth-feature-pill px-3 py-1.5 rounded-full text-[11px] font-medium text-[#E5E7EB] inline-flex items-center gap-1.5"
+                >
+                  <Icon className="w-3.5 h-3.5 text-[#42D9FF]" />
+                  <span>{item.label}</span>
+                </motion.div>
+              );
+            })}
+          </motion.div>
         </div>
-        <div className="flex items-center gap-2 text-xs text-[#6B7280]">
-          <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ delay: 0.35, duration: 0.5 }}
+          className="flex items-center gap-2 text-xs text-[#9393A8]"
+        >
+          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>Encrypted biometric templates, CSRF protection, and first-party device monitoring.</span>
-        </div>
+        </motion.div>
       </div>
 
-      {/* Right Authentication Form Panel */}
-      <div className="flex flex-col justify-center items-center p-5 sm:p-10 bg-white">
+      {/* Right Glassmorphic Authentication Panel */}
+      <div className="relative z-10 flex flex-col justify-center items-center p-5 sm:p-10">
         <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+          initial={{ opacity: 0, y: 18, scale: 0.985 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
           className="w-full max-w-md space-y-5"
         >
           <div className="flex items-center justify-between gap-2">
-            <Link to="/" className="text-xs font-medium text-[#6B7280] hover:text-[#7C3AED] inline-flex items-center gap-1 transition">
+            <Link to="/" className="text-xs font-medium text-[#9393A8] hover:text-[#42D9FF] inline-flex items-center gap-1 transition">
               <ArrowLeft className="w-3.5 h-3.5" /> {t('nav.home', 'Back to Home')}
             </Link>
             <div className="flex items-center gap-2">
@@ -576,7 +647,13 @@ export default function AuthPage() {
             </div>
           </div>
 
-          <div className="p-6 sm:p-8 rounded-3xl bg-white border border-[#E5E7EB] shadow-nexus-md space-y-5">
+          <motion.div
+            key={mode}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+            className="auth-glass-card p-6 sm:p-8 rounded-3xl space-y-5"
+          >
             {mode === 'enroll_face' ? (
               <div className="space-y-4">
                 <div>
@@ -997,7 +1074,7 @@ export default function AuthPage() {
                 </div>
               </>
             )}
-          </div>
+          </motion.div>
         </motion.div>
       </div>
     </div>
