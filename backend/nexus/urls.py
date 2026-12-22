@@ -25,6 +25,8 @@ urlpatterns = [
     path('api/v1/agent/', include('apps.accounts.agent')),
     path('api/', include('apps.accounts.voice')),
     path('api/v1/', include('apps.accounts.voice')),
+    path('api/', include('apps.accounts.voice_security')),
+    path('api/v1/', include('apps.accounts.voice_security')),
     path('', health_check, name='root-health'),
     path('health/', health_check, name='health-check'),
     path('admin/', admin.site.urls),

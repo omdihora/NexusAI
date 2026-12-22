@@ -478,17 +478,23 @@ export default function AuthPage() {
     setBusy(true);
     setVoiceListening(true);
     setError('');
-    setNotice('Recording 6 seconds… speak clearly in a quiet room (e.g., "My voice is my own").');
+    setNotice('Requesting single-use spoken challenge…');
     const ctrl = new AbortController();
     voiceAbortRef.current = ctrl;
     try {
+      const ch = await api('voice/challenge/', 'POST', { email: cleanEmail });
+      setNotice(`Speak clearly (6s): "${ch.challenge_text}"`);
       const pcm = await recordVoiceSample(ctrl.signal);
       setNotice('Verifying your voice…');
-      const data = await api('auth/voice-login/', 'POST', { email: cleanEmail, pcm });
-      if (!data?.user) throw new Error('Voice verification failed.');
-      markFreshLoginLocationPending('voice', data?.user?.id);
+      const data = await api('voice/login/', 'POST', {
+        email: cleanEmail,
+        challenge_id: ch.challenge_id,
+        pcm,
+      });
+      if (!data?.verified || !data?.user) throw new Error('Voice verification failed.');
+      markFreshLoginLocationPending('voice_challenge', data?.user?.id);
       const nextUser = await refreshMe();
-      markFreshLoginLocationPending('voice', nextUser?.id || data?.user?.id);
+      markFreshLoginLocationPending('voice_challenge', nextUser?.id || data?.user?.id);
       triggerLoginSplash();
       navigate('/dashboard');
     } catch (err) {

@@ -1,4 +1,5 @@
 import {useWorkflow} from './features/voice-agent/useWorkflow';
+import VoiceEnrollmentModal from './components/VoiceEnrollmentModal';
 import React, {createContext, useContext, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {useLocation} from 'react-router-dom';
 import {Mic, Square, X, SlidersHorizontal, AudioLines} from 'lucide-react';
@@ -56,6 +57,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   const [devices, list] = useState([]);
   const [device, select] = useState('');
   const [profiles, showProfiles] = useState(null);
+  const [enrollModalOpen, setEnrollModalOpen] = useState(false);
   const rec = useRef();
   const bargeRef = useRef();
   const turn = useRef(0);
@@ -453,6 +455,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
         <details><summary>Speaker profile · {enrolled?'Enrolled':'Optional'}</summary>
           <p>Three samples go to the server for processing. Only encrypted voice features are retained. This check can be fooled by replay or synthesized speech.</p>
           <select aria-label="Sample microphone" value={device} onChange={e=>select(e.target.value)}><option value="">Default microphone</option>{devices.map((d,i)=><option key={i} value={d.deviceId}>{d.label || 'Mic '+(i+1)}</option>)}</select>
+          <button onClick={()=>run(async()=>{stop();setEnrollModalOpen(true)})}>Enroll Voice ID (5 samples)</button>
           <button onClick={()=>run(async()=>{stop();say('Preparing voice enrollment');prompt(await api('voice/enrollment/start/','POST',{consent:true}));say('Read the phrase aloud after pressing Record')})}>{pending?'Restart enrollment':'I consent to voice enrollment'}</button>
           <p aria-live="polite" className="my-2 text-indigo-200">{status}</p>
           {pending && pending.samples < 3 && <p>{pending.phrase}</p>}
@@ -477,6 +480,12 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
         </details>}
         </details>
       </fieldset>}
-    </section></>}
+    </section>
+    <VoiceEnrollmentModal
+      open={enrollModalOpen}
+      onClose={()=>setEnrollModalOpen(false)}
+      onComplete={()=>{enroll(true);say('Voice ID enrolled')}}
+    />
+    </>}
   </aside>;
 }

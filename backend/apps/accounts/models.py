@@ -366,9 +366,71 @@ class VoiceProfile(models.Model):
     model = models.CharField(max_length=120)
     samples = models.PositiveSmallIntegerField()
     dimensions = models.PositiveIntegerField()
+    enrollment_quality = models.FloatField(default=0.0)
+    is_enrolled = models.BooleanField(default=True, db_index=True)
+    is_enabled = models.BooleanField(default=True, db_index=True)
     consent_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True, null=True)
     updated_at = models.DateTimeField(auto_now=True)
     last_verified = models.DateTimeField(null=True)
+
+
+class VoiceChallenge(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='voice_challenges')
+    challenge_text = models.CharField(max_length=160)
+    session_identifier = models.CharField(max_length=128, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(db_index=True)
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'voice_challenges'
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['user', 'expires_at'])]
+
+
+class VoiceVerificationLog(models.Model):
+    TYPE_CHOICES = [
+        ('enrollment', 'Enrollment'),
+        ('login', 'Login'),
+        ('command', 'Command'),
+        ('admin', 'Admin Action'),
+    ]
+    RESULT_CHOICES = [
+        ('success', 'Success'),
+        ('failed', 'Failed'),
+        ('blocked', 'Blocked'),
+        ('unavailable', 'Unavailable'),
+    ]
+
+    user = models.ForeignKey(User, null=True, blank=True, on_delete=models.CASCADE, related_name='voice_verification_logs')
+    verification_type = models.CharField(max_length=24, choices=TYPE_CHOICES, db_index=True)
+    verification_result = models.CharField(max_length=24, choices=RESULT_CHOICES, db_index=True)
+    similarity_score = models.FloatField(null=True, blank=True)
+    spoof_detection_result = models.CharField(max_length=40, default='unavailable')
+    failure_reason = models.CharField(max_length=200, blank=True, default='')
+    timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = 'voice_verification_logs'
+        ordering = ['-timestamp']
+        indexes = [
+            models.Index(fields=['user', '-timestamp']),
+            models.Index(fields=['verification_result', '-timestamp']),
+        ]
+
+
+class VoiceSettings(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='voice_settings')
+    assistant_nickname = models.CharField(max_length=32, default='Nexus')
+    wake_word_enabled = models.BooleanField(default=True)
+    voice_login_enabled = models.BooleanField(default=True)
+    owner_only_commands = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'voice_settings'
 
 
 class VoiceCommand(models.Model):
