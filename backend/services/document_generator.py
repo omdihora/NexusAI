@@ -336,9 +336,77 @@ def generate_pdf(title: str, blocks: list[dict[str, Any]]) -> bytes:
     return buf.getvalue()
 
 
+def _clean_conversational_wrappers(raw: str) -> str:
+    """Remove chatty preamble/outro lines so exported documents contain only clean content."""
+    text = (raw or '').replace('\r\n', '\n').strip()
+    lines = text.split('\n')
+    preamble_re = re.compile(
+        r'^(?:sure|certainly|of course|absolutely|here(?:\'s|\s+is|\s+are)|below\s+is)\b.*[:.]\s*$',
+        re.IGNORECASE,
+    )
+    outro_re = re.compile(
+        r'^(?:click\s+the\s+download|you\s+can\s+download|let\s+me\s+know\s+if\s+you|hope\s+this\s+helps|feel\s+free\s+to).*$',
+        re.IGNORECASE,
+    )
+    while lines and (not lines[0].strip() or preamble_re.match(lines[0].strip())):
+        if not lines[0].strip():
+            lines.pop(0)
+            continue
+        lines.pop(0)
+    while lines and (not lines[-1].strip() or outro_re.match(lines[-1].strip())):
+        if not lines[-1].strip():
+            lines.pop()
+            continue
+        lines.pop()
+    cleaned = '\n'.join(lines).strip()
+    return cleaned or text
+
+
+def _cast_excel_value(raw_val: str):
+    """Parse plain integers, decimals, percentages, and currency strings into native Excel numbers."""
+    v = raw_val.strip()
+    if re.match(r'^-?\d{1,3}(?:,\d{3})+$', v):
+        try:
+            return int(v.replace(',', '')), '#,##0'
+        except ValueError:
+            pass
+    if re.match(r'^-?\d+$', v):
+        try:
+            return int(v), '0'
+        except ValueError:
+            pass
+    if re.match(r'^-?\d+(?:\.\d+)?$', v):
+        try:
+            return float(v), '0.00'
+        except ValueError:
+            pass
+    m_pct = re.match(r'^(-?\d+(?:\.\d+)?)\s*%$', v)
+    if m_pct:
+        try:
+            return float(m_pct.group(1)) / 100.0, '0.0%'
+        except ValueError:
+            pass
+    m_cur = re.match(r'^([₹$€£])\s*(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)$', v)
+    if m_cur:
+        sym, num = m_cur.group(1), m_cur.group(2).replace(',', '')
+        try:
+            return float(num), f'"{sym}"#,##0.00'
+        except ValueError:
+            pass
+    return v, None
+
+
 def generate_docx(title: str, blocks: list[dict[str, Any]]) -> bytes:
     from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
     from docx.shared import Pt, RGBColor
+
+    def _shade_cell(cell, hex_color: str) -> None:
+        tcPr = cell._tc.get_or_add_tcPr()
+        shd = OxmlElement('w:shd')
+        shd.set(qn('w:fill'), hex_color)
+        tcPr.append(shd)
 
     doc = Document()
     stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
@@ -362,9 +430,13 @@ def generate_docx(title: str, blocks: list[dict[str, Any]]) -> bytes:
         btype = b['type']
         if btype == 'heading':
             lvl = min(max(int(b['level']), 1), 4)
-            doc.add_heading(_strip_inline_md(b['text']), level=lvl)
+            hp = doc.add_heading(_strip_inline_md(b['text']), level=lvl)
+            for run in hp.runs:
+                if lvl == 2:
+                    run.font.color.rgb = RGBColor(0x4C, 0x1D, 0x95)
         elif btype == 'paragraph':
-            doc.add_paragraph(_strip_inline_md(b['text']))
+            p = doc.add_paragraph(_strip_inline_md(b['text']))
+            p.paragraph_format.space_after = Pt(6)
         elif btype == 'quote':
             p = doc.add_paragraph(_strip_inline_md(b['text']))
             p.paragraph_format.left_indent = Pt(18)
@@ -389,12 +461,22 @@ def generate_docx(title: str, blocks: list[dict[str, Any]]) -> bytes:
             for c_idx, h_text in enumerate(headers):
                 cell = tbl.rows[0].cells[c_idx]
                 cell.text = _strip_inline_md(h_text)
+                _shade_cell(cell, '7C3AED')
                 for p in cell.paragraphs:
                     for r in p.runs:
                         r.bold = True
+                        r.font.size = Pt(10)
+                        r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
             for r_idx, row in enumerate(rows):
+                bg = 'F8F9FC' if r_idx % 2 == 1 else 'FFFFFF'
                 for c_idx, val in enumerate(row):
-                    tbl.rows[r_idx + 1].cells[c_idx].text = _strip_inline_md(val)
+                    cell = tbl.rows[r_idx + 1].cells[c_idx]
+                    cell.text = _strip_inline_md(val)
+                    if r_idx % 2 == 1:
+                        _shade_cell(cell, bg)
+                    for p in cell.paragraphs:
+                        for r in p.runs:
+                            r.font.size = Pt(9.5)
         elif btype == 'hr':
             doc.add_paragraph('─' * 50)
 
@@ -437,22 +519,19 @@ def generate_xlsx(title: str, blocks: list[dict[str, Any]]) -> bytes:
                 cell.alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
             for r_idx, row in enumerate(tbl['rows'], start=2):
                 cleaned = [_strip_inline_md(v) for v in row]
-                # Cast numeric strings so Excel formulas/sorting work natively
                 typed_row = []
+                formats_row = []
                 for v in cleaned:
-                    try:
-                        if re.match(r'^-?\d+$', v):
-                            typed_row.append(int(v))
-                        elif re.match(r'^-?\d+\.\d+$', v):
-                            typed_row.append(float(v))
-                        else:
-                            typed_row.append(v)
-                    except ValueError:
-                        typed_row.append(v)
+                    cast_val, num_fmt = _cast_excel_value(v)
+                    typed_row.append(cast_val)
+                    formats_row.append(num_fmt)
                 ws.append(typed_row)
-                if r_idx % 2 == 1:
-                    for c_idx in range(1, len(headers) + 1):
-                        ws.cell(row=r_idx, column=c_idx).fill = zebra_fill
+                for c_idx, num_fmt in enumerate(formats_row, start=1):
+                    cell = ws.cell(row=r_idx, column=c_idx)
+                    if num_fmt:
+                        cell.number_format = num_fmt
+                    if r_idx % 2 == 1:
+                        cell.fill = zebra_fill
             ws.freeze_panes = 'A2'
             ws.auto_filter.ref = ws.dimensions
             _autosize(ws)
@@ -653,6 +732,14 @@ def generate_csv(title: str, blocks: list[dict[str, Any]]) -> bytes:
 
 
 def generate_json(title: str, blocks: list[dict[str, Any]], raw_content: str) -> bytes:
+    # If the response contains a valid fenced JSON block, export it cleanly as-is
+    for b in blocks:
+        if b['type'] == 'code' and str(b.get('lang', '')).lower() == 'json':
+            try:
+                parsed = json.loads(b['text'])
+                return json.dumps(parsed, indent=2, ensure_ascii=False).encode('utf-8')
+            except Exception:
+                pass
     payload = {
         'title': title,
         'generated_at': datetime.now(timezone.utc).isoformat(),
@@ -697,7 +784,7 @@ def generate_txt(title: str, blocks: list[dict[str, Any]]) -> bytes:
 def generate_document(content: str, fmt: str, title: str | None = None, filename: str | None = None) -> tuple[bytes, str, str]:
     """Return (file_bytes, mime_type, download_filename)."""
     norm_fmt = normalize_format(fmt)
-    raw = str(content or '').strip()
+    raw = _clean_conversational_wrappers(str(content or ''))
     if not raw:
         raise ValueError('Document content cannot be empty.')
     if len(raw) > 200_000:
