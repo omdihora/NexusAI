@@ -1,4 +1,6 @@
 """Authenticated API endpoints for generating downloadable PDF, Word, Excel, PowerPoint, and text documents."""
+import logging
+
 from django.http import HttpResponse
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import IsAuthenticated
@@ -6,6 +8,8 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 
 from services.document_generator import SUPPORTED_FORMATS, generate_document
+
+logger = logging.getLogger(__name__)
 
 
 class DocumentExportThrottle(ScopedRateThrottle):
@@ -37,8 +41,9 @@ def generate_document_view(request):
         file_bytes, mime, out_name = generate_document(content=content, fmt=fmt, title=title, filename=filename)
     except ValueError as exc:
         return Response({'error': str(exc)}, status=400)
-    except Exception:
-        return Response({'error': 'Failed to generate the requested document.'}, status=500)
+    except Exception as exc:
+        logger.exception('document_generation_failed format=%s: %s', fmt, exc)
+        return Response({'error': f'Failed to generate document ({type(exc).__name__}).'}, status=500)
 
     response = HttpResponse(file_bytes, content_type=mime)
     response['Content-Disposition'] = f'attachment; filename="{out_name}"'

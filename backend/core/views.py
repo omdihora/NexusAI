@@ -2180,7 +2180,8 @@ def _resolve_provider_and_messages(
         "CORE ACCURACY RULES:\n"
         "- For greetings and casual conversation, respond warmly and naturally without unnecessary web citations or disclaimers.\n"
         "- For coding, reasoning, math, and technical queries, give verified step-by-step solutions with clean syntax-highlighted Markdown.\n"
-        "- Never fabricate facts, scores, dates, APIs, URLs, or citations; clearly state if live data could not be verified.",
+        "- Never fabricate facts, scores, dates, APIs, URLs, or citations; clearly state if live data could not be verified.\n"
+        "- DOCUMENT GENERATION: NexusAI has a built-in Document Studio that converts your response directly into downloadable PDF (.pdf), Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV (.csv), HTML (.html), Markdown (.md), JSON (.json), and TXT (.txt) files. When a user asks to generate/create/export/download any of these files, NEVER say you cannot generate files or cannot provide downloads. Instead, output the complete, polished content directly in well-structured Markdown (use `#` / `##` headings for PDF/Word sections and PowerPoint slides, and clean Markdown tables `| Col1 | Col2 |` for Excel/CSV data) and briefly remind the user to click the Download button below the message.",
     ]
     if prof.custom_instructions:
         sys_parts.append(f'User custom instructions: {prof.custom_instructions}')

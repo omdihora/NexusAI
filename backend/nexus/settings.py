@@ -144,6 +144,7 @@ CORS_ALLOWED_ORIGIN_REGEXES = [
     r.strip() for r in os.getenv('CORS_ORIGIN_REGEXES', '').split(',') if r.strip()
 ]
 CORS_ALLOW_CREDENTIALS = True
+CORS_EXPOSE_HEADERS = ['Content-Disposition']
 CORS_ALLOW_HEADERS = [
     *default_headers,
     'x-nexus-device-id',
