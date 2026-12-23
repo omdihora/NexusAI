@@ -77,7 +77,6 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     rec.current?.abort();
     bargeRef.current?.abort();
     bargeRef.current=null;
-    gateRef.current?.stop();
     clearTimeout(activeTimer.current);
     if (speaking.current) cancelSpeech();
     trace({state:'idle',mode:'OFF',phase:'READY'});
@@ -91,6 +90,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       if(document.hidden){
         const previous=session.current;
         stop();
+        gateRef.current?.stop();
         if(previous?.continuous){
           suspended.current=previous;
           say('Listening paused while the tab is hidden.');
@@ -218,7 +218,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       if (!pcmSnapshot) {
         setVoiceState('ERROR');
         trace({ intent: 'OWNER_VERIFY_NO_AUDIO', result: false });
-        reply('Could not capture voice audio for verification. Please speak your command again.', id);
+        reply('Microphone warming up — please speak your command again once.', id);
         return;
       }
       setVoiceState('VERIFYING_SPEAKER');
@@ -469,7 +469,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       },
     };
   });
-  useLayoutEffect(()=>()=>{controls.current=null;stop()},[]);
+  useLayoutEffect(()=>()=>{controls.current=null;gateRef.current?.stop();stop()},[]);
   useEffect(()=>{setRecording(listening)},[listening,setRecording]);
   useEffect(()=>()=>setRecording(false),[setRecording]);
   useEffect(()=>{if(import.meta.env.DEV) microphonePermission().then(permission=>trace({permission}))},[]);
@@ -495,7 +495,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
           <p role="status">{status==='Listening. Speak now.'?'Listening':status==='Processing'?'Thinking':status}</p>
         </div>
         {active && <button className="voice-stop" aria-label="Stop listening" title="Stop listening" onClick={()=>{stop();setAnswer('')}}><Square size={14} fill="currentColor"/></button>}
-        <button aria-label="Close" title="Close" onClick={()=>{stop();setAnswer('');show(false)}}><X size={18}/></button>
+        <button aria-label="Close" title="Close" onClick={()=>{stop();gateRef.current?.stop();setAnswer('');show(false)}}><X size={18}/></button>
       </header>
       {caption && <div className="voice-caption">
         <div>{caption}</div>

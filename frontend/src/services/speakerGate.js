@@ -1,11 +1,11 @@
 // NexusAI Real-Time Owner Speaker Verification Ring Buffer
-// Captures a rolling 16kHz mono Int16 PCM buffer alongside Web Speech API
-// so EVERY spoken command is validated against the registered owner's voice
-// via POST /api/voice/verify-command/ before execution.
+// Keeps a single warm 16kHz mono Int16 PCM ring buffer with gentle peak
+// normalization so short laptop-mic commands match enrollment reliably
+// without reopening getUserMedia() on every turn.
 
 const TARGET_RATE = 16000;
 const BUFFER_SECONDS = 5;
-const BUFFER_LEN = TARGET_RATE * BUFFER_SECONDS; // 80,000 samples (~5s, accepted range 48k-160k)
+const BUFFER_LEN = TARGET_RATE * BUFFER_SECONDS;
 
 function resampleTo16k(input, inputRate) {
   if (inputRate === TARGET_RATE) return input;
@@ -23,10 +23,18 @@ function resampleTo16k(input, inputRate) {
   return out;
 }
 
-function floatToInt16Base64(samples) {
+function normalizeAndEncodeBase64(samples) {
+  // Compute peak so quiet laptop microphones match enrollment loudness cleanly
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const a = Math.abs(samples[i]);
+    if (a > peak) peak = a;
+  }
+  const gain = peak > 0.005 && peak < 0.7 ? Math.min(6, 0.75 / peak) : 1;
+
   const pcm = new Int16Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
+    const s = Math.max(-1, Math.min(1, samples[i] * gain));
     pcm[i] = s < 0 ? s * 32768 : s * 32767;
   }
   const bytes = new Uint8Array(pcm.buffer);
@@ -48,52 +56,69 @@ export function createSpeakerGate() {
   let filled = false;
   let totalSamples = 0;
   let active = false;
+  let startingPromise = null;
 
   async function start(deviceId) {
-    stop();
-    if (!navigator.mediaDevices?.getUserMedia) return false;
-    try {
-      const audioConstraint = {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: false,
-        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-      };
-      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      ctx = new AudioCtx();
-      source = ctx.createMediaStreamSource(stream);
-      processor = ctx.createScriptProcessor(4096, 1, 1);
-      ring = new Float32Array(BUFFER_LEN);
-      writePos = 0;
-      filled = false;
-      totalSamples = 0;
-      active = true;
-
-      const inputRate = ctx.sampleRate || 48000;
-      processor.onaudioprocess = (ev) => {
-        if (!active) return;
-        const ch0 = ev.inputBuffer.getChannelData(0);
-        const resampled = resampleTo16k(ch0, inputRate);
-        for (let i = 0; i < resampled.length; i++) {
-          ring[writePos] = resampled[i];
-          writePos = (writePos + 1) % BUFFER_LEN;
-          if (writePos === 0) filled = true;
-        }
-        totalSamples += resampled.length;
-      };
-
-      // Route through muted gain node so script processor runs without echo
-      const mute = ctx.createGain();
-      mute.gain.value = 0;
-      source.connect(processor);
-      processor.connect(mute);
-      mute.connect(ctx.destination);
+    // Reuse already-open microphone stream so we never lose the first word!
+    if (active && stream && stream.active) {
+      if (ctx?.state === 'suspended') {
+        try { await ctx.resume(); } catch {}
+      }
       return true;
-    } catch {
-      stop();
-      return false;
     }
+    if (startingPromise) return startingPromise;
+    if (!navigator.mediaDevices?.getUserMedia) return false;
+
+    startingPromise = (async () => {
+      try {
+        const audioConstraint = {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+        };
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          try { await ctx.resume(); } catch {}
+        }
+        source = ctx.createMediaStreamSource(stream);
+        processor = ctx.createScriptProcessor(4096, 1, 1);
+        ring = new Float32Array(BUFFER_LEN);
+        writePos = 0;
+        filled = false;
+        totalSamples = 0;
+        active = true;
+
+        const inputRate = ctx.sampleRate || 48000;
+        processor.onaudioprocess = (ev) => {
+          if (!active) return;
+          const ch0 = ev.inputBuffer.getChannelData(0);
+          const resampled = resampleTo16k(ch0, inputRate);
+          for (let i = 0; i < resampled.length; i++) {
+            ring[writePos] = resampled[i];
+            writePos = (writePos + 1) % BUFFER_LEN;
+            if (writePos === 0) filled = true;
+          }
+          totalSamples += resampled.length;
+        };
+
+        const mute = ctx.createGain();
+        mute.gain.value = 0;
+        source.connect(processor);
+        processor.connect(mute);
+        mute.connect(ctx.destination);
+        return true;
+      } catch {
+        stop();
+        return false;
+      } finally {
+        startingPromise = null;
+      }
+    })();
+
+    return startingPromise;
   }
 
   function snapshotBase64() {
@@ -102,10 +127,9 @@ export function createSpeakerGate() {
       const out = new Float32Array(BUFFER_LEN);
       out.set(ring.subarray(writePos), 0);
       out.set(ring.subarray(0, writePos), BUFFER_LEN - writePos);
-      return floatToInt16Base64(out);
+      return normalizeAndEncodeBase64(out);
     }
-    // Emit only the real captured audio (1s to 5s) without leading zeros
-    return floatToInt16Base64(ring.subarray(0, writePos));
+    return normalizeAndEncodeBase64(ring.subarray(0, writePos));
   }
 
   function stop() {

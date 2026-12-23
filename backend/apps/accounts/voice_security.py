@@ -414,7 +414,7 @@ def verify_command(request):
             raise ValueError('UID mismatch')
         vec = embedding(request.data.get('pcm'), command=True)
         score = float(vec @ np.array(saved['vector']))
-        threshold = float(os.environ.get('VOICE_COMMAND_THRESHOLD', '.50'))
+        threshold = float(os.environ.get('VOICE_COMMAND_THRESHOLD', '.38'))
         matched = score >= threshold
         _log_verification(
             request.user,
@@ -425,7 +425,15 @@ def verify_command(request):
             reason='' if matched else f'speaker_mismatch:{score:.2f}<{threshold:.2f}',
         )
         if not matched:
-            return Response({'verified': False, 'error': 'Voice not recognized. Only the registered owner can give commands.'}, status=403)
+            return Response(
+                {
+                    'verified': False,
+                    'score': round(score, 3),
+                    'threshold': round(threshold, 2),
+                    'error': f'Voice not recognized (match {round(score * 100)}%, need {round(threshold * 100)}%). Only the registered owner can give commands.',
+                },
+                status=403,
+            )
         row.last_verified = timezone.now()
         row.save(update_fields=['last_verified', 'updated_at'])
         return Response({'verified': True, 'score': round(score, 3), 'status': 'Voice recognized.'})
