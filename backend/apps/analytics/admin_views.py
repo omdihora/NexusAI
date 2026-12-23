@@ -2934,3 +2934,11 @@ def admin_voice_profiles_list(r):
         'logs': logs,
     })
 
+
+@api_view(['GET'])
+@permission_classes([IsVerifiedAdmin])
+def admin_performance_metrics(_r):
+    """Returns live zero-PII rolling API latency metrics (avg, P50, P95, P99, slowest paths)."""
+    from nexus.middleware import get_performance_snapshot
+    return Response(get_performance_snapshot())
+

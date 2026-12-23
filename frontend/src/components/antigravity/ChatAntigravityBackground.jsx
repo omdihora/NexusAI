@@ -16,6 +16,14 @@ const ChatAntigravityBackground = memo(
       () => typeof window !== "undefined" &&
         window.innerWidth < 768
     );
+    const [lowMemory] = useState(
+      () => typeof navigator !== "undefined" &&
+        typeof navigator.deviceMemory === "number" &&
+        navigator.deviceMemory <= 4
+    );
+    const [tabVisible, setTabVisible] = useState(
+      () => typeof document === "undefined" || !document.hidden
+    );
 
     const [reducedMotion, setReducedMotion] =
       useState(false);
@@ -37,45 +45,33 @@ const ChatAntigravityBackground = memo(
         setReducedMotion(motionQuery.matches);
       };
 
+      const onVisibility = () => {
+        setTabVisible(!document.hidden);
+      };
+
       updatePreferences();
 
-      mobileQuery.addEventListener(
-        "change",
-        updatePreferences
-      );
-
-      motionQuery.addEventListener(
-        "change",
-        updatePreferences
-      );
+      mobileQuery.addEventListener("change", updatePreferences);
+      motionQuery.addEventListener("change", updatePreferences);
+      document.addEventListener("visibilitychange", onVisibility);
 
       try {
-        const canvas =
-          document.createElement("canvas");
-
+        const canvas = document.createElement("canvas");
         const gl = canvas.getContext("webgl2");
-
         setSupportsWebGL(Boolean(gl));
-
-        gl?.getExtension(
-          "WEBGL_lose_context"
-        )?.loseContext();
+        gl?.getExtension("WEBGL_lose_context")?.loseContext();
       } catch {
         setSupportsWebGL(false);
       }
 
       return () => {
-        mobileQuery.removeEventListener(
-          "change",
-          updatePreferences
-        );
-
-        motionQuery.removeEventListener(
-          "change",
-          updatePreferences
-        );
+        mobileQuery.removeEventListener("change", updatePreferences);
+        motionQuery.removeEventListener("change", updatePreferences);
+        document.removeEventListener("visibilitychange", onVisibility);
       };
     }, []);
+
+    const particleCount = isMobile ? 300 : lowMemory ? 380 : hasMessages ? 520 : 850;
 
     return (
       <div
@@ -88,11 +84,11 @@ const ChatAntigravityBackground = memo(
         }
         aria-hidden="true"
       >
-        {supportsWebGL && !reducedMotion && (
+        {supportsWebGL && !reducedMotion && tabVisible && (
           <Antigravity
             colors={NEXUS_COLORS}
             colorMode="flow"
-            count={isMobile ? 400 : 1000}
+            count={particleCount}
             magnetRadius={18}
             ringRadius={16}
             particleSize={1}
@@ -116,9 +112,7 @@ const ChatAntigravityBackground = memo(
             intro
             lightMode={false}
             opacity={0.85}
-            maxDevicePixelRatio={
-              isMobile ? 1 : 1.5
-            }
+            maxDevicePixelRatio={isMobile || lowMemory ? 1 : 1.5}
           />
         )}
       </div>
