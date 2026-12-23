@@ -128,9 +128,15 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       latest.current.prefs=saved;
       if(direct) start(false);
       api('voice/status/').then(st=>{
-        enroll(Boolean(st.enrolled));
-        setOwnerOnly(st.settings?.owner_only_commands !== false);
+        const isEnrolled = Boolean(st.enrolled);
+        const isOwnerOnly = st.settings?.owner_only_commands !== false;
+        enroll(isEnrolled);
+        setOwnerOnly(isOwnerOnly);
         setVoiceModelReady(Boolean(st.model_available));
+        if (isEnrolled && isOwnerOnly) {
+          if (!gateRef.current) gateRef.current = createSpeakerGate();
+          gateRef.current.start().catch(() => {});
+        }
       }).catch(()=>{
         api('voice/profile/').then(profile=>enroll(profile.enrolled)).catch(()=>{});
       });
@@ -379,9 +385,9 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
       if(pendingWake){clearTimeout(timeout.current);pendingWake=false}
       if(active && current(id) && !handled) resetActive();
     }
-    say('Starting microphone...');
+    say('Listening...');
     trace({mode:standby?'STANDBY':'ACTIVE',phase:'READY',error:null});
-    timeout.current=setTimeout(()=>fail('timeout'),12000);
+    timeout.current=setTimeout(()=>fail('timeout'),6000);
     const engine=createSpeechRecognition({
       language:p.language,continuous,
       onPermission:permission=>trace({permission}),
@@ -428,7 +434,7 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
             rec.current?.abort();
             clearTimeout(activeTimer.current);
             reply("Yes, I'm listening.",id,()=>latest.current.start(false));
-          },550);
+          },150);
           return;
         }
         handled=true;

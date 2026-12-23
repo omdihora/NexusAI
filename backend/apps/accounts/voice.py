@@ -156,18 +156,18 @@ def embedding(data, command=False):
     if not isinstance(data, str) or len(data) > 350000:
         raise ValueError
     audio = np.frombuffer(base64.b64decode(data, validate=True), dtype='<i2').astype('float32') / 32768
-    min_samples = 16000 if command else 48000
+    min_samples = 8000 if command else 48000
     if not min_samples <= len(audio) <= 160000 or np.mean(abs(audio) > .99) > .02:
         raise ValueError
     frames = audio[:len(audio)//320*320].reshape(-1, 320)
     levels = np.sqrt(np.mean(frames**2, axis=1))
     if command:
-        active = levels > .008
-        if int(np.sum(active)) < 15:
+        active = levels > .006
+        if int(np.sum(active)) < 8:
             raise ValueError
         # Keep only voiced segments so short commands ("open YouTube") aren't diluted by silence
         voiced = frames[active].reshape(-1)
-        if len(voiced) >= 8000:
+        if len(voiced) >= 6400:
             audio = voiced
     else:
         if sum(levels > .015) < 60 or np.percentile(levels, 90) < 3*np.percentile(levels, 10):

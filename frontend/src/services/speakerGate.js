@@ -4,7 +4,7 @@
 // without reopening getUserMedia() on every turn.
 
 const TARGET_RATE = 16000;
-const BUFFER_SECONDS = 5;
+const BUFFER_SECONDS = 3;
 const BUFFER_LEN = TARGET_RATE * BUFFER_SECONDS;
 
 function resampleTo16k(input, inputRate) {
@@ -122,7 +122,7 @@ export function createSpeakerGate() {
   }
 
   function snapshotBase64() {
-    if (!active || totalSamples < 16000) return null;
+    if (!active || totalSamples < 8000) return null;
     if (filled) {
       const out = new Float32Array(BUFFER_LEN);
       out.set(ring.subarray(writePos), 0);
