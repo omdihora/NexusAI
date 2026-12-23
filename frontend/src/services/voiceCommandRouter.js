@@ -1,3 +1,5 @@
+import { correctTranscript } from './wisprCorrection.js';
+
 export function normalizeCommand(text) {
   return String(text || '').normalize('NFKC').toLowerCase()
     .replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
@@ -5,7 +7,7 @@ export function normalizeCommand(text) {
 
 // Only these local destinations may be selected by speech or the model.
 export const destinations = {
-  OPEN_SETTINGS: ['/app/settings', 'Settings', 'settings kholo', 'preferences'],
+  OPEN_SETTINGS: ['/app/settings', 'Settings', 'settings kholo', 'settings ma jao', 'preferences', 'change my settings'],
   OPEN_HOME: ['/', 'Home', 'go home', 'home page'],
   OPEN_CHAT: ['/app/chat', 'Chat'],
   OPEN_INTERVIEW: ['/interview', 'Interview Studio', 'interview'],
@@ -54,16 +56,17 @@ const writes = [
   ['NICKNAME', /^(?:change your nickname to|your name is|call yourself) (.+)$/i],
 ];
 
-export function detectCommand(transcript) {
-  const text = normalizeCommand(transcript).replace(/^please /,'').replace(/ please$/,'');
-  const target = text.replace(/^(open|show|launch|go to|take me to|navigate to) (?:the |my )?/,'');
+export function detectCommand(transcript, userId) {
+  const cleaned = correctTranscript(transcript, userId).corrected;
+  const text = normalizeCommand(cleaned).replace(/^(?:can you|could you|would you|i want to|please)\s+/,'').replace(/ please$/,'');
+  const target = text.replace(/^(open|show|launch|go to|take me to|navigate to|change|view) (?:the |my )?/,'');
   const action = exact.get(text) || exact.get(target);
-  if (action) return {matched:true, action};
+  if (action) return {matched:true, action, corrected: cleaned};
   for (const [id,pattern] of writes) {
-    const match = transcript.trim().replace(/[.!?]+$/,'').match(pattern);
-    if (match) return {matched:true, action:id, parameters:{value:match[1].trim()}};
+    const match = cleaned.trim().replace(/[.!?]+$/,'').match(pattern);
+    if (match) return {matched:true, action:id, parameters:{value:match[1].trim()}, corrected: cleaned};
   }
-  return {matched:false,action:'GENERAL_CONVERSATION'};
+  return {matched:false,action:'GENERAL_CONVERSATION', corrected: cleaned};
 }
 
 export function interviewAction(phrase) {

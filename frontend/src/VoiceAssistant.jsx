@@ -12,6 +12,7 @@ import {useVoiceActions} from './hooks/useVoiceActions';
 import {playSpeech, cancelSpeech} from './services/assistantSpeech';
 import {getBrowserPrefs, parseBrowserCommand, sendToExtension} from './services/browserBridge';
 import {createSpeakerGate} from './services/speakerGate';
+import {correctTranscript} from './services/wisprCorrection';
 
 const VoiceContext=createContext(null);
 export const useVoiceAssistant=()=>useContext(VoiceContext);
@@ -65,6 +66,8 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   const timeout = useRef();
   const [answer, setAnswer] = useState('');
   const [fallbackLink, setFallbackLink] = useState(null);
+  const [lastCommand, setLastCommand] = useState('');
+  const [voiceState, setVoiceState] = useState('IDLE');
   function stop() {
     workflow.abort();
     session.current=null;
@@ -194,7 +197,11 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
   const executeAction=useVoiceActions({user,isAdmin,speak:reply,stop,prefs,current,
     onPreferences:saved=>{set(saved);latest.current.prefs=saved}});
   const workflow=useWorkflow({open,user,isAdmin,stop,executeAction});
-  async function execute(command,id){
+  async function execute(rawCommand,id){
+    const correctedObj = correctTranscript(rawCommand, user.id);
+    const command = correctedObj.corrected;
+    setLastCommand(command);
+    setVoiceState('VALIDATING_COMMAND');
     const pcmSnapshot = gateRef.current?.isActive?.() ? gateRef.current.snapshotBase64() : null;
     rec.current?.abort();
     clearTimeout(activeTimer.current);
@@ -203,20 +210,24 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
     // STRICT OWNER-ONLY SPEAKER VALIDATION: block unrecognized voices before ANY command runs
     if (latest.current.enrolled && latest.current.ownerOnly) {
       if (!latest.current.voiceModelReady) {
+        setVoiceState('ERROR');
         trace({ intent: 'OWNER_VERIFY_UNAVAILABLE', result: false });
         reply('Voice verification model is unavailable on the server. Owner-only command blocked for security.', id);
         return;
       }
       if (!pcmSnapshot) {
+        setVoiceState('ERROR');
         trace({ intent: 'OWNER_VERIFY_NO_AUDIO', result: false });
         reply('Could not capture voice audio for verification. Please speak your command again.', id);
         return;
       }
+      setVoiceState('VERIFYING_SPEAKER');
       say('Verifying your voice…');
       try {
         const vRes = await api('voice/verify-command/', 'POST', { pcm: pcmSnapshot });
         if (!current(id)) return;
         if (!vRes?.verified) {
+          setVoiceState('ERROR');
           trace({ intent: 'OWNER_VERIFY_REJECTED', result: false });
           reply('Voice not recognized. Only the registered owner can give commands.', id);
           return;
@@ -224,10 +235,15 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
         trace({ intent: 'OWNER_VERIFY_OK', result: true });
       } catch (err) {
         if (!current(id)) return;
+        setVoiceState('ERROR');
         trace({ intent: 'OWNER_VERIFY_BLOCKED', error: err?.message, result: false });
         reply(err?.message || 'Voice not recognized. Only the registered owner can give commands.', id);
         return;
       }
+    }
+    setVoiceState('EXECUTING');
+    if (correctedObj.changed) {
+      trace({ raw: rawCommand, corrected: command });
     }
 
     if(/^dictate\s+/i.test(command) && dictate.current){
@@ -494,6 +510,29 @@ function Panel({user,isAdmin,staff,controls,setRecording,dictate}) {
           </a>
         )}
       </div>}
+      {lastCommand && !listening && (
+        <div className="flex items-center gap-1.5 mt-1.5 px-1">
+          <input
+            type="text"
+            value={lastCommand}
+            onChange={(e) => setLastCommand(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && lastCommand.trim()) {
+                execute(lastCommand.trim(), turn.current);
+              }
+            }}
+            aria-label="Edit recognized command"
+            className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white/5 border border-white/10 text-[11px] text-white/90 focus:outline-none focus:border-violet-400"
+          />
+          <button
+            type="button"
+            onClick={() => lastCommand.trim() && execute(lastCommand.trim(), turn.current)}
+            className="px-2 py-1 rounded-lg bg-violet-600/80 hover:bg-violet-500 text-[10px] font-semibold text-white shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {workflow.panel}
       {import.meta.env.DEV && <details><summary>Voice diagnostics</summary>
         <pre className="whitespace-pre-wrap break-all">{JSON.stringify({...debug,supported:isSpeechRecognitionSupported(),route:location.pathname+location.search},null,2)}</pre>

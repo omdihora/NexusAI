@@ -1,6 +1,8 @@
 // NexusAI — External Browser Automation Bridge, Website Registry & Command Router
 // Communicates strictly via allowlisted structured actions with the Manifest V3 extension.
 
+import { correctTranscript } from './wisprCorrection.js';
+
 export const WEBSITE_REGISTRY = {
   youtube: 'https://www.youtube.com/',
   google: 'https://www.google.com/',
@@ -326,7 +328,8 @@ function parseSingleClause(clause, userId) {
 }
 
 export function parseBrowserCommand(transcript, userId) {
-  const raw = stripPolitePrefix(transcript);
+  const fixed = correctTranscript(transcript, userId).corrected;
+  const raw = stripPolitePrefix(fixed);
   if (!raw) return null;
 
   // Match whole search commands first so "search youtube for tom and jerry" doesn't split on "and"
