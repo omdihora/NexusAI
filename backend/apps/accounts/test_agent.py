@@ -60,7 +60,7 @@ class AgentTests(APITestCase):
         propose.side_effect = RuntimeError('quota')
         self.assertEqual(self.post('interpret', transcript='test').status_code, 503)
 
-    @patch.dict('os.environ', {'GEMINI_API_KEY':'test', 'CONFIRM_GEMINI_FREE':'true', 'OPENROUTER_API_KEY':'test'})
+    @patch.dict('os.environ', {'GEMINI_API_KEY':'test', 'CONFIRM_GEMINI_FREE':'true', 'GROQ_API_KEY':'', 'OPENROUTER_API_KEY':'test'})
     @patch('apps.accounts.agent.httpx.post')
     @patch('google.genai.Client')
     def test_quota(self, client, post):
